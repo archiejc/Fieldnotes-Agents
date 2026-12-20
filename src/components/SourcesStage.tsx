@@ -1,14 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Code2, Image as ImageIcon, RefreshCw, Search, SlidersHorizontal, Volume2, X } from 'lucide-react';
-import {
-  SLICE_FOCUS_THEMES,
-  type DataSlice,
-  type ProjectSource,
-  type ProjectThemeItem,
-  type SliceContentCategory,
-  type SliceFocusThemeId,
-  type SourceModality,
-} from '../domain/data';
+import { SLICE_FOCUS_THEMES, type DataSlice, type ProjectSource, type ProjectThemeItem, type SliceContentCategory, type SliceFocusThemeId, type SourceModality } from '../domain/data';
 import { classifySliceForStage01, computeStage01CategoryCounts, filterStage01Slices } from '../domain/curationHelpers';
 import { computeSliceDistribution } from '../domain/distribution';
 import type { CurateFilterPatch } from '../domain/workspace';
@@ -19,15 +11,7 @@ import { AcademicMarkdownTable, FormulaBlock, InlineAcademicText, isValidLatex }
 import { BreadcrumbDrillBar, type BreadcrumbNode } from './BreadcrumbDrillBar';
 import { PdfAnchorPreview } from './PdfAnchorPreview';
 import { getThemeAccentDotClass } from './SliceDistributionChart';
-import {
-  BTN_ACCENT_CHIP,
-  BTN_SUBTLE_CHIP,
-  ClipPlayButton,
-  StageFooterBar,
-  formatClipTime,
-  isThemeKeySelected,
-  resolveThemeTakeaway,
-} from './stageSharedUi';
+import { BTN_ACCENT_CHIP, BTN_SUBTLE_CHIP, ClipPlayButton, StageFooterBar, formatClipTime, isThemeKeySelected, resolveThemeTakeaway } from './stageSharedUi';
 
 export interface SourcesStageProps {
   projectId?: string;
@@ -79,6 +63,26 @@ const ANCHOR_KIND_ZH_MAP: Record<string, string> = {
 const TAB_LABEL_ZH: Partial<Record<SliceContentCategory, string>> = {
   text: '正文文本', formula: '公式', table: '表格', image: '图表', audio: '音频', video: '视频',
 };
+const BTN_ICON_SQ =
+  'w-[34px] h-[34px] rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)]'
+  + ' text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors';
+const MEDIA_CARD_CLS = 'rounded-[8px] bg-[var(--rail-bg)] border border-[var(--border)] p-4 space-y-3 max-w-[680px]';
+const PAGER_BTN_CLS =
+  'h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[var(--ink)] hover:text-[var(--accent-text)]'
+  + ' disabled:text-[var(--disabled-ink)] disabled:opacity-100 cursor-pointer disabled:cursor-not-allowed transition-colors';
+const TOOLBAR_CHIP_CLS = 'h-[34px] px-3 rounded-[6px] border text-[12.5px] inline-flex items-center cursor-pointer transition-colors whitespace-nowrap shrink-0';
+const SLICE_TAG_CLS = 'inline-flex items-center px-2 py-0.5 rounded-[4px] border border-[var(--border)] text-[11.5px]';
+const CAT_TAB_BASE = 'h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer';
+const FILTER_PILL_BASE = 'rounded-[6px] border inline-flex items-center gap-1.5 transition-colors cursor-pointer';
+const SEARCH_INPUT_CLS =
+  'w-full h-[34px] pl-3 pr-7 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] text-[12.5px]'
+  + ' text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent)] focus:bg-[var(--surface)] focus:outline-none transition-colors';
+const LATEX_BTN_CLS = 'h-[30px] px-2.5 rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)]'
+  + ' text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer transition-colors';
+const RESLICE_BTN_CLS = `${TOOLBAR_CHIP_CLS} ${BTN_ACCENT_CHIP} hover:bg-[var(--accent-border)]/70 disabled:bg-[var(--disabled-bg)]`
+  + ' disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 gap-1.5 font-medium';
+const DRILL_ROW_CLS = 'w-full min-h-[46px] px-4 py-2.5 fn-drill-row border-b border-[var(--border-subtle)] rounded-none'
+  + ' flex items-center justify-between gap-3.5 text-left cursor-pointer group';
 const DEFAULT_WAVEFORM = [35, 60, 45, 78, 52, 68, 84, 42, 62, 74, 48, 58, 70, 40, 56, 46];
 
 function getParserProvenanceLabel(sl: DataSlice, isEn: boolean): string | null {
@@ -120,14 +124,18 @@ function stripMathDelimiters(expr: string): string {
 function hasBalancedTeXBracesAndEnvs(expr: string): boolean {
   let depth = 0;
   for (let i = 0; i < expr.length; i += 1) {
-    if (expr[i] === '\\') { i += 1; continue; }
+    if (expr[i] === '\\') {
+      i += 1;
+      continue;
+    }
     if (expr[i] === '{') depth += 1;
     else if (expr[i] === '}' && --depth < 0) return false;
   }
   if (depth !== 0) return false;
   const begins = Array.from(expr.matchAll(/\\begin\{([^}]+)\}/g), (m) => m[1] ?? '');
   const ends = Array.from(expr.matchAll(/\\end\{([^}]+)\}/g), (m) => m[1] ?? '');
-  return begins.length === ends.length && begins.every((b) => ends.filter((e) => e === b).length === begins.filter((x) => x === b).length);
+  return begins.length === ends.length
+    && begins.every((b) => ends.filter((e) => e === b).length === begins.filter((x) => x === b).length);
 }
 
 const formatPlainFormulaPreview = (raw: string) =>
@@ -174,15 +182,19 @@ export function formatSliceRowHeadline(sl: DataSlice, sliceCategory: SliceConten
   }
   const unwrapped = stripMathDelimiters(body);
   const hasTeX = /\\[a-zA-Z]{2,}|\\begin\{|\$|\\\(|\\\[/.test(body);
-  const truncated = unwrapped.endsWith('...') || unwrapped.endsWith('…') || /\\\s*$/.test(unwrapped) || !hasBalancedTeXBracesAndEnvs(unwrapped);
+  const truncated = unwrapped.endsWith('...')
+    || unwrapped.endsWith('…')
+    || /\\\s*$/.test(unwrapped)
+    || !hasBalancedTeXBracesAndEnvs(unwrapped);
   if (!truncated && hasTeX && !/[\u4E00-\u9FFF]/.test(unwrapped) && isValidLatex(unwrapped, false)) {
     return prefix ? `${prefix} · $${unwrapped}$` : `$${unwrapped}$`;
   }
   if (hasTeX) {
     const fieldLatex = sl.fields.find((f) => /^(?:equation|formula)\b/i.test(f.label.trim()))?.value;
-    const rawCand = typeof sl.structuredPayload?.latex === 'string' && sl.structuredPayload.latex.trim() ? sl.structuredPayload.latex : (fieldLatex ?? '');
-    const clean = stripMathDelimiters(rawCand.replace(/\s+/g, ' ').trim());
-    if (clean && clean.length <= 120 && !clean.includes('\n') && !/\\begin\{(?:array|aligned|align|cases|gather|split|matrix|pmatrix|bmatrix)\}/.test(clean) && hasBalancedTeXBracesAndEnvs(clean) && isValidLatex(clean, false)) {
+    const spLatex = typeof sl.structuredPayload?.latex === 'string' ? sl.structuredPayload.latex.trim() : '';
+    const clean = stripMathDelimiters((spLatex || (fieldLatex ?? '')).replace(/\s+/g, ' ').trim());
+    const hasMultiEnv = /\\begin\{(?:array|aligned|align|cases|gather|split|matrix|pmatrix|bmatrix)\}/.test(clean);
+    if (clean && clean.length <= 120 && !clean.includes('\n') && !hasMultiEnv && hasBalancedTeXBracesAndEnvs(clean) && isValidLatex(clean, false)) {
       return prefix ? `${prefix} · $${clean}$` : `$${clean}$`;
     }
     const tail = formatPlainFormulaPreview(body) || formatPlainFormulaPreview(clean);
@@ -282,9 +294,14 @@ export function SourcesStage({
   }, [effectiveProjectThemes, projectThemes]);
 
   const signalDistribution = useMemo(() => computeSliceDistribution({ sources, slices, sourceFilterId: null, modalityFilter: null, mode: 'signals' }), [sources, slices]);
-  const themeDistribution = useMemo(() => computeSliceDistribution({ sources, slices, sourceFilterId: null, modalityFilter: null, mode: 'themes', projectThemes: effectiveProjectThemes }), [sources, slices, effectiveProjectThemes]);
+  const themeDistribution = useMemo(
+    () => computeSliceDistribution({ sources, slices, sourceFilterId: null, modalityFilter: null, mode: 'themes', projectThemes: effectiveProjectThemes }),
+    [sources, slices, effectiveProjectThemes],
+  );
 
-  const effectiveThemeSlug = activeThemeSlug !== undefined ? (activeThemeSlug === 'all' && activeSliceTheme !== 'all' ? activeSliceTheme : activeThemeSlug) : activeSliceTheme;
+  const effectiveThemeSlug = activeThemeSlug !== undefined
+    ? (activeThemeSlug === 'all' && activeSliceTheme !== 'all' ? activeSliceTheme : activeThemeSlug)
+    : activeSliceTheme;
   const selectedSource = sourceFilterId ? (sourceMap.get(sourceFilterId) ?? null) : null;
   const selectedSignalCluster = signalFilterId ? (signalDistribution.items.find((i) => i.id === signalFilterId) ?? null) : null;
   const selectedThemeMeta = useMemo(() => {
@@ -305,19 +322,46 @@ export function SourcesStage({
     ...(categoryCounts.video > 0 || contentCategoryFilter === 'video' ? (['video'] as const) : []),
   ], [categoryCounts.audio, categoryCounts.video, contentCategoryFilter]);
 
-  const activeFilterCount = (selectedSource ? 1 : 0) + (modalityFilter ? 1 : 0) + (contentCategoryFilter ? 1 : 0) + (selectedSignalCluster ? 1 : 0) + (selectedThemeMeta ? 1 : 0) + (searchQuery.trim() ? 1 : 0);
+  const activeFilterCount = (selectedSource ? 1 : 0)
+    + (modalityFilter ? 1 : 0)
+    + (contentCategoryFilter ? 1 : 0)
+    + (selectedSignalCluster ? 1 : 0)
+    + (selectedThemeMeta ? 1 : 0)
+    + (searchQuery.trim() ? 1 : 0);
   const visibleSlices = useMemo(
-    () => filterStage01Slices(slices, sources, { sourceFilterId, modalityFilter, contentCategoryFilter, signalFilterId, activeThemeSlug: selectedThemeMeta?.id ?? effectiveThemeSlug, searchQuery }),
+    () => filterStage01Slices(slices, sources, {
+      sourceFilterId, modalityFilter, contentCategoryFilter, signalFilterId,
+      activeThemeSlug: selectedThemeMeta?.id ?? effectiveThemeSlug, searchQuery,
+    }),
     [slices, sources, sourceFilterId, modalityFilter, contentCategoryFilter, signalFilterId, selectedThemeMeta?.id, effectiveThemeSlug, searchQuery],
   );
   const drilledSlice = useMemo(() => (drilledSliceId ? (slices.find((s) => s.id === drilledSliceId) ?? null) : null), [drilledSliceId, slices]);
   const drilledSliceIdx = useMemo(() => (drilledSlice ? visibleSlices.findIndex((s) => s.id === drilledSlice.id) : -1), [drilledSlice, visibleSlices]);
   const isScopedSubset = activeFilterCount > 0 || visibleSlices.length < slices.length;
 
-  const resetAll = () => { player.stop(); setDrilledSliceId(null); setSearchQuery(''); onResetFilters(); };
-  const handleTrackSeek = (e: React.MouseEvent<HTMLElement>, sl: DataSlice, src: ProjectSource | undefined, range: [number, number]) => {
+  const applyFilter = (patch: CurateFilterPatch) => {
+    setDrilledSliceId(null);
+    onUpdateFilters(patch);
+  };
+  const focusSearchSoon = () => {
+    setDrilledSliceId(null);
+    setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
+  const resetAll = () => {
+    player.stop();
+    setDrilledSliceId(null);
+    setSearchQuery('');
+    onResetFilters();
+  };
+  const handleTrackSeek = (
+    e: React.MouseEvent<HTMLElement>, sl: DataSlice,
+    src: ProjectSource | undefined, range: [number, number],
+  ) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width > 0) player.seekSlice(sl, src, range[0] + Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) * (range[1] - range[0]));
+    if (rect.width > 0) {
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      player.seekSlice(sl, src, range[0] + ratio * (range[1] - range[0]));
+    }
   };
   const renderHighlightedQuote = (quote: string, span?: string) => {
     const idx = span ? quote.indexOf(span) : -1;
@@ -345,8 +389,14 @@ export function SourcesStage({
     ];
   }, [isEn, locale, selectedSource, drilledSlice, sourceMap]);
 
-  const drillViewKey = drilledSlice ? `detail-${drilledSlice.id}` : `list-${sourceFilterId ?? 'all'}-${contentCategoryFilter ?? modalityFilter ?? 'all'}-${selectedThemeMeta?.id ?? 'all'}`;
-  const catTabCls = (active: boolean) => `h-[28px] px-2.5 rounded-[4px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${active ? 'bg-[var(--accent-tint)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold' : 'bg-transparent border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] font-medium'}`;
+  const drillViewKey = drilledSlice
+    ? `detail-${drilledSlice.id}`
+    : `list-${sourceFilterId ?? 'all'}-${contentCategoryFilter ?? modalityFilter ?? 'all'}-${selectedThemeMeta?.id ?? 'all'}`;
+  const catTabCls = (active: boolean) => `${CAT_TAB_BASE} ${
+    active
+      ? 'bg-[var(--accent-tint)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold'
+      : 'bg-transparent border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle-hover)] font-medium'
+  }`;
 
   const renderDrilledSliceDetail = (sl: DataSlice) => {
     const src = sourceMap.get(sl.sourceId);
@@ -355,7 +405,9 @@ export function SourcesStage({
     const isPlaying = player.isSlicePlaying(sl.id);
     const isActiveSlice = player.activeSliceId === sl.id;
     const spotTail = formatSliceSpotForLocale(sl, mod, locale);
-    const cleanSpotTail = isEn ? spotTail : spotTail.replace(/\bPage\s+(\d+)\b/gi, '第 $1 页').replace(/\bEquation\b/gi, '公式').replace(/\bLocator\b/gi, '页码定位');
+    const cleanSpotTail = isEn
+      ? spotTail
+      : spotTail.replace(/\bPage\s+(\d+)\b/gi, '第 $1 页').replace(/\bEquation\b/gi, '公式').replace(/\bLocator\b/gi, '页码定位');
     const clipRange = sl.audioRangeSec ?? sl.videoRangeSec;
     const displaySec = isActiveSlice ? player.currentTime : (clipRange?.[0] ?? 0);
     const progressPct = isActiveSlice ? player.progressPct : 0;
@@ -370,34 +422,40 @@ export function SourcesStage({
     const parserFallback = getParserFallbackInfo(sl);
     const isPdfBlobBacked = Boolean(mod === 'document' && src && projectId && (src.hasBlob || src.blobKey) && sl.pageNo && sl.pageNo >= 1);
     const sliceCategory = classifySliceForStage01(sl, src);
-    const catMeta = sl.anchorKind === 'footnote' ? (isEn ? 'Footnote' : '脚注') : (TAB_LABEL_ZH[sliceCategory] && !isEn ? TAB_LABEL_ZH[sliceCategory]! : SLICE_TYPE_TAG[sliceCategory].en);
+    const catMeta = sl.anchorKind === 'footnote'
+      ? (isEn ? 'Footnote' : '脚注')
+      : (TAB_LABEL_ZH[sliceCategory] && !isEn ? TAB_LABEL_ZH[sliceCategory]! : SLICE_TYPE_TAG[sliceCategory].en);
     const excerptLabel = formatExcerptChipLabel(sl.id, isEn);
     const prevSlice = drilledSliceIdx > 0 ? visibleSlices[drilledSliceIdx - 1]! : null;
     const nextSlice = drilledSliceIdx >= 0 && drilledSliceIdx + 1 < visibleSlices.length ? visibleSlices[drilledSliceIdx + 1]! : null;
-    const pagerBtn = 'h-full px-1.5 inline-flex items-center gap-0.5 font-medium text-[var(--ink)] hover:text-[var(--accent-text)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 cursor-pointer disabled:cursor-not-allowed transition-colors';
+
+    const handleScrubKey = (e: React.KeyboardEvent<HTMLElement>) => {
+      if (e.key === 'ArrowRight') player.seekSlice(sl, src, displaySec + 1);
+      else if (e.key === 'ArrowLeft') player.seekSlice(sl, src, displaySec - 1);
+    };
 
     return (
       <article id={`curated-slice-${sl.id}`} data-testid={`slice-detail-view-${sl.id}`} data-slice-category={sliceCategory} className="max-w-[780px] mx-auto px-3 md:px-6 py-4 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-[13px] text-[var(--ink-secondary)] leading-snug">
-            {sl.pageNo ? <span className="font-medium text-[var(--ink)] tabular-nums">{isEn ? `p. ${sl.pageNo}` : `第 ${sl.pageNo} 页`}</span> : <span>{cleanSpotTail}</span>}
-            {' · '}{catMeta}{' · '}<span className="font-medium text-[var(--ink)] tabular-nums">{excerptLabel}</span>{src ? ` · ${formatShortSourceNameForLocale(src, locale)}` : ''}
-          </p>
-          <div className="flex items-center gap-2 shrink-0">
-            {latexFormula && (
-              <button type="button" data-testid={`toggle-latex-source-${sl.id}`} aria-pressed={showDetailLatex} onClick={() => setShowDetailLatex((v) => !v)} className="h-[30px] px-2.5 rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+          <p className="text-[13px] text-[var(--ink-secondary)] leading-snug">{sl.pageNo
+              ? <span className="font-medium text-[var(--ink)] tabular-nums">{isEn ? `p. ${sl.pageNo}` : `第 ${sl.pageNo} 页`}</span>
+              : <span>{cleanSpotTail}</span>}
+            {' · '}{catMeta}{' · '}
+            <span className="font-medium text-[var(--ink)] tabular-nums">{excerptLabel}</span>
+            {src ? ` · ${formatShortSourceNameForLocale(src, locale)}` : ''}</p>
+          <div className="flex items-center gap-2 shrink-0">{latexFormula && (
+              <button type="button" data-testid={`toggle-latex-source-${sl.id}`} aria-pressed={showDetailLatex} onClick={() => setShowDetailLatex((v) => !v)} className={LATEX_BTN_CLS}>
                 <Code2 className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
-                <span>{showDetailLatex ? (isEn ? 'Rendered Math' : '查看渲染公式') : (isEn ? 'Raw LaTeX' : '查看 LaTeX')}</span>
-              </button>
+                <span>{showDetailLatex ? (isEn ? 'Rendered Math' : '查看渲染公式') : (isEn ? 'Raw LaTeX' : '查看 LaTeX')}</span></button>
             )}
             <div className="inline-flex items-center h-[30px] px-1.5 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] text-[12px]">
-              <button type="button" data-testid="slice-detail-prev-btn" disabled={!prevSlice} onClick={() => prevSlice && setDrilledSliceId(prevSlice.id)} aria-label={isEn ? 'Previous excerpt' : '上一条摘录'} className={pagerBtn}>
-                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" /><span>{isEn ? 'Prev' : '上一条'}</span>
-              </button>
+              <button type="button" data-testid="slice-detail-prev-btn" disabled={!prevSlice}
+                onClick={() => prevSlice && setDrilledSliceId(prevSlice.id)} aria-label={isEn ? 'Previous excerpt' : '上一条摘录'} className={PAGER_BTN_CLS}>
+                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" /><span>{isEn ? 'Prev' : '上一条'}</span></button>
               <span className="px-1.5 text-[var(--ink-secondary)] tabular-nums select-none">· {Math.max(1, drilledSliceIdx + 1)} / {Math.max(1, visibleSlices.length)} ·</span>
-              <button type="button" data-testid="slice-detail-next-btn" disabled={!nextSlice} onClick={() => nextSlice && setDrilledSliceId(nextSlice.id)} aria-label={isEn ? 'Next excerpt' : '下一条摘录'} className={pagerBtn}>
-                <span>{isEn ? 'Next' : '下一条'}</span><ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              <button type="button" data-testid="slice-detail-next-btn" disabled={!nextSlice}
+                onClick={() => nextSlice && setDrilledSliceId(nextSlice.id)} aria-label={isEn ? 'Next excerpt' : '下一条摘录'} className={PAGER_BTN_CLS}>
+                <span>{isEn ? 'Next' : '下一条'}</span><ChevronRight className="w-3.5 h-3.5" aria-hidden="true" /></button>
             </div>
           </div>
         </div>
@@ -405,50 +463,65 @@ export function SourcesStage({
         <h2 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)] leading-[1.38]"><InlineAcademicText text={formatSliceRowHeadline(sl, sliceCategory, isEn)} /></h2>
 
         {mod === 'image' && src && (
-          <div className="rounded-[8px] bg-[var(--rail-bg)] border border-[var(--border)] p-4 space-y-3 max-w-[680px]">
+          <div className={MEDIA_CARD_CLS}>
             <div className="flex items-center justify-between gap-2 text-[12.5px]">
               <span className="font-medium text-[var(--ink)] truncate">{src.title}</span>
               <span className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums shrink-0">{src.dateRecorded}</span>
             </div>
-            <div className="w-full rounded-[6px] overflow-hidden bg-[#111318] flex items-center justify-center">
-              {!hasFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`) && resolvedImgUrl ? (
+            <div className="w-full rounded-[6px] overflow-hidden bg-[#111318] flex items-center justify-center">{!hasFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`) && resolvedImgUrl ? (
                 <div data-testid="image-preview-stage" className="relative inline-block max-w-full leading-none overflow-hidden">
-                  <img src={resolvedImgUrl} alt={src.title} referrerPolicy="no-referrer" onError={() => markFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`)} className="block w-auto h-auto max-w-full max-h-[420px] object-contain" />
+                  <img src={resolvedImgUrl} alt={src.title} referrerPolicy="no-referrer" onError={() => markFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`)}
+                    className="block w-auto h-auto max-w-full max-h-[420px] object-contain" />
                   {(src.regions ?? []).map((reg, idx) => {
                     const active = reg.id === sl.regionId;
+                    const outerShadow = active ? 'shadow-[0_0_0_1px_#FFFFFF] dark:shadow-[0_0_0_1px_#0F1115]' : 'shadow-[0_0_0_1px_#111318]';
+                    const innerRing = active ? 'border-[#1072C3] shadow-[inset_0_0_0_1px_#1072C3]' : 'border-[#FFFFFF] shadow-[inset_0_0_0_1px_#FFFFFF]';
                     return (
-                      <div key={reg.id} data-testid={active ? 'image-region-marquee-active' : 'image-region-marquee'} style={{ left: `${reg.x}%`, top: `${reg.y}%`, width: `${reg.w}%`, height: `${reg.h}%`, backgroundColor: 'transparent' }} className={`absolute box-border border-0 p-0 pointer-events-none bg-transparent ${active ? 'shadow-[0_0_0_1px_#FFFFFF] dark:shadow-[0_0_0_1px_#0F1115]' : 'shadow-[0_0_0_1px_#111318]'}`}>
-                        <span aria-hidden="true" className={`absolute inset-0 rounded-[2px] pointer-events-none border-0 bg-transparent ${active ? 'border-[#1072C3] shadow-[inset_0_0_0_1px_#1072C3]' : 'border-[#FFFFFF] shadow-[inset_0_0_0_1px_#FFFFFF]'}`} />
-                        <span className={`absolute top-0 ${reg.x > 85 ? 'right-0' : 'left-0'} text-[10px] font-semibold leading-none px-1 py-0.5 rounded-[2px] bg-[#111318] text-[#FFFFFF] tabular-nums pointer-events-none whitespace-nowrap transform-gpu`}>#{idx + 1}</span>
+                      <div key={reg.id} data-testid={active ? 'image-region-marquee-active' : 'image-region-marquee'}
+                        style={{ left: `${reg.x}%`, top: `${reg.y}%`, width: `${reg.w}%`, height: `${reg.h}%`, backgroundColor: 'transparent' }}
+                        className={`absolute box-border border-0 p-0 pointer-events-none bg-transparent ${outerShadow}`}>
+                        <span aria-hidden="true" className={`absolute inset-0 rounded-[2px] pointer-events-none border-0 bg-transparent ${innerRing}`} />
+                        <span className={`absolute top-0 ${reg.x > 85 ? 'right-0' : 'left-0'} text-[10px] font-semibold leading-none`
+                          + ' px-1 py-0.5 rounded-[2px] bg-[#111318] text-[#FFFFFF] tabular-nums pointer-events-none whitespace-nowrap transform-gpu'}>
+                          #{idx + 1}</span>
                       </div>
                     );
                   })}
                 </div>
               ) : (
-                <div className="aspect-video w-full flex items-center justify-center gap-2 text-[#FFFFFF] bg-[#111318] p-6"><ImageIcon className="w-5 h-5" aria-hidden="true" /><span className="text-xs">{src.title}</span></div>
+                <div className="aspect-video w-full flex items-center justify-center gap-2 text-[#FFFFFF] bg-[#111318] p-6">
+                  <ImageIcon className="w-5 h-5" aria-hidden="true" /><span className="text-xs">{src.title}</span>
+                </div>
               )}
             </div>
-            {activeRegion && <p className="text-[14px] text-[var(--ink-secondary)] leading-[1.65]"><span className="font-semibold text-[var(--ink)]">{activeRegion.label}:</span> {activeRegion.caption}</p>}
+            {activeRegion && (
+              <p className="text-[14px] text-[var(--ink-secondary)] leading-[1.65]"><span className="font-semibold text-[var(--ink)]">{activeRegion.label}:</span> {activeRegion.caption}</p>
+            )}
           </div>
         )}
 
         {mod === 'video' && src && (
-          <div className="rounded-[8px] bg-[var(--rail-bg)] border border-[var(--border)] p-4 space-y-3 max-w-[680px]">
-            <div className="relative aspect-[16/8] rounded-[6px] bg-[#111318] overflow-hidden">
-              {sliceMediaUrl ? (
-                <video ref={player.getMediaRefCallback(sl.id)} src={sliceMediaUrl} poster={src.imageUrl ?? undefined} playsInline preload="metadata" onError={() => player.markMediaElementError(src.id, sl, src)} className="w-full h-full object-cover block" data-testid={`slice-video-${sl.id}`} />
+          <div className={MEDIA_CARD_CLS}>
+            <div className="relative aspect-[16/8] rounded-[6px] bg-[#111318] overflow-hidden">{sliceMediaUrl ? (
+                <video ref={player.getMediaRefCallback(sl.id)} src={sliceMediaUrl} poster={src.imageUrl ?? undefined} playsInline preload="metadata"
+                  onError={() => player.markMediaElementError(src.id, sl, src)} className="w-full h-full object-cover block" data-testid={`slice-video-${sl.id}`} />
               ) : src.imageUrl && !hasFailedImage(`${src.id}::${src.imageUrl}`) ? (
-                <img src={src.imageUrl} alt={activeKeyframe?.caption ?? sl.headline} referrerPolicy="no-referrer" onError={() => markFailedImage(`${src.id}::${src.imageUrl}`)} className={`w-full h-full object-cover ${activeKeyframe?.scene === 'pedestrian-detour' ? 'scale-110 object-right' : 'object-left'}`} />
+                <img src={src.imageUrl} alt={activeKeyframe?.caption ?? sl.headline} referrerPolicy="no-referrer" onError={() => markFailedImage(`${src.id}::${src.imageUrl}`)}
+                  className={`w-full h-full object-cover ${activeKeyframe?.scene === 'pedestrian-detour' ? 'scale-110 object-right' : 'object-left'}`} />
               ) : null}
-              <span className="absolute top-2.5 left-2.5 text-[11px] font-medium px-2 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF] tabular-nums pointer-events-none">{isPlaying && clipRange ? `${formatClipTime(displaySec)} / ${formatClipTime(clipRange[1])}` : (activeKeyframe?.locator ?? sl.locator)}</span>
-              <span className="absolute bottom-2 inset-x-2.5 px-2.5 py-1 rounded-[4px] bg-[#111318] text-[12px] font-medium text-[#FFFFFF] truncate pointer-events-none">{activeKeyframe?.caption ?? sl.headline}</span>
+              <span className="absolute top-2.5 left-2.5 text-[11px] font-medium px-2 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF] tabular-nums pointer-events-none">
+                {isPlaying && clipRange ? `${formatClipTime(displaySec)} / ${formatClipTime(clipRange[1])}` : (activeKeyframe?.locator ?? sl.locator)}</span>
+              <span className="absolute bottom-2 inset-x-2.5 px-2.5 py-1 rounded-[4px] bg-[#111318] text-[12px] font-medium text-[#FFFFFF] truncate pointer-events-none">
+                {activeKeyframe?.caption ?? sl.headline}</span>
             </div>
             {clipRange && (
               <div className="flex items-center gap-3">
-                <ClipPlayButton isPlaying={isPlaying} onClick={() => player.toggleSlice(sl, src)} ariaLabel={isEn ? `${isPlaying ? 'Pause' : 'Play'} video clip` : `${isPlaying ? '暂停' : '播放'}视频片段`} />
-                <div role="slider" aria-label={isEn ? 'Scrub video clip progress' : '拖动视频片段进度'} aria-valuemin={clipRange[0]} aria-valuemax={clipRange[1]} aria-valuenow={Math.round(displaySec)} tabIndex={0} onClick={(e) => handleTrackSeek(e, sl, src, clipRange)} onKeyDown={(e) => { if (e.key === 'ArrowRight') player.seekSlice(sl, src, displaySec + 1); else if (e.key === 'ArrowLeft') player.seekSlice(sl, src, displaySec - 1); }} className="flex-1 h-1.5 rounded-[4px] bg-[var(--border)] overflow-hidden cursor-pointer">
-                  <div style={{ width: `${progressPct}%` }} className="h-full bg-[var(--accent)] transition-all duration-150" />
-                </div>
+                <ClipPlayButton isPlaying={isPlaying} onClick={() => player.toggleSlice(sl, src)}
+                  ariaLabel={isEn ? `${isPlaying ? 'Pause' : 'Play'} video clip` : `${isPlaying ? '暂停' : '播放'}视频片段`} />
+                <div role="slider" aria-label={isEn ? 'Scrub video clip progress' : '拖动视频片段进度'}
+                  aria-valuemin={clipRange[0]} aria-valuemax={clipRange[1]} aria-valuenow={Math.round(displaySec)} tabIndex={0}
+                  onClick={(e) => handleTrackSeek(e, sl, src, clipRange)} onKeyDown={handleScrubKey} className="flex-1 h-1.5 rounded-[4px] bg-[var(--border)] overflow-hidden cursor-pointer">
+                  <div style={{ width: `${progressPct}%` }} className="h-full bg-[var(--accent)] transition-all duration-150" /></div>
                 <span className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums shrink-0">{formatClipTime(displaySec)} / {formatClipTime(clipRange[1])}</span>
               </div>
             )}
@@ -456,28 +529,47 @@ export function SourcesStage({
         )}
 
         {mod === 'audio' && clipRange && (
-          <div className="rounded-[8px] bg-[var(--rail-bg)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 max-w-[680px]">
-            {sliceMediaUrl && <audio ref={player.getMediaRefCallback(sl.id)} src={sliceMediaUrl} preload="metadata" onError={() => src && player.markMediaElementError(src.id, sl, src)} className="sr-only" data-testid={`slice-audio-${sl.id}`} />}
-            <ClipPlayButton isPlaying={isPlaying} onClick={() => player.toggleSlice(sl, src)} ariaLabel={isEn ? `${isPlaying ? 'Pause' : 'Play'} audio clip` : `${isPlaying ? '暂停' : '播放'}音频片段`} />
-            <div role="slider" aria-label={isEn ? 'Scrub audio clip progress' : '拖动音频片段进度'} aria-valuemin={clipRange[0]} aria-valuemax={clipRange[1]} aria-valuenow={Math.round(displaySec)} tabIndex={0} onClick={(e) => handleTrackSeek(e, sl, src, clipRange)} onKeyDown={(e) => { if (e.key === 'ArrowRight') player.seekSlice(sl, src, displaySec + 1); else if (e.key === 'ArrowLeft') player.seekSlice(sl, src, displaySec - 1); }} className="flex-1 flex items-center gap-1 h-6 cursor-pointer">
-              {(src?.waveform ?? DEFAULT_WAVEFORM).map((amp, idx, arr) => (
-                <span key={idx} style={{ height: `${Math.max(20, amp)}%` }} className={`flex-1 rounded-[2px] transition-colors ${isActiveSlice && ((idx + 1) / arr.length) * 100 <= progressPct ? 'bg-[var(--accent)]' : 'bg-[var(--border-hover)]'}`} />
-              ))}
+          <div className="rounded-[8px] bg-[var(--rail-bg)] border border-[var(--border)] px-4 py-3 flex items-center gap-3 max-w-[680px]">{sliceMediaUrl && (
+              <audio ref={player.getMediaRefCallback(sl.id)} src={sliceMediaUrl} preload="metadata"
+                onError={() => src && player.markMediaElementError(src.id, sl, src)} className="sr-only" data-testid={`slice-audio-${sl.id}`} />
+            )}
+            <ClipPlayButton isPlaying={isPlaying} onClick={() => player.toggleSlice(sl, src)}
+              ariaLabel={isEn ? `${isPlaying ? 'Pause' : 'Play'} audio clip` : `${isPlaying ? '暂停' : '播放'}音频片段`} />
+            <div role="slider" aria-label={isEn ? 'Scrub audio clip progress' : '拖动音频片段进度'}
+              aria-valuemin={clipRange[0]} aria-valuemax={clipRange[1]} aria-valuenow={Math.round(displaySec)} tabIndex={0}
+              onClick={(e) => handleTrackSeek(e, sl, src, clipRange)} onKeyDown={handleScrubKey} className="flex-1 flex items-center gap-1 h-6 cursor-pointer">
+              {(src?.waveform ?? DEFAULT_WAVEFORM).map((amp, idx, arr) => {
+                const filled = isActiveSlice && ((idx + 1) / arr.length) * 100 <= progressPct;
+                return (
+                  <span key={idx} style={{ height: `${Math.max(20, amp)}%` }}
+                    className={`flex-1 rounded-[2px] transition-colors ${filled ? 'bg-[var(--accent)]' : 'bg-[var(--border-hover)]'}`} />
+                );
+              })}
             </div>
             <span className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums shrink-0">{formatClipTime(displaySec)} / {formatClipTime(clipRange[1])}</span>
           </div>
         )}
 
         {isPdfBlobBacked && src && projectId && sl.pageNo && (
-          <PdfAnchorPreview projectId={projectId} sourceId={src.id} sliceId={sl.id} sourceTitle={src.title} pageNo={sl.pageNo} locator={sl.locator} anchorKind={sl.anchorKind} bbox={sl.bbox} figureCaption={sl.anchorKind === 'figure' ? figureCaption : null} cacheKeySuffix={src.blobKey ?? null} defaultCollapsed={sl.anchorKind !== 'figure' && !(sl.anchorKind === 'formula' && sl.bbox)} isEn={isEn} />
+          <PdfAnchorPreview projectId={projectId} sourceId={src.id} sliceId={sl.id} sourceTitle={src.title} pageNo={sl.pageNo} locator={sl.locator} anchorKind={sl.anchorKind} bbox={sl.bbox}
+            figureCaption={sl.anchorKind === 'figure' ? figureCaption : null} cacheKeySuffix={src.blobKey ?? null}
+            defaultCollapsed={sl.anchorKind !== 'figure' && !(sl.anchorKind === 'formula' && sl.bbox)} isEn={isEn} />
         )}
-        {!isPdfBlobBacked && figureCaption && <p data-testid={`slice-figure-caption-${sl.id}`} className="text-[14.5px] text-[var(--ink-secondary)] leading-[1.68]"><InlineAcademicText text={formatInlineMathCandidate(figureCaption)} /></p>}
-        {latexFormula && <FormulaBlock id={sl.id} latex={latexFormula} displayMode={sp?.displayMode !== false} testId={`slice-formula-${sl.id}`} showSource={showDetailLatex} onToggleSource={() => setShowDetailLatex((v) => !v)} hideInlineToggle />}
+        {!isPdfBlobBacked && figureCaption && (
+          <p data-testid={`slice-figure-caption-${sl.id}`} className="text-[14.5px] text-[var(--ink-secondary)] leading-[1.68]">
+            <InlineAcademicText text={formatInlineMathCandidate(figureCaption)} /></p>
+        )}
+        {latexFormula && (
+          <FormulaBlock id={sl.id} latex={latexFormula} displayMode={sp?.displayMode !== false} testId={`slice-formula-${sl.id}`}
+            showSource={showDetailLatex} onToggleSource={() => setShowDetailLatex((v) => !v)} hideInlineToggle />
+        )}
         {markdownTable && <AcademicMarkdownTable markdown={markdownTable} testId={`slice-table-${sl.id}`} />}
         {sl.rawQuote && !shouldHideRedundantDetailRawQuote(sl.rawQuote, markdownTable, latexFormula) && (
           <p data-testid={`slice-raw-quote-${sl.id}`} className="text-[15.5px] text-[var(--ink-body)] leading-[1.8]">{renderHighlightedQuote(sl.rawQuote, sl.highlightSpan)}</p>
         )}
-        {sl.boundary && <p className="text-[15px] text-[var(--ink-secondary)] leading-[1.75]"><InlineAcademicText text={formatInlineMathCandidate(sl.boundary)} /></p>}
+        {sl.boundary && (
+          <p className="text-[15px] text-[var(--ink-secondary)] leading-[1.75]"><InlineAcademicText text={formatInlineMathCandidate(sl.boundary)} /></p>
+        )}
 
         <dl className="border-t border-[var(--border-subtle)]">
           {sl.fields.map((field, idx) => (
@@ -491,15 +583,23 @@ export function SourcesStage({
               <dt className="w-[132px] shrink-0 text-[12.5px] font-medium text-[var(--ink-secondary)]">{isEn ? 'Provenance' : '溯源'}</dt>
               <dd className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
                 <span className="text-[12px] font-medium text-[var(--ink)] tabular-nums">{excerptLabel}</span>
-                {parserLabel && <span data-testid={`slice-parser-provenance-${sl.id}`} className="inline-flex items-center px-2 py-0.5 rounded-[4px] bg-[var(--subtle)] border border-[var(--border)] text-[11.5px] text-[var(--ink-secondary)]">{parserLabel}</span>}
-                {parserFallback.occurred && <span data-testid={`slice-parser-fallback-${sl.id}`} className="inline-flex items-center px-2 py-0.5 rounded-[4px] bg-[var(--tension-tint)] border border-[var(--border)] text-[11.5px] font-medium text-[var(--tension-text)]">{isEn ? 'Fallback' : '已切换保底解析'}</span>}
-                {parserFallback.occurred && parserFallback.reason && <span data-testid={`slice-parser-fallback-reason-${sl.id}`} className="text-[12px] text-[var(--ink-secondary)]">{parserFallback.reason}</span>}
-              </dd>
+                {parserLabel && (
+                  <span data-testid={`slice-parser-provenance-${sl.id}`} className={`${SLICE_TAG_CLS} bg-[var(--subtle)] text-[var(--ink-secondary)]`}>{parserLabel}</span>
+                )}
+                {parserFallback.occurred && (
+                  <span data-testid={`slice-parser-fallback-${sl.id}`} className={`${SLICE_TAG_CLS} bg-[var(--tension-tint)] font-medium text-[var(--tension-text)]`}>
+                    {isEn ? 'Fallback' : '已切换保底解析'}</span>
+                )}
+                {parserFallback.occurred && parserFallback.reason && (
+                  <span data-testid={`slice-parser-fallback-reason-${sl.id}`} className="text-[12px] text-[var(--ink-secondary)]">{parserFallback.reason}</span>
+                )}</dd>
             </div>
             {onToggleSliceFocus && (
-              <button type="button" onClick={() => onToggleSliceFocus(sl.id)} className="text-[12.5px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer shrink-0 self-start sm:self-auto">
-                {sl.focused ? (isEn ? 'Exclude excerpt from current scope' : '从当前范围中排除此摘录') : (isEn ? 'Include excerpt in current scope' : '将此摘录纳入当前范围')}
-              </button>
+              <button type="button" onClick={() => onToggleSliceFocus(sl.id)}
+                className="text-[12.5px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer shrink-0 self-start sm:self-auto">
+                {sl.focused
+                  ? (isEn ? 'Exclude excerpt from current scope' : '从当前范围中排除此摘录')
+                  : (isEn ? 'Include excerpt in current scope' : '将此摘录纳入当前范围')}</button>
             )}
           </div>
         </dl>
@@ -515,56 +615,74 @@ export function SourcesStage({
         items={breadcrumbItems}
         rightSlot={drilledSlice ? (
           <>
-            <button type="button" data-testid="slice-detail-back-btn" onClick={() => setDrilledSliceId(null)} className="h-[34px] px-3 rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)] text-[12.5px] font-medium text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0">
-              <ChevronLeft className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" /><span>{isEn ? 'Back to excerpts' : '返回摘录列表'}</span>
-            </button>
-            <button type="button" onClick={() => { setDrilledSliceId(null); setTimeout(() => searchInputRef.current?.focus(), 0); }} aria-label={isEn ? 'Search excerpts' : '搜索摘录'} title={isEn ? 'Search excerpts' : '搜索摘录'} className="w-[34px] h-[34px] rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors">
-              <Search className="w-4 h-4" aria-hidden="true" />
-            </button>
+            <button type="button" data-testid="slice-detail-back-btn" onClick={() => setDrilledSliceId(null)}
+              className={`${TOOLBAR_CHIP_CLS} bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border-[var(--border)] font-medium text-[var(--ink)] gap-1`}>
+              <ChevronLeft className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
+              <span>{isEn ? 'Back to excerpts' : '返回摘录列表'}</span></button>
+            <button type="button" onClick={focusSearchSoon} aria-label={isEn ? 'Search excerpts' : '搜索摘录'} title={isEn ? 'Search excerpts' : '搜索摘录'} className={BTN_ICON_SQ}>
+              <Search className="w-4 h-4" aria-hidden="true" /></button>
           </>
         ) : (
           <>
             {selectedSource?.hasBlob && onResliceSource && (
-              <button type="button" data-testid="reslice-selected-source-btn" disabled={Boolean(reslicingSourceId)} onClick={() => onResliceSource(selectedSource.id)} className={`h-[34px] px-3 rounded-[6px] border text-[12.5px] ${BTN_ACCENT_CHIP} hover:bg-[var(--accent-border)]/70 disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors font-medium`}>
+              <button type="button" data-testid="reslice-selected-source-btn" disabled={Boolean(reslicingSourceId)} onClick={() => onResliceSource(selectedSource.id)}
+                className={RESLICE_BTN_CLS}>
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${reslicingSourceId === selectedSource.id ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>{reslicingSourceId === selectedSource.id ? (isEn ? 'Re-extracting…' : '正在重新提取…') : (isEn ? 'Re-extract' : '重新提取')}</span>
-              </button>
+                <span>{reslicingSourceId === selectedSource.id ? (isEn ? 'Re-extracting…' : '正在重新提取…') : (isEn ? 'Re-extract' : '重新提取')}</span></button>
             )}
             <div className="relative w-[170px] sm:w-[215px]">
-              <input ref={searchInputRef} type="search" value={searchQuery} onChange={(e) => { setDrilledSliceId(null); setSearchQuery(e.target.value); }} data-testid="slice-keyword-search" placeholder={isEn ? 'Search excerpts, formulas…' : '搜索摘录标题、正文、公式…'} aria-label={isEn ? 'Search excerpts' : '关键词搜索摘录'} className="w-full h-[34px] pl-3 pr-7 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)] text-[12.5px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent)] focus:bg-[var(--surface)] focus:outline-none transition-colors" />
-              {searchQuery && <button type="button" onClick={() => setSearchQuery('')} aria-label={isEn ? 'Clear search' : '清空搜索'} className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"><X className="w-3.5 h-3.5" aria-hidden="true" /></button>}
+              <input
+                ref={searchInputRef} type="search" value={searchQuery}
+                onChange={(e) => {
+                  setDrilledSliceId(null);
+                  setSearchQuery(e.target.value);
+                }}
+                data-testid="slice-keyword-search" placeholder={isEn ? 'Search excerpts, formulas…' : '搜索摘录标题、正文、公式…'}
+                aria-label={isEn ? 'Search excerpts' : '关键词搜索摘录'} className={SEARCH_INPUT_CLS} />
+              {searchQuery && (
+                <button type="button" onClick={() => setSearchQuery('')} aria-label={isEn ? 'Clear search' : '清空搜索'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer">
+                  <X className="w-3.5 h-3.5" aria-hidden="true" /></button>
+              )}
             </div>
-            <button type="button" onClick={() => searchInputRef.current?.focus()} aria-label={isEn ? 'Focus excerpt search' : '聚焦摘录搜索'} title={isEn ? 'Search excerpts' : '搜索摘录'} className="w-[34px] h-[34px] rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)] text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors">
-              <Search className="w-4 h-4" aria-hidden="true" />
-            </button>
-            {isScopedSubset && <button type="button" onClick={resetAll} className="h-[34px] px-2.5 rounded-[6px] text-[12.5px] font-medium text-[var(--accent-text)] hover:bg-[var(--accent-tint)] whitespace-nowrap shrink-0 cursor-pointer transition-colors">{isEn ? 'Reset' : '重置'}</button>}
+            <button type="button" onClick={() => searchInputRef.current?.focus()}
+              aria-label={isEn ? 'Focus excerpt search' : '聚焦摘录搜索'} title={isEn ? 'Search excerpts' : '搜索摘录'} className={BTN_ICON_SQ}>
+              <Search className="w-4 h-4" aria-hidden="true" /></button>
+            {isScopedSubset && (
+              <button
+                type="button" onClick={resetAll}
+                className="h-[34px] px-2.5 rounded-[6px] text-[12.5px] font-medium text-[var(--accent-text)] hover:bg-[var(--accent-tint)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {isEn ? 'Reset' : '重置'}</button>
+            )}
           </>
-        )}
-      />
+        )} />
 
       <div className={drilledSlice ? 'hidden' : 'px-5 py-2.5 border-b border-[var(--border-subtle)] shrink-0 bg-[var(--bg)] space-y-2'}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div role="group" data-testid="slice-content-category-track" aria-label={isEn ? 'Filter by data type' : '按数据类型筛选'} className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[6px] bg-[var(--subtle)]">
-            <button type="button" data-testid="slice-category-tab-all" aria-pressed={contentCategoryFilter === null && modalityFilter === null} onClick={() => { setDrilledSliceId(null); onUpdateFilters({ contentCategoryFilter: null, modalityFilter: null }); }} className={catTabCls(contentCategoryFilter === null && modalityFilter === null)}>
+          <div role="group" data-testid="slice-content-category-track" aria-label={isEn ? 'Filter by data type' : '按数据类型筛选'}
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[6px] bg-[var(--subtle)]">
+            <button type="button" data-testid="slice-category-tab-all" aria-pressed={contentCategoryFilter === null && modalityFilter === null}
+              onClick={() => applyFilter({ contentCategoryFilter: null, modalityFilter: null })} className={catTabCls(contentCategoryFilter === null && modalityFilter === null)}>
               <span>{isEn ? 'All' : '全部'}</span>
-              <span className={`text-[11px] tabular-nums ${contentCategoryFilter === null && modalityFilter === null ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>{categoryCounts.all}</span>
-            </button>
+              <span className={`text-[11px] tabular-nums ${contentCategoryFilter === null && modalityFilter === null ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>
+                {categoryCounts.all}</span></button>
             {visibleCategoryTabs.map((cat) => {
               const active = contentCategoryFilter === cat;
               return (
-                <button key={cat} type="button" data-testid={`slice-category-tab-${cat}`} aria-pressed={active} onClick={() => { setDrilledSliceId(null); onUpdateFilters({ contentCategoryFilter: active ? null : cat }); }} className={catTabCls(active)}>
+                <button key={cat} type="button" data-testid={`slice-category-tab-${cat}`} aria-pressed={active} onClick={() => applyFilter({ contentCategoryFilter: active ? null : cat })}
+                  className={catTabCls(active)}>
                   <span>{isEn ? getSliceContentCategoryLabel(cat, locale) : (TAB_LABEL_ZH[cat] ?? getSliceContentCategoryLabel(cat, locale))}</span>
-                  <span className={`text-[11px] tabular-nums ${active ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>{categoryCounts[cat]}</span>
-                </button>
+                  <span className={`text-[11px] tabular-nums ${active ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>{categoryCounts[cat]}</span></button>
               );
             })}
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
             <span className="text-[12px] text-[var(--ink-faint)] hidden xl:inline">{isEn ? 'Page order · Click row for details' : '按原文页序 · 点击单条直达详情'}</span>
-            <button type="button" data-testid="toggle-themes-cues-drawer" aria-expanded={themesDrawerOpen} onClick={() => setThemesDrawerOpen((p) => !p)} className={`h-[30px] px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${themesDrawerOpen || selectedThemeMeta || selectedSignalCluster ? BTN_ACCENT_CHIP : BTN_SUBTLE_CHIP}`}>
+            <button type="button" data-testid="toggle-themes-cues-drawer" aria-expanded={themesDrawerOpen} onClick={() => setThemesDrawerOpen((p) => !p)}
+              className={`h-[30px] px-2.5 ${FILTER_PILL_BASE} text-[12px] shrink-0 ${themesDrawerOpen || selectedThemeMeta || selectedSignalCluster ? BTN_ACCENT_CHIP : BTN_SUBTLE_CHIP}`}>
               <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-              <span>{selectedThemeMeta?.label ?? selectedSignalCluster?.label ?? (isEn ? 'Themes & Cues' : '主题与线索')}</span>
-            </button>
+              <span>{selectedThemeMeta?.label ?? selectedSignalCluster?.label ?? (isEn ? 'Themes & Cues' : '主题与线索')}</span></button>
           </div>
         </div>
 
@@ -575,15 +693,21 @@ export function SourcesStage({
                 <span className="text-[12px] font-medium text-[var(--ink-secondary)] mr-1">{isEn ? 'Themes' : '主题'}:</span>
                 {themeDistribution.items.map((item) => {
                   const slug = item.themeSlug ?? item.themeId ?? item.id;
-                  const meta = (slug ? themeLookup.get(slug) : undefined) ?? (item.themeId ? themeLookup.get(item.themeId) : undefined) ?? themeLookup.get(item.id);
+                  const meta = (slug ? themeLookup.get(slug) : undefined)
+                    ?? (item.themeId ? themeLookup.get(item.themeId) : undefined)
+                    ?? themeLookup.get(item.id);
                   const label = meta?.label || item.label;
                   const selected = isThemeKeySelected(effectiveThemeSlug, slug, item.id, item.themeId, meta);
+                  const ariaLabel = isEn
+                    ? `Filter by theme "${label}": ${item.totalCount} of ${themeDistribution.poolSize} excerpts`
+                    : `按主题“${label}”筛选：${item.totalCount} / ${themeDistribution.poolSize} 条摘录`;
                   return (
-                    <button key={`theme-filter-${item.id}`} type="button" aria-pressed={selected} aria-label={isEn ? `Filter by theme "${label}": ${item.totalCount} of ${themeDistribution.poolSize} excerpts` : `按主题“${label}”筛选：${item.totalCount} / ${themeDistribution.poolSize} 条摘录`} title={resolveThemeTakeaway(slug, meta, item, isEn) || label} onClick={() => { if (!slug) return; setDrilledSliceId(null); onUpdateFilters({ themeFilter: selected ? 'all' : slug }); }} className={`h-[28px] px-2.5 rounded-[6px] border inline-flex items-center gap-1.5 text-[12px] transition-colors cursor-pointer ${selected ? BTN_ACCENT_CHIP : BTN_SUBTLE_CHIP}`}>
+                    <button key={`theme-filter-${item.id}`} type="button" aria-pressed={selected} aria-label={ariaLabel} title={resolveThemeTakeaway(slug, meta, item, isEn) || label}
+                      onClick={() => slug && applyFilter({ themeFilter: selected ? 'all' : slug })}
+                      className={`h-[28px] px-2.5 ${FILTER_PILL_BASE} text-[12px] ${selected ? BTN_ACCENT_CHIP : BTN_SUBTLE_CHIP}`}>
                       <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${getThemeAccentDotClass(slug || item.id)}`} />
                       <span>{label}</span>
-                      <span className={`text-[10.5px] tabular-nums ${selected ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>{item.focusedCount}/{item.totalCount}</span>
-                    </button>
+                      <span className={`text-[10.5px] tabular-nums ${selected ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>{item.focusedCount}/{item.totalCount}</span></button>
                   );
                 })}
               </div>
@@ -593,10 +717,10 @@ export function SourcesStage({
                   {signalDistribution.items.map((item) => {
                     const selected = signalFilterId === item.id;
                     return (
-                      <button key={`cue-filter-${item.id}`} type="button" aria-pressed={selected} onClick={() => { setDrilledSliceId(null); onUpdateFilters({ signalFilterId: selected ? null : item.id }); }} className={`h-[26px] px-2.5 rounded-[6px] border inline-flex items-center gap-1.5 text-[11.5px] transition-colors cursor-pointer ${selected ? BTN_ACCENT_CHIP : BTN_SUBTLE_CHIP}`}>
+                      <button key={`cue-filter-${item.id}`} type="button" aria-pressed={selected} onClick={() => applyFilter({ signalFilterId: selected ? null : item.id })}
+                        className={`h-[26px] px-2.5 ${FILTER_PILL_BASE} text-[11.5px] ${selected ? BTN_ACCENT_CHIP : BTN_SUBTLE_CHIP}`}>
                         <span>{item.label}</span>
-                        <span className={`text-[10.5px] tabular-nums ${selected ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>{item.totalCount}</span>
-                      </button>
+                        <span className={`text-[10.5px] tabular-nums ${selected ? 'text-[var(--accent-text)]' : 'text-[var(--ink-faint)]'}`}>{item.totalCount}</span></button>
                     );
                   })}
                 </div>
@@ -613,48 +737,52 @@ export function SourcesStage({
         const mediaUrl = src?.modality === 'audio' ? player.getSliceMediaUrl(src) : null;
         const prov = getParserProvenanceLabel(sl, isEn);
         const fb = getParserFallbackInfo(sl);
+        const fbLabel = fb.reason
+          ? (isEn ? `Fallback: ${fb.reason}` : `已切换保底解析：${fb.reason}`)
+          : (isEn ? 'Fallback' : '已切换保底解析');
         return (
           <React.Fragment key={`pool-${sl.id}`}>
             {mediaUrl && <audio ref={player.getMediaRefCallback(sl.id)} src={mediaUrl} preload="none" className="sr-only" data-testid={`slice-audio-${sl.id}`} />}
             {prov && <span data-testid={`slice-parser-provenance-${sl.id}`} aria-hidden="true" className="sr-only">{prov}</span>}
-            {fb.occurred && <span data-testid={`slice-parser-fallback-${sl.id}`} aria-hidden="true" className="sr-only">{fb.reason ? (isEn ? `Fallback: ${fb.reason}` : `已切换保底解析：${fb.reason}`) : (isEn ? 'Fallback' : '已切换保底解析')}</span>}
+            {fb.occurred && <span data-testid={`slice-parser-fallback-${sl.id}`} aria-hidden="true" className="sr-only">{fbLabel}</span>}
           </React.Fragment>
         );
       })}
 
       <div className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3.5 py-2">
-        <div key={drillViewKey} className="fn-drill-stage">
-          {drilledSlice ? renderDrilledSliceDetail(drilledSlice) : visibleSlices.length === 0 ? (
+        <div key={drillViewKey} className="fn-drill-stage">{drilledSlice ? renderDrilledSliceDetail(drilledSlice) : visibleSlices.length === 0 ? (
             <div data-testid="slices-empty-filter-state" className="px-5 py-12 text-center space-y-3">
-              <p className="text-[14px] text-[var(--ink-secondary)]">
-                {slices.length > 0
-                  ? (isEn ? `No excerpts match the current filter combination (${slices.length} total excerpts in project).` : `当前筛选组合下暂无匹配摘录（项目内共有 ${slices.length} 条可用摘录）。`)
-                  : (isEn ? 'No research excerpts yet. Add a source to begin.' : '当前项目暂无研究摘录，请先添加研究资料。')}
-              </p>
-              {slices.length > 0 && <button type="button" data-testid="reset-empty-filter-btn" onClick={resetAll} className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13px] font-medium cursor-pointer">{isEn ? `Reset Filters & View All (${slices.length})` : `一键重置筛选并查看全部（${slices.length} 条）`}</button>}
+              <p className="text-[14px] text-[var(--ink-secondary)]">{slices.length > 0
+                  ? (isEn
+                    ? `No excerpts match the current filter combination (${slices.length} total excerpts in project).`
+                    : `当前筛选组合下暂无匹配摘录（项目内共有 ${slices.length} 条可用摘录）。`)
+                  : (isEn ? 'No research excerpts yet. Add a source to begin.' : '当前项目暂无研究摘录，请先添加研究资料。')}</p>
+              {slices.length > 0 && (
+                <button type="button" data-testid="reset-empty-filter-btn" onClick={resetAll} className="lg-btn-primary h-[36px] px-4 rounded-[6px] text-[13px] font-medium cursor-pointer">
+                  {isEn ? `Reset Filters & View All (${slices.length})` : `一键重置筛选并查看全部（${slices.length} 条）`}</button>
+              )}
             </div>
           ) : (
-            <div role="list" aria-label={isEn ? 'Curated Excerpts' : '已整理摘录'}>
-              {visibleSlices.map((sl) => {
+            <div role="list" aria-label={isEn ? 'Curated Excerpts' : '已整理摘录'}>{visibleSlices.map((sl) => {
                 const src = sourceMap.get(sl.sourceId);
                 const spot = formatSliceSpotForLocale(sl, src?.modality, locale);
                 const cat = classifySliceForStage01(sl, src);
                 const tag = SLICE_TYPE_TAG[cat];
                 return (
                   <div key={sl.id} id={`curated-slice-${sl.id}`} role="listitem" data-slice-category={cat}>
-                    <button type="button" data-testid={`slice-drill-row-${sl.id}`} onClick={() => setDrilledSliceId(sl.id)} className="w-full min-h-[46px] px-4 py-2.5 fn-drill-row border-b border-[var(--border-subtle)] rounded-none flex items-center justify-between gap-3.5 text-left cursor-pointer group">
+                    <button type="button" data-testid={`slice-drill-row-${sl.id}`} onClick={() => setDrilledSliceId(sl.id)} className={DRILL_ROW_CLS}>
                       <div className="min-w-0 flex items-center gap-3 flex-1">
                         <span className={`w-[44px] shrink-0 text-[11px] font-semibold tabular-nums ${tag.color}`}>{isEn ? tag.en : tag.zh}</span>
                         <span className="text-[13.5px] font-normal text-[var(--ink)] leading-[1.45] truncate"><InlineAcademicText text={formatSliceRowHeadline(sl, cat, isEn)} /></span>
                         {(sl.audioRangeSec ?? sl.videoRangeSec) && player.isSlicePlaying(sl.id) && (
-                          <span className="text-[11.5px] text-[var(--accent-text)] inline-flex items-center gap-1 shrink-0 tabular-nums"><Volume2 className="w-3.5 h-3.5" aria-hidden="true" /><span>{isEn ? 'Playing' : '播放中'}</span></span>
+                          <span className="text-[11.5px] text-[var(--accent-text)] inline-flex items-center gap-1 shrink-0 tabular-nums">
+                            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" /><span>{isEn ? 'Playing' : '播放中'}</span></span>
                         )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-[11.5px] text-[var(--ink-faint)] tabular-nums whitespace-nowrap">{formatRowPageCode(sl, spot, isEn)}</span>
                         <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-faint)] shrink-0" aria-hidden="true" />
-                      </div>
-                    </button>
+                      </div></button>
                   </div>
                 );
               })}
@@ -663,13 +791,13 @@ export function SourcesStage({
         </div>
       </div>
 
-      <StageFooterBar
-        testId="sources-card-footer"
-        left={drilledSlice
-          ? (isEn ? `Inspecting ${formatExcerptChipLabel(drilledSlice.id, isEn)} (${Math.max(1, drilledSliceIdx + 1)} / ${Math.max(1, visibleSlices.length)})` : `正在查看${formatExcerptChipLabel(drilledSlice.id, isEn)}（第 ${Math.max(1, drilledSliceIdx + 1)} / ${Math.max(1, visibleSlices.length)} 条）`)
-          : isScopedSubset ? (isEn ? `${visibleSlices.length} / ${slices.length} excerpts in view` : `当前视图 ${visibleSlices.length} / ${slices.length} 条摘录`) : (isEn ? `${slices.length} research excerpts` : `共 ${slices.length} 条研究摘录`)}
-        right={isEn ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · Formula ${categoryCounts.formula} · Table ${categoryCounts.table} · Image ${categoryCounts.image}` : `${sources.length} 份资料 · 公式 ${categoryCounts.formula} · 表格 ${categoryCounts.table} · 图表 ${categoryCounts.image}`}
-      />
+      <StageFooterBar testId="sources-card-footer" left={drilledSlice ? (isEn
+        ? `Inspecting ${formatExcerptChipLabel(drilledSlice.id, isEn)} (${Math.max(1, drilledSliceIdx + 1)} / ${Math.max(1, visibleSlices.length)})`
+        : `正在查看${formatExcerptChipLabel(drilledSlice.id, isEn)}（第 ${Math.max(1, drilledSliceIdx + 1)} / ${Math.max(1, visibleSlices.length)} 条）`) : isScopedSubset
+        ? (isEn ? `${visibleSlices.length} / ${slices.length} excerpts in view` : `当前视图 ${visibleSlices.length} / ${slices.length} 条摘录`)
+        : (isEn ? `${slices.length} research excerpts` : `共 ${slices.length} 条研究摘录`)} right={isEn
+        ? `${sources.length} ${sources.length === 1 ? 'source' : 'sources'} · Formula ${categoryCounts.formula} · Table ${categoryCounts.table} · Image ${categoryCounts.image}`
+        : `${sources.length} 份资料 · 公式 ${categoryCounts.formula} · 表格 ${categoryCounts.table} · 图表 ${categoryCounts.image}`} />
     </div>
   );
 }

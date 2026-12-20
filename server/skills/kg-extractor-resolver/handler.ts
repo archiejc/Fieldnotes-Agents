@@ -13,10 +13,7 @@ import {
   computeBatchEmbeddings768, cosineSimilarity768, deterministicSlug, normalizeTextKey,
   recordSkillRun, shortHash, type BaseOverrideLockSets, type RawOverrideRow,
 } from '../shared';
-import {
-  loadSkillMarkdown, ModelNotConfiguredError, normalizeEmbeddingTo768,
-  type SkillExecutionContext, type SkillModule,
-} from '../types';
+import { loadSkillMarkdown, ModelNotConfiguredError, normalizeEmbeddingTo768, type SkillExecutionContext, type SkillModule } from '../types';
 import { computeLayeredGraphLayout } from './layoutEngine';
 import {
   KgExtractionBatchLlmSchema, KgExtractorInputSchema, KgExtractorOutputSchema,
@@ -44,7 +41,10 @@ let skillRunSeq = 0;
 export class KgBatchTimeoutError extends Error {
   public readonly statusCode = 504;
   public readonly isTransient = true;
-  constructor(message: string) { super(message); this.name = 'KgBatchTimeoutError'; }
+  constructor(message: string) {
+    super(message);
+    this.name = 'KgBatchTimeoutError';
+  }
 }
 
 function getErrTextAndStatus(err: unknown): { text: string; status: number | null } {
@@ -69,8 +69,11 @@ function isTransientKgBatchError(err: unknown): boolean {
   if (err instanceof ModelNotConfiguredError) return false;
   if (err instanceof KgBatchTimeoutError) return true;
   const { text, status } = getErrTextAndStatus(err);
-  return (status !== null && [408, 429, 500, 502, 503, 504].includes(status)) ||
-    /(?:timeout|timed?\s*out|abort|503|502|504|429|unavailable|overloaded|econnreset|econnrefused|etimedout|epipe|fetch\s+failed|network|rate\s*limit|transient|temporary|bad\s+gateway|gateway\s+timeout)/i.test(text);
+  return (status !== null && [408, 429, 500, 502, 503, 504].includes(status)) || new RegExp(
+      '(?:timeout|timed?\\s*out|abort|503|502|504|429|unavailable|overloaded|econnreset|econnrefused|etimedout|epipe|fetch\\s+failed|network|'
+      + 'rate\\s*limit|transient|temporary|bad\\s+gateway|gateway\\s+timeout)',
+      'i',
+    ).test(text);
 }
 
 // --- Asset Identifier & Sub-Category Helpers ---
@@ -167,7 +170,10 @@ function buildGovernanceLockIndex(params: {
   const groupMap = new Map<string, { typeIds: Set<string>; strings: string[] }>();
   const ensureGroup = (rootId: string) => {
     let e = groupMap.get(rootId);
-    if (!e) { e = { typeIds: new Set(), strings: [] }; groupMap.set(rootId, e); }
+    if (!e) {
+      e = { typeIds: new Set(), strings: [] };
+      groupMap.set(rootId, e);
+    }
     return e;
   };
   const addSurface = (rootId: string, raw: string | null | undefined) => {
@@ -210,11 +216,9 @@ function buildGovernanceLockIndex(params: {
 }
 
 function isSuppressedByDeletedNode(
-  locks: GovernanceLockIndex,
-  entityTypeId: string,
+  locks: GovernanceLockIndex, entityTypeId: string,
   candidateStrings: ReadonlyArray<string>,
-  candNorms: ReadonlyArray<string>,
-  candIds: AssetIdentifierSet,
+  candNorms: ReadonlyArray<string>, candIds: AssetIdentifierSet,
   matchedExistingNodeId?: string | null,
 ): boolean {
   const ref = matchedExistingNodeId?.trim();
@@ -258,7 +262,12 @@ function foldAliases(node: WorkingCanonicalNode, raws: ReadonlyArray<string>, ma
 
 function buildSurfaceIndex(nodes: Iterable<WorkingCanonicalNode>): Map<string, string> {
   const map = new Map<string, string>();
-  for (const n of nodes) for (const s of [n.canonicalName, ...n.aliases]) { const ns = normalizeSurface(s); if (ns) map.set(ns, n.id); }
+  for (const n of nodes) {
+    for (const s of [n.canonicalName, ...n.aliases]) {
+      const ns = normalizeSurface(s);
+      if (ns) map.set(ns, n.id);
+    }
+  }
   return map;
 }
 
@@ -280,8 +289,16 @@ function buildKgBatchPrompt(params: {
     const summary = capPromptText(sl.summary, 260);
     const rawQ = (sl.rawQuote ?? '').replace(/\s+/g, ' ').trim();
     const capQ = capPromptText(rawQ, 320);
-    const nSum = normalizeSurface(summary), nQ = normalizeSurface(rawQ), nCap = normalizeSurface(capQ);
-    const redundant = !rawQ || (summary.length > 0 && ((nQ.length > 0 && (nSum === nQ || nSum.includes(nQ))) || (nCap.length > 0 && (nSum === nCap || nSum.includes(nCap))) || summary.toLowerCase().includes(rawQ.toLowerCase())));
+    const nSum = normalizeSurface(summary);
+    const nQ = normalizeSurface(rawQ);
+    const nCap = normalizeSurface(capQ);
+    const redundant = !rawQ || (
+      summary.length > 0 && (
+        (nQ.length > 0 && (nSum === nQ || nSum.includes(nQ)))
+        || (nCap.length > 0 && (nSum === nCap || nSum.includes(nCap)))
+        || summary.toLowerCase().includes(rawQ.toLowerCase())
+      )
+    );
     const boundary = sl.epistemicBoundary ? capPromptText(sl.epistemicBoundary, 180) : '';
     return [
       `- Slice [${sl.id}] (sourceId=${sl.sourceId}, modality=${params.includedSourceMap.get(sl.sourceId)?.modality ?? 'document'}, locator="${capPromptText(sl.locator, 120)}")`,
@@ -343,7 +360,10 @@ async function generateBatchWithRetryAndGuard(params: {
         });
         void gen.catch(() => undefined);
         lastRes = await Promise.race([gen, new Promise<never>((_r, reject) => {
-          timeoutHandle = setTimeout(() => { controller.abort(); reject(new KgBatchTimeoutError(`KG extraction batch ${params.batchLabel} timed out after ${params.batchTimeoutMs}ms.`)); }, params.batchTimeoutMs);
+          timeoutHandle = setTimeout(() => {
+            controller.abort();
+            reject(new KgBatchTimeoutError(`KG extraction batch ${params.batchLabel} timed out after ${params.batchTimeoutMs}ms.`));
+          }, params.batchTimeoutMs);
         })]);
         break;
       } catch (err) {
@@ -362,14 +382,19 @@ async function generateBatchWithRetryAndGuard(params: {
     const check = inspectStage03GraphCandidate(
       { mode: params.mode, focusedSliceCount: params.batchSlices.length, mentions: lastRes.data.mentions, observedTriples: lastRes.data.observedTriples },
       {
-        validSliceIds: params.validBatchSliceIds, orderedSlices: params.allSlices,
-        existingNodeIds: new Set(params.workingNodes.keys()),
-        existingNodeSurfaces: new Set(Array.from(params.workingNodes.values()).flatMap((n) => [n.canonicalName.trim().toLowerCase(), normalizeSurface(n.canonicalName), ...n.aliases.flatMap((a) => [a.trim().toLowerCase(), normalizeSurface(a)])])),
+        validSliceIds: params.validBatchSliceIds, orderedSlices: params.allSlices, existingNodeIds: new Set(params.workingNodes.keys()),
+        existingNodeSurfaces: new Set(Array.from(params.workingNodes.values()).flatMap((n) => [
+          n.canonicalName.trim().toLowerCase(), normalizeSurface(n.canonicalName),
+          ...n.aliases.flatMap((a) => [a.trim().toLowerCase(), normalizeSurface(a)]),
+        ])),
         validEntityTypeKeys: params.validEntityTypeKeys,
       },
     );
     const isEmpty = params.batchSlices.length > 0 && lastRes.data.mentions.length === 0 && lastRes.data.observedTriples.length === 0;
-    if (check.verdict === 'SAFE' && !isEmpty) { unsafeRejected = false; break; }
+    if (check.verdict === 'SAFE' && !isEmpty) {
+      unsafeRejected = false;
+      break;
+    }
     unsafeRejected = true;
     lastReasons = check.details.length ? check.details : ['Extraction batch produced zero grounded mentions or observed triples.'];
     repairDirective = [...lastReasons, `Valid focused slice IDs in this workspace: ${Array.from(params.validBatchSliceIds).join(', ')}`].join(' ');
@@ -423,7 +448,10 @@ function matchMentionCascade(params: {
   }
   // Tier 3: 768-d cosine similarity
   const pgScores = new Map<string, number>();
-  for (const r of params.pgNearest) { const rid = preLocks.resolveNodeId(r.id); if (r.similarity > (pgScores.get(rid) ?? -1)) pgScores.set(rid, r.similarity); }
+  for (const r of params.pgNearest) {
+    const rid = preLocks.resolveNodeId(r.id);
+    if (r.similarity > (pgScores.get(rid) ?? -1)) pgScores.set(rid, r.similarity);
+  }
   let bestSim = -1, bestNode: WorkingCanonicalNode | null = null;
   for (const wn of workingNodes.values()) {
     if (wn.primaryTypeId !== resolvedEntityTypeId) continue;
@@ -434,7 +462,10 @@ function matchMentionCascade(params: {
     const lexOv = hasLexicalOverlap(candCore, candNorms, [wn.canonicalName], nStrs.map(normalizeSurface).filter(Boolean));
     const nHasId = nIds.codes.size > 0 || nIds.nums.size > 0;
     if ((candHasId !== nHasId || Boolean(candIds.subCategory) !== Boolean(nIds.subCategory)) && !lexOv) continue;
-    if (cosine >= (lexOv ? 0.72 : 0.86) && cosine > bestSim) { bestSim = cosine; bestNode = wn; }
+    if (cosine >= (lexOv ? 0.72 : 0.86) && cosine > bestSim) {
+      bestSim = cosine;
+      bestNode = wn;
+    }
   }
   return bestNode;
 }
@@ -457,8 +488,7 @@ function validateAndOrientTriples(params: {
     }
     return null;
   };
-  const matches = (id: string, node: WorkingCanonicalNode, exp: string) =>
-    node.primaryTypeId === exp || (txLocks.lockedNodeTypes.has(id) && params.txOriginalTypeById.get(id) === exp);
+  const matches = (id: string, node: WorkingCanonicalNode, exp: string) => node.primaryTypeId === exp || (txLocks.lockedNodeTypes.has(id) && params.txOriginalTypeById.get(id) === exp);
 
   const triples: Array<{ fromNodeId: string; toNodeId: string; relationTypeId: string; sliceIds: string[]; sourceIds: string[]; evidenceNote: string; confidence: number }> = [];
   for (const raw of params.rawTriples) {
@@ -494,23 +524,20 @@ function validateAndOrientTriples(params: {
     triples.push({
       fromNodeId: fromId, toNodeId: toId, relationTypeId: rt.id, sliceIds: validSliceIds,
       sourceIds: Array.from(new Set(validSliceIds.map((sid) => params.sliceById.get(sid)!.sourceId))),
-      evidenceNote: raw.evidenceNote.trim() || `Observed in ${validSliceIds.join(', ')}.`,
-      confidence: clamp(Number.isFinite(raw.confidence) ? raw.confidence : 0.9, 0.1, 1),
+      evidenceNote: raw.evidenceNote.trim() || `Observed in ${validSliceIds.join(', ')}.`, confidence: clamp(Number.isFinite(raw.confidence) ? raw.confidence : 0.9, 0.1, 1),
     });
   }
   return { unsafeReason: null, triples };
 }
 
 function makeKgOutput(
-  base: Pick<KgExtractorOutput, 'mode' | 'replyText' | 'actions' | 'skillRunId' | 'workspace'>,
-  pageSummary: string,
+  base: Pick<KgExtractorOutput, 'mode' | 'replyText' | 'actions' | 'skillRunId' | 'workspace'>, pageSummary: string,
   extra?: Partial<KgExtractorOutput>,
 ): KgExtractorOutput {
   const m = extra?.mentionsInserted ?? 0, t = extra?.observedTriplesInserted ?? 0, nIds = extra?.upsertedNodeIds ?? [];
   return {
     canonicalNodesCreated: 0, canonicalNodesMerged: 0, mentionsInserted: m, insertedMentionCount: m,
-    observedTriplesInserted: t, insertedTripleCount: t, canonicalNodeIds: nIds, upsertedNodeIds: nIds,
-    observedTripleIds: [], batchesTotal: 0, batchesSucceeded: 0, batchesFailed: 0,
+    observedTriplesInserted: t, insertedTripleCount: t, canonicalNodeIds: nIds, upsertedNodeIds: nIds, observedTripleIds: [], batchesTotal: 0, batchesSucceeded: 0, batchesFailed: 0,
     partialSuccess: false, mutated: false, retainedBaseline: false, outcomeStatus: 'no_output', warnings: [],
     pageUpdate: { stage: 'studio', summary: pageSummary }, ...extra, ...base,
   };
@@ -524,7 +551,10 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
   const mode = input.mode ?? 'full', resume = input.resume === true, rawMessageId = input.messageId ?? null;
   let projectExists = false, rawProviderId: string | null = null, usedModelId: string | null = null;
   const logRun = (status: 'succeeded' | 'failed', inputSummary: Record<string, unknown>, outputSummary: Record<string, unknown>, errorMessage?: string) =>
-    recordSkillRun(ctx.db, { id: skillRunId, projectExists, projectId: pid, skillName: 'kg-extractor-resolver', slot: 'fast_extract', stage: 'ontology', rawMessageId, rawProviderId, modelId: usedModelId, status, inputSummary, outputSummary, errorMessage, startedAt });
+    recordSkillRun(ctx.db, {
+      id: skillRunId, projectExists, projectId: pid, skillName: 'kg-extractor-resolver', slot: 'fast_extract', stage: 'ontology', rawMessageId, rawProviderId, modelId: usedModelId,
+      status, inputSummary, outputSummary, errorMessage, startedAt,
+    });
 
   try {
     ctx.emitStep?.('Loading focused slices, ontology pool & researcher governance locks…');
@@ -537,7 +567,8 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
       ctx.db.select().from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)).orderBy(asc(schema.sourceAnchors.sortOrder), asc(schema.sourceAnchors.id)),
       ctx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, pid)).orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
       ctx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, pid)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
-      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid)).orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
+      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid))
+        .orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
       ctx.db.select().from(schema.lensTypeMemberships).where(eq(schema.lensTypeMemberships.projectId, pid)).orderBy(asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
       ctx.db.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, pid)).orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
       ctx.db.select().from(schema.entityMentions).where(eq(schema.entityMentions.projectId, pid)).orderBy(asc(schema.entityMentions.createdAt), asc(schema.entityMentions.id)),
@@ -572,8 +603,14 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
       const eps = new Set(targetRelationTypes.flatMap((rt) => [rt.fromTypeId, rt.toTypeId]));
       targetEntityTypes = poolEntityTypes.filter((et) => reqEnt.has(et.id) || eps.has(et.id));
     } else {
-      if (input.entityTypeIds?.length) { const s = new Set(input.entityTypeIds); targetEntityTypes = poolEntityTypes.filter((et) => s.has(et.id)); }
-      if (input.relationTypeIds?.length) { const s = new Set(input.relationTypeIds); targetRelationTypes = poolRelationTypes.filter((rt) => s.has(rt.id)); }
+      if (input.entityTypeIds?.length) {
+        const s = new Set(input.entityTypeIds);
+        targetEntityTypes = poolEntityTypes.filter((et) => s.has(et.id));
+      }
+      if (input.relationTypeIds?.length) {
+        const s = new Set(input.relationTypeIds);
+        targetRelationTypes = poolRelationTypes.filter((rt) => s.has(rt.id));
+      }
     }
 
     const baseInputSummary = { mode, resume, sliceCount: targetSlices.length, entityTypeCount: targetEntityTypes.length, relationTypeCount: targetRelationTypes.length };
@@ -599,10 +636,8 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
       if (lockedName && row.canonicalName !== lockedName && !aliases.includes(row.canonicalName)) aliases.push(row.canonicalName);
       const hasValidEmb = Array.isArray(row.embedding) && row.embedding.length === 768;
       const wn: WorkingCanonicalNode = {
-        id: row.id, canonicalName: lockedName ?? row.canonicalName, aliases,
-        primaryTypeId: preLocks.lockedNodeTypes.get(row.id) ?? row.primaryTypeId,
-        description: row.description ?? '', existingLayoutX: row.layoutX, existingLayoutY: row.layoutY,
-        embedding: hasValidEmb ? normalizeEmbeddingTo768(row.embedding!) : [],
+        id: row.id, canonicalName: lockedName ?? row.canonicalName, aliases, primaryTypeId: preLocks.lockedNodeTypes.get(row.id) ?? row.primaryTypeId,
+        description: row.description ?? '', existingLayoutX: row.layoutX, existingLayoutY: row.layoutY, embedding: hasValidEmb ? normalizeEmbeddingTo768(row.embedding!) : [],
         embeddingSpaceId: row.embeddingSpaceId, isNew: false, dirtyExisting: false,
       };
       workingNodes.set(wn.id, wn);
@@ -666,9 +701,11 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
           continue;
         }
         const batchRes = gen.res!;
-        rawProviderId = batchRes.providerId; usedModelId = batchRes.modelId;
+        rawProviderId = batchRes.providerId;
+        usedModelId = batchRes.modelId;
         if (gen.unsafeRejected) {
-          unsafeBatchesRejected += 1; batchesFailed += 1;
+          unsafeBatchesRejected += 1;
+          batchesFailed += 1;
           warnings.push(`KG batch ${batchLabel}: rejected entire candidate (${gen.reasons.join(' ')}) and preserved the baseline graph.`);
           continue;
         }
@@ -718,10 +755,17 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
               primaryTypeId: etId, description: raw.description.trim() || `${name} extracted from field slice.`,
               existingLayoutX: null, existingLayoutY: null, embedding: vector, embeddingSpaceId: spaceId, isNew: true, dirtyExisting: false,
             };
-            batchNodes.set(matched.id, matched); bCreated++;
-          } else { bMerged++; foldAliases(matched, [raw.canonicalName, raw.surfaceName, ...raw.aliases], true); }
+            batchNodes.set(matched.id, matched);
+            bCreated++;
+          } else {
+            bMerged++;
+            foldAliases(matched, [raw.canonicalName, raw.surfaceName, ...raw.aliases], true);
+          }
           bUpserted.add(matched.id);
-          for (const s of [matched.canonicalName, ...matched.aliases, ...cStrs]) { const ns = normalizeSurface(s); if (ns) batchSurfaces.set(ns, matched.id); }
+          for (const s of [matched.canonicalName, ...matched.aliases, ...cStrs]) {
+            const ns = normalizeSurface(s);
+            if (ns) batchSurfaces.set(ns, matched.id);
+          }
           if (raw.mentionTempId.trim()) tempIdToNodeId.set(raw.mentionTempId.trim(), matched.id);
           mentionsToPersist.push({
             canonicalNodeId: matched.id, slice, excerpt: (raw.excerpt.trim() || slice.rawQuote || slice.summary).slice(0, 360),
@@ -743,15 +787,25 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
           const txLocks = buildGovernanceLockIndex({ rawNodes: freshNodes, rawTriples: freshTriples, rawOverrides: freshOverrides });
           for (const [id, wn] of Array.from(batchNodes.entries())) {
             const rid = txLocks.resolveNodeId(id);
-            if (rid !== id || txLocks.deletedNodeIds.has(id) || txLocks.deletedNodeIds.has(rid)) { batchNodes.delete(id); bUpserted.delete(id); continue; }
+            if (rid !== id || txLocks.deletedNodeIds.has(id) || txLocks.deletedNodeIds.has(rid)) {
+              batchNodes.delete(id);
+              bUpserted.delete(id);
+              continue;
+            }
             if (wn.isNew) {
               const ws = [wn.canonicalName, ...wn.aliases];
               if (isSuppressedByDeletedNode(txLocks, wn.primaryTypeId, ws, ws.map(normalizeSurface).filter(Boolean), extractAssetIdentifiers(ws))) {
-                batchNodes.delete(id); bUpserted.delete(id); bCreated = Math.max(0, bCreated - 1); continue;
+                batchNodes.delete(id);
+                bUpserted.delete(id);
+                bCreated = Math.max(0, bCreated - 1);
+                continue;
               }
             }
             const lockedName = txLocks.lockedNodeNames.get(id);
-            if (lockedName) { if (wn.canonicalName !== lockedName && !wn.aliases.includes(wn.canonicalName)) wn.aliases.push(wn.canonicalName); wn.canonicalName = lockedName; }
+            if (lockedName) {
+              if (wn.canonicalName !== lockedName && !wn.aliases.includes(wn.canonicalName)) wn.aliases.push(wn.canonicalName);
+              wn.canonicalName = lockedName;
+            }
             if (txLocks.lockedNodeTypes.has(id)) wn.primaryTypeId = txLocks.lockedNodeTypes.get(id)!;
           }
 
@@ -762,12 +816,20 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
             txLocks, txOriginalTypeById: new Map(freshNodes.map((n) => [n.id, n.primaryTypeId])),
             activeTripleBySemKey: activeTripleByKey, relationTypeById, relationTypeByNorm, allowedRelIds, sliceById,
           });
-          if (validated.unsafeReason !== null) { txUnsafeReason = validated.unsafeReason; return; }
+          if (validated.unsafeReason !== null) {
+            txUnsafeReason = validated.unsafeReason;
+            return;
+          }
 
           const posById = new Map(computeLayeredGraphLayout(
-            Array.from(batchNodes.values()).map((n) => ({ id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId, entityTypeName: entityTypeById.get(n.primaryTypeId)?.name, existingLayoutX: n.existingLayoutX, existingLayoutY: n.existingLayoutY })),
+            Array.from(batchNodes.values()).map((n) => ({
+              id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId, entityTypeName: entityTypeById.get(n.primaryTypeId)?.name,
+              existingLayoutX: n.existingLayoutX, existingLayoutY: n.existingLayoutY,
+            })),
             [
-              ...freshTriples.filter((t) => t.active && !t.isStagedPreset).map((t) => ({ fromNodeId: txLocks.resolveNodeId(t.fromNodeId), toNodeId: txLocks.resolveNodeId(t.toNodeId), relationTypeId: t.relationTypeId })),
+              ...freshTriples.filter((t) => t.active && !t.isStagedPreset).map((t) => ({
+                fromNodeId: txLocks.resolveNodeId(t.fromNodeId), toNodeId: txLocks.resolveNodeId(t.toNodeId), relationTypeId: t.relationTypeId,
+              })),
               ...validated.triples.map((t) => ({ fromNodeId: t.fromNodeId, toNodeId: t.toNodeId, relationTypeId: t.relationTypeId })),
             ],
           ).map((p) => [p.id, p]));
@@ -777,8 +839,14 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
           for (const wn of batchNodes.values()) {
             const pos = posById.get(wn.id)!;
             if (wn.isNew) {
-              await tx.insert(schema.canonicalNodes).values({ id: wn.id, projectId: pid, canonicalName: wn.canonicalName, aliases: wn.aliases, primaryTypeId: wn.primaryTypeId, description: wn.description, layoutX: pos.layoutX, layoutY: pos.layoutY, mergedIntoId: null, embedding: wn.embedding, embeddingSpaceId: wn.embeddingSpaceId, createdAt: now, updatedAt: now });
-              wn.existingLayoutX = pos.layoutX; wn.existingLayoutY = pos.layoutY; nodeMutated = true;
+              await tx.insert(schema.canonicalNodes).values({
+                id: wn.id, projectId: pid, canonicalName: wn.canonicalName, aliases: wn.aliases, primaryTypeId: wn.primaryTypeId,
+                description: wn.description, layoutX: pos.layoutX, layoutY: pos.layoutY, mergedIntoId: null,
+                embedding: wn.embedding, embeddingSpaceId: wn.embeddingSpaceId, createdAt: now, updatedAt: now,
+              });
+              wn.existingLayoutX = pos.layoutX;
+              wn.existingLayoutY = pos.layoutY;
+              nodeMutated = true;
             } else if (wn.dirtyExisting) {
               await tx.update(schema.canonicalNodes).set({ aliases: wn.aliases, updatedAt: now }).where(eq(schema.canonicalNodes.id, wn.id));
               nodeMutated = true;
@@ -801,8 +869,7 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
               canonicalNodeId: finalId, canonicalName: finalNode.canonicalName, entityTypeId: finalNode.primaryTypeId,
               sourceId: item.slice.sourceId, sliceId: item.slice.id, anchorId: item.slice.anchorId,
               segmentId: regionId ? null : item.slice.anchorId, regionId, locator: item.slice.locator || anchor?.locator || 'Slice',
-              excerpt: item.excerpt, confidence: item.confidence, rationale: item.rationale, status: 'verified',
-              isStagedPreset: false, presetId: null, createdAt: ts, updatedAt: ts,
+              excerpt: item.excerpt, confidence: item.confidence, rationale: item.rationale, status: 'verified', isStagedPreset: false, presetId: null, createdAt: ts, updatedAt: ts,
             });
             bMentions++;
           }
@@ -834,7 +901,9 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
             }
             for (let sIdx = 0; sIdx < vt.sliceIds.length; sIdx++) {
               const sid = vt.sliceIds[sIdx]!;
-              await tx.insert(schema.tripleSlices).values({ id: `ts-${tripleId}-${sid}`, projectId: pid, tripleId, sliceId: sid, sourceId: sliceById.get(sid)!.sourceId, sortOrder: sIdx }).onConflictDoNothing();
+              await tx.insert(schema.tripleSlices).values({
+                id: `ts-${tripleId}-${sid}`, projectId: pid, tripleId, sliceId: sid, sourceId: sliceById.get(sid)!.sourceId, sortOrder: sIdx,
+              }).onConflictDoNothing();
             }
             bTripleIds.push(tripleId);
           }
@@ -846,20 +915,31 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
         });
 
         if (txUnsafeReason !== null) {
-          unsafeBatchesRejected += 1; batchesFailed += 1;
+          unsafeBatchesRejected += 1;
+          batchesFailed += 1;
           warnings.push(`KG batch ${batchLabel}: rejected entire candidate (${txUnsafeReason}) and preserved the ${initialHadBaseline ? 'baseline graph' : 'clean workspace state'}.`);
           continue;
         }
         if (pendingEmbUpdates.length && committedWrites) pendingEmbUpdates.length = 0;
-        batchNodes.forEach((wn) => { wn.isNew = false; wn.dirtyExisting = false; reservedDbNodeIds.add(wn.id); });
-        workingNodes = batchNodes; surfaceToNodeId = batchSurfaces;
-        persistedNodeCount += bCreated; nodesCreated += bCreated; nodesMerged += bMerged;
-        mentionsInserted += bMentions; triplesInserted += bTriples;
-        bUpserted.forEach((id) => upsertedNodeIds.add(id)); observedTripleIds.push(...bTripleIds);
+        batchNodes.forEach((wn) => {
+          wn.isNew = false;
+          wn.dirtyExisting = false;
+          reservedDbNodeIds.add(wn.id);
+        });
+        workingNodes = batchNodes;
+        surfaceToNodeId = batchSurfaces;
+        persistedNodeCount += bCreated;
+        nodesCreated += bCreated;
+        nodesMerged += bMerged;
+        mentionsInserted += bMentions;
+        triplesInserted += bTriples;
+        bUpserted.forEach((id) => upsertedNodeIds.add(id));
+        observedTripleIds.push(...bTripleIds);
         batchesSucceeded += 1;
       } catch (batchErr) {
         if (batchErr instanceof ModelNotConfiguredError) throw batchErr;
-        batchesFailed += 1; lastBatchError = batchErr;
+        batchesFailed += 1;
+        lastBatchError = batchErr;
         warnings.push(`Batch ${batchLabel} failed (${batchSlices.length} slices): ${batchErr instanceof Error ? batchErr.message : String(batchErr)}`);
       }
     }
@@ -901,8 +981,7 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
 }
 
 export const kgExtractorResolverSkill: SkillModule<KgExtractorInput, KgExtractorOutput> = {
-  name: 'kg-extractor-resolver', slot: 'fast_extract', skillMdPath: SKILL_MD_PATH,
-  inputSchema: KgExtractorInputSchema, outputSchema: KgExtractorOutputSchema, run: runKgExtractorResolver,
+  name: 'kg-extractor-resolver', slot: 'fast_extract', skillMdPath: SKILL_MD_PATH, inputSchema: KgExtractorInputSchema, outputSchema: KgExtractorOutputSchema, run: runKgExtractorResolver,
 };
 export const skill = kgExtractorResolverSkill;
 export default kgExtractorResolverSkill;

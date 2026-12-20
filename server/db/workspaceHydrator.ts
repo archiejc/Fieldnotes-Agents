@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import {
   CASE_04_PROJECT_ID,
   STAGED_PRESET_SOURCES,
@@ -23,15 +24,19 @@ import {
   type ProjectSource,
   type ProjectThemeItem,
   type RelationTriple,
+  type SliceContentCategory,
   type SliceFocusThemeId,
   type SourceAnchorKind,
   type SourceModality,
+  type SourcesSubPageId,
   type TextSegment,
   type TrustTier,
   type VerificationStatus,
   type VideoKeyframe,
 } from '../../src/domain/data';
 import type {
+  AnchorBBoxJson,
+  AnchorStructuredPayloadJson,
   ImportProjectMode,
   ImportProjectResponse,
   MissingBlobSourceInfo,
@@ -121,7 +126,9 @@ interface WorkingTriple extends RelationTriple {
 
 const semanticTripleKey = (fromId: string, relTypeId: string, toId: string) => `${fromId}|${relTypeId}|${toId}`;
 const promoteSuggestedMentions = (mentions: EntityMention[], endpoints: Set<string>) =>
-  endpoints.size === 0 ? mentions : mentions.map((m) => (endpoints.has(m.canonicalNodeId) && m.status === 'suggested' ? { ...m, status: 'verified' as const } : m));
+  endpoints.size === 0
+    ? mentions
+    : mentions.map((m) => (endpoints.has(m.canonicalNodeId) && m.status === 'suggested' ? { ...m, status: 'verified' as const } : m));
 
 /** Deterministic 7-step human governance override engine (merge, delete, rename/retype, edge ops, dedup). */
 export function applyUserGraphOverrides(input: ApplyUserGraphOverridesInput): ApplyUserGraphOverridesOutput {
@@ -212,7 +219,13 @@ export function applyUserGraphOverrides(input: ApplyUserGraphOverridesInput): Ap
   for (const r of input.relations) {
     const nextFrom = resolveNodeId(r.fromNodeId);
     const nextTo = resolveNodeId(r.toNodeId);
-    if (deletedNodeIds.has(r.fromNodeId) || deletedNodeIds.has(r.toNodeId) || deletedNodeIds.has(nextFrom) || deletedNodeIds.has(nextTo) || nextFrom === nextTo) continue;
+    const dropped =
+      deletedNodeIds.has(r.fromNodeId) ||
+      deletedNodeIds.has(r.toNodeId) ||
+      deletedNodeIds.has(nextFrom) ||
+      deletedNodeIds.has(nextTo) ||
+      nextFrom === nextTo;
+    if (dropped) continue;
     workingRelations.push({
       ...r, fromNodeId: nextFrom, toNodeId: nextTo, sourceIds: [...r.sourceIds], sliceIds: [...r.sliceIds],
       ...(nextFrom !== r.fromNodeId || nextTo !== r.toNodeId ? { __endpointMerged: true } : {}),
@@ -337,21 +350,36 @@ export async function recordUserGraphOverride(db: AppDatabase, input: RecordUser
   let toNodeId = input.toNodeId ?? null;
 
   await db.transaction(async (tx) => {
-    if ((input.overrideKind === 'delete_edge' || input.overrideKind === 'set_edge_nature') && input.targetEdgeId && (!fromNodeId || !relationTypeId || !toNodeId)) {
+    const needsEdgeLookup =
+      (input.overrideKind === 'delete_edge' || input.overrideKind === 'set_edge_nature') &&
+      Boolean(input.targetEdgeId) &&
+      (!fromNodeId || !relationTypeId || !toNodeId);
+    if (needsEdgeLookup && input.targetEdgeId) {
       const [triple] = await tx
-        .select({ fromNodeId: schema.relationTriples.fromNodeId, relationTypeId: schema.relationTriples.relationTypeId, toNodeId: schema.relationTriples.toNodeId })
+        .select({
+          fromNodeId: schema.relationTriples.fromNodeId,
+          relationTypeId: schema.relationTriples.relationTypeId,
+          toNodeId: schema.relationTriples.toNodeId,
+        })
         .from(schema.relationTriples)
         .where(and(eq(schema.relationTriples.projectId, input.projectId), eq(schema.relationTriples.id, input.targetEdgeId)))
         .limit(1);
       const syntheticId = input.targetEdgeId.startsWith('REL-OV-') ? input.targetEdgeId.slice(7) : null;
+      const edgeMatchCond = syntheticId
+        ? or(eq(schema.userGraphOverrides.targetEdgeId, input.targetEdgeId), eq(schema.userGraphOverrides.id, syntheticId))
+        : eq(schema.userGraphOverrides.targetEdgeId, input.targetEdgeId);
       const found = triple ?? (await tx
-        .select({ fromNodeId: schema.userGraphOverrides.fromNodeId, relationTypeId: schema.userGraphOverrides.relationTypeId, toNodeId: schema.userGraphOverrides.toNodeId })
+        .select({
+          fromNodeId: schema.userGraphOverrides.fromNodeId,
+          relationTypeId: schema.userGraphOverrides.relationTypeId,
+          toNodeId: schema.userGraphOverrides.toNodeId,
+        })
         .from(schema.userGraphOverrides)
         .where(and(
           eq(schema.userGraphOverrides.projectId, input.projectId),
           eq(schema.userGraphOverrides.overrideKind, 'add_edge'),
           eq(schema.userGraphOverrides.active, true),
-          syntheticId ? or(eq(schema.userGraphOverrides.targetEdgeId, input.targetEdgeId), eq(schema.userGraphOverrides.id, syntheticId)) : eq(schema.userGraphOverrides.targetEdgeId, input.targetEdgeId),
+          edgeMatchCond,
         ))
         .orderBy(desc(schema.userGraphOverrides.createdAt), desc(schema.userGraphOverrides.id))
         .limit(1))[0];
@@ -368,14 +396,20 @@ export async function recordUserGraphOverride(db: AppDatabase, input: RecordUser
       payloadJson: payload, reason: input.reason ?? '', active: true, createdAt: now,
     });
     if (input.overrideKind === 'merge_node' && input.targetNodeId && input.mergedIntoNodeId && input.targetNodeId !== input.mergedIntoNodeId) {
-      const nodes = await tx.select({ id: schema.canonicalNodes.id, mergedIntoId: schema.canonicalNodes.mergedIntoId }).from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, input.projectId));
+      const nodes = await tx
+        .select({ id: schema.canonicalNodes.id, mergedIntoId: schema.canonicalNodes.mergedIntoId })
+        .from(schema.canonicalNodes)
+        .where(eq(schema.canonicalNodes.projectId, input.projectId));
       const mergedMap = new Map(nodes.map((n) => [n.id, n.mergedIntoId ?? null]));
       if (mergedMap.has(input.targetNodeId) && mergedMap.has(input.mergedIntoNodeId)) {
         let curr: string | null = input.mergedIntoNodeId;
         const visited = new Set<string>();
         let cycle = false;
         while (curr) {
-          if (curr === input.targetNodeId || visited.has(curr)) { cycle = true; break; }
+          if (curr === input.targetNodeId || visited.has(curr)) {
+            cycle = true;
+            break;
+          }
           visited.add(curr);
           curr = mergedMap.get(curr) ?? null;
         }
@@ -394,18 +428,47 @@ export async function recordUserGraphOverride(db: AppDatabase, input: RecordUser
   };
 }
 
-function hydrateSourceFromSnap(projectId: string, row: any, anchors: any[], missingIds: ReadonlySet<string>): ProjectSource {
+type ColMeta = { _: { name: string; data: unknown; notNull: boolean } };
+type SnapRow<T extends { _: { columns: Record<string, ColMeta> } }> = {
+  [K in keyof T['_']['columns'] as T['_']['columns'][K]['_']['name']]:
+    T['_']['columns'][K]['_']['notNull'] extends true
+      ? T['_']['columns'][K]['_']['data']
+      : T['_']['columns'][K]['_']['data'] | null;
+};
+type SnapProjectRow = SnapRow<typeof schema.projects>;
+type SnapSourceRow = SnapRow<typeof schema.sources>;
+type SnapAnchorRow = SnapRow<typeof schema.sourceAnchors>;
+type SnapThemeRow = SnapRow<typeof schema.projectThemes>;
+type SnapSliceRow = SnapRow<typeof schema.dataSlices>;
+type SnapEntityTypeRow = SnapRow<typeof schema.ontologyEntityTypes>;
+type SnapRelationTypeRow = SnapRow<typeof schema.ontologyRelationTypes>;
+type SnapLensRow = SnapRow<typeof schema.ontologyLenses>;
+type SnapMembershipRow = SnapRow<typeof schema.lensTypeMemberships>;
+type SnapNodeRow = SnapRow<typeof schema.canonicalNodes>;
+type SnapMentionRow = SnapRow<typeof schema.entityMentions>;
+type SnapTripleRow = SnapRow<typeof schema.relationTriples>;
+type SnapTripleSliceRow = SnapRow<typeof schema.tripleSlices>;
+type SnapOverrideRow = SnapRow<typeof schema.userGraphOverrides>;
+type SnapArtifactRow = Omit<SnapRow<typeof schema.artifacts>, 'created_at'> & { created_at: Date | string | null };
+type SnapMessageRow = SnapRow<typeof schema.agentMessages>;
+
+function hydrateSourceFromSnap(
+  projectId: string,
+  row: SnapSourceRow,
+  anchors: SnapAnchorRow[],
+  missingIds: ReadonlySet<string>,
+): ProjectSource {
   const segments: TextSegment[] = [];
   const regions: ImageRegion[] = [];
   const keyframes: VideoKeyframe[] = [];
   for (const anc of anchors) {
     if (anc.anchor_kind === 'image_region' && anc.bbox_json) {
-      regions.push({ id: anc.id, label: anc.locator, x: anc.bbox_json.x, y: anc.bbox_json.y, w: anc.bbox_json.w, h: anc.bbox_json.h, caption: anc.raw_text ?? '' });
+      const b = anc.bbox_json;
+      regions.push({ id: anc.id, label: anc.locator, x: b.x, y: b.y, w: b.w, h: b.h, caption: anc.raw_text ?? '' });
     } else if (anc.anchor_kind === 'video_keyframe' && anc.start_sec !== null && anc.start_sec !== undefined) {
-      keyframes.push({
-        id: anc.id, timestampSec: anc.start_sec, locator: anc.locator, caption: anc.raw_text ?? '',
-        scene: typeof anc.structured_payload_json?.scene === 'string' && anc.structured_payload_json.scene ? anc.structured_payload_json.scene : anc.locator,
-      });
+      const scene = typeof anc.structured_payload_json?.scene === 'string' && anc.structured_payload_json.scene
+        ? anc.structured_payload_json.scene : anc.locator;
+      keyframes.push({ id: anc.id, timestampSec: anc.start_sec, locator: anc.locator, caption: anc.raw_text ?? '', scene });
     } else {
       segments.push({
         id: anc.id, locator: anc.locator,
@@ -438,20 +501,33 @@ function hydrateSourceFromSnap(projectId: string, row: any, anchors: any[], miss
   };
 }
 
+type PoolEntityRow = Pick<typeof schema.ontologyEntityTypes.$inferSelect, 'id' | 'name' | 'color' | 'description' | 'examples' | 'origin'>;
+type PoolRelationRow = Pick<
+  typeof schema.ontologyRelationTypes.$inferSelect,
+  'id' | 'name' | 'label' | 'fromTypeId' | 'toTypeId' | 'description' | 'isSymmetric' | 'origin'
+>;
+type PoolLensRow = Pick<
+  typeof schema.ontologyLenses.$inferSelect,
+  'id' | 'slug' | 'name' | 'shortLabel' | 'tagline' | 'description' | 'origin'
+>;
+type PoolMembershipRow = Omit<typeof schema.lensTypeMemberships.$inferSelect, 'id' | 'projectId'>;
+
 function projectOntologyLenses(
-  entityPoolRows: Array<{ id: string; name: string; color: EntityColorKey; description: string; examples: string; origin: 'agent' | 'user' }>,
-  relationPoolRows: Array<{ id: string; name: string; label: string; fromTypeId: string; toTypeId: string; description: string; isSymmetric: boolean; origin: 'agent' | 'user' }>,
-  lensRows: Array<{ id: string; slug: string; name: string; shortLabel: string; tagline: string; description: string; origin: 'seed' | 'agent' | 'user' }>,
-  membershipRows: Array<{ lensId: string; memberKind: 'entity' | 'relation'; entityTypeId: string | null; relationTypeId: string | null; overrideName: string | null; overrideLabel: string | null; overrideDescription: string | null; overrideExamples: string | null; sortOrder: number }>,
+  entityPoolRows: PoolEntityRow[],
+  relationPoolRows: PoolRelationRow[],
+  lensRows: PoolLensRow[],
+  membershipRows: PoolMembershipRow[],
 ) {
-  const entityPool: OntologyEntityType[] = entityPoolRows.map((r) => ({ id: r.id, name: r.name, color: r.color, description: r.description, examples: r.examples, origin: r.origin }));
+  const entityPool: OntologyEntityType[] = entityPoolRows.map((r) => ({
+    id: r.id, name: r.name, color: r.color, description: r.description, examples: r.examples, origin: r.origin,
+  }));
   const relationPool: OntologyRelationType[] = relationPoolRows.map((r) => ({
     id: r.id, name: r.name, label: r.label, fromTypeId: r.fromTypeId, toTypeId: r.toTypeId,
     description: r.description, ...(r.isSymmetric ? { isSymmetric: true } : {}), origin: r.origin,
   }));
   const entMap = new Map(entityPool.map((e) => [e.id, e]));
   const relMap = new Map(relationPool.map((r) => [r.id, r]));
-  const byLens = new Map<string, typeof membershipRows>();
+  const byLens = new Map<string, PoolMembershipRow[]>();
   for (const m of membershipRows) {
     const arr = byLens.get(m.lensId);
     if (arr) arr.push(m);
@@ -462,59 +538,87 @@ function projectOntologyLenses(
     const entityTypes = ms.filter((m) => m.memberKind === 'entity' && m.entityTypeId).sort((a, b) => a.sortOrder - b.sortOrder)
       .flatMap((m) => {
         const b = entMap.get(m.entityTypeId!);
-        return b ? [{ id: b.id, name: m.overrideName ?? b.name, color: b.color, description: m.overrideDescription ?? b.description, examples: m.overrideExamples ?? b.examples, origin: b.origin }] : [];
+        if (!b) return [];
+        return [{
+          id: b.id, name: m.overrideName ?? b.name, color: b.color,
+          description: m.overrideDescription ?? b.description, examples: m.overrideExamples ?? b.examples, origin: b.origin,
+        }];
       });
     const entIds = new Set(entityTypes.map((e) => e.id));
     const relationTypes = ms.filter((m) => m.memberKind === 'relation' && m.relationTypeId).sort((a, b) => a.sortOrder - b.sortOrder)
       .flatMap((m) => {
         const b = relMap.get(m.relationTypeId!);
-        return b && entIds.has(b.fromTypeId) && entIds.has(b.toTypeId)
-          ? [{ id: b.id, name: m.overrideName ?? b.name, label: m.overrideLabel ?? b.label, fromTypeId: b.fromTypeId, toTypeId: b.toTypeId, description: m.overrideDescription ?? b.description, ...(b.isSymmetric ? { isSymmetric: true } : {}), origin: b.origin }]
-          : [];
+        if (!b || !entIds.has(b.fromTypeId) || !entIds.has(b.toTypeId)) return [];
+        return [{
+          id: b.id, name: m.overrideName ?? b.name, label: m.overrideLabel ?? b.label,
+          fromTypeId: b.fromTypeId, toTypeId: b.toTypeId, description: m.overrideDescription ?? b.description,
+          ...(b.isSymmetric ? { isSymmetric: true } : {}), origin: b.origin,
+        }];
       });
-    return { id: lensRow.slug, slug: lensRow.slug, name: lensRow.name, shortLabel: lensRow.shortLabel, tagline: lensRow.tagline, description: lensRow.description, origin: lensRow.origin, entityTypes, relationTypes };
+    return {
+      id: lensRow.slug, slug: lensRow.slug, name: lensRow.name, shortLabel: lensRow.shortLabel,
+      tagline: lensRow.tagline, description: lensRow.description, origin: lensRow.origin, entityTypes, relationTypes,
+    };
   });
   return { entityPool, relationPool, lenses };
 }
 
-function hydrateArtifactFromSnap(a: any): GeneratedArtifact {
+function hydrateArtifactFromSnap(a: SnapArtifactRow): GeneratedArtifact {
   return {
-    id: a.id, kind: a.kind, versionNo: Number(a.version_no ?? a.versionNo ?? 1),
-    parentArtifactId: a.parent_artifact_id ?? a.parentArtifactId ?? null,
-    ...(a.custom_prompt ?? a.customPrompt ? { customPrompt: a.custom_prompt ?? a.customPrompt } : {}),
+    id: a.id, kind: a.kind, versionNo: Number(a.version_no ?? 1),
+    parentArtifactId: a.parent_artifact_id ?? null,
+    ...(a.custom_prompt ? { customPrompt: a.custom_prompt } : {}),
     title: a.title, subtitle: a.subtitle ?? '',
-    generatedAtVersion: Number(a.generated_at_version ?? a.generatedAtVersion ?? 1),
-    groundedNodeCount: Number(a.grounded_node_count ?? a.groundedNodeCount ?? 0),
-    groundedEdgeCount: Number(a.grounded_edge_count ?? a.groundedEdgeCount ?? 0),
-    sections: Array.isArray(a.sections_json ?? a.sectionsJson) ? (a.sections_json ?? a.sectionsJson) : [],
-    evidenceGaps: Array.isArray(a.evidence_gaps_json ?? a.evidenceGapsJson) ? (a.evidence_gaps_json ?? a.evidenceGapsJson) : [],
-    markdownContent: a.markdown_content ?? a.markdownContent ?? '',
-    createdAt: coerceDate(a.created_at ?? a.createdAt).toISOString(),
+    generatedAtVersion: Number(a.generated_at_version ?? 1),
+    groundedNodeCount: Number(a.grounded_node_count ?? 0),
+    groundedEdgeCount: Number(a.grounded_edge_count ?? 0),
+    sections: Array.isArray(a.sections_json) ? a.sections_json : [],
+    evidenceGaps: Array.isArray(a.evidence_gaps_json) ? a.evidence_gaps_json : [],
+    markdownContent: a.markdown_content ?? '',
+    createdAt: coerceDate(a.created_at).toISOString(),
+  };
+}
+
+function hydrateArtifactFromRow(
+  a: typeof schema.artifacts.$inferSelect,
+): GeneratedArtifact & { markdownContent: string; createdAt: string } {
+  return {
+    id: a.id, kind: a.kind, versionNo: a.versionNo, parentArtifactId: a.parentArtifactId ?? null,
+    ...(a.customPrompt ? { customPrompt: a.customPrompt } : {}),
+    title: a.title, subtitle: a.subtitle, generatedAtVersion: a.generatedAtVersion,
+    groundedNodeCount: a.groundedNodeCount, groundedEdgeCount: a.groundedEdgeCount,
+    sections: Array.isArray(a.sectionsJson) ? a.sectionsJson : [],
+    evidenceGaps: Array.isArray(a.evidenceGapsJson) ? a.evidenceGapsJson : [],
+    markdownContent: a.markdownContent, createdAt: a.createdAt.toISOString(),
   };
 }
 
 function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<string, unknown>): StudioState {
-  const rawProject = parseJsonValue<Record<string, any> | null>(snap.project, null);
+  const rawProject = parseJsonValue<SnapProjectRow | null>(snap.project, null);
   if (!rawProject) throw new ProjectNotFoundError(projectId);
   const ui: schema.ProjectUiStateJson = isPlainRecord(rawProject.ui_state_json) ? rawProject.ui_state_json : {};
 
-  const anchorsBySource = new Map<string, any[]>();
-  for (const sa of parseJsonValue<any[]>(snap.anchors, [])) {
+  const anchorsBySource = new Map<string, SnapAnchorRow[]>();
+  for (const sa of parseJsonValue<SnapAnchorRow[]>(snap.anchors, [])) {
     const arr = anchorsBySource.get(sa.source_id);
     if (arr) arr.push(sa);
     else anchorsBySource.set(sa.source_id, [sa]);
   }
   const missingBlobIds = new Set<string>(
-    Array.isArray(ui.missingBlobSourceIds) ? ui.missingBlobSourceIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean) : [],
+    Array.isArray(ui.missingBlobSourceIds)
+      ? ui.missingBlobSourceIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean)
+      : [],
   );
-  const sources = parseJsonValue<any[]>(snap.sources, []).map((s) => hydrateSourceFromSnap(projectId, s, anchorsBySource.get(s.id) ?? [], missingBlobIds));
-  const projectThemes: ProjectThemeItem[] = parseJsonValue<any[]>(snap.themes, []).map((pt) => ({
+  const sources = parseJsonValue<SnapSourceRow[]>(snap.sources, []).map((s) =>
+    hydrateSourceFromSnap(projectId, s, anchorsBySource.get(s.id) ?? [], missingBlobIds),
+  );
+  const projectThemes: ProjectThemeItem[] = parseJsonValue<SnapThemeRow[]>(snap.themes, []).map((pt) => ({
     id: pt.id, slug: pt.slug, label: pt.label, takeaway: pt.takeaway ?? '', description: pt.description ?? '', origin: pt.origin ?? 'agent',
   }));
-  const slices: DataSlice[] = parseJsonValue<any[]>(snap.slices, []).map((ds) => ({
+  const slices: DataSlice[] = parseJsonValue<SnapSliceRow[]>(snap.slices, []).map((ds) => ({
     id: ds.id, sourceId: ds.source_id, anchorId: ds.anchor_id, method: ds.method, locator: ds.locator,
     headline: ds.headline, summary: ds.summary,
-    fields: Array.isArray(ds.fields_json) ? ds.fields_json.map((f: any) => ({ label: f.label, value: f.value })) : [],
+    fields: Array.isArray(ds.fields_json) ? ds.fields_json.map((f) => ({ label: f.label, value: f.value })) : [],
     signals: [...(ds.signals ?? [])], themes: [...(ds.theme_ids ?? [])],
     ...(ds.audio_range_json ? { audioRangeSec: [ds.audio_range_json[0], ds.audio_range_json[1]] as [number, number] } : {}),
     ...(ds.video_range_json ? { videoRangeSec: [ds.video_range_json[0], ds.video_range_json[1]] as [number, number] } : {}),
@@ -526,10 +630,18 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
   }));
 
   const { entityPool, relationPool, lenses } = projectOntologyLenses(
-    parseJsonValue<any[]>(snap.entityTypes, []).map((et) => ({ id: et.id, name: et.name, color: et.color, description: et.description ?? '', examples: et.examples ?? '', origin: et.origin ?? 'agent' })),
-    parseJsonValue<any[]>(snap.relationTypes, []).map((rt) => ({ id: rt.id, name: rt.name, label: rt.label, fromTypeId: rt.from_type_id, toTypeId: rt.to_type_id, description: rt.description ?? '', isSymmetric: Boolean(rt.is_symmetric), origin: rt.origin ?? 'agent' })),
-    parseJsonValue<any[]>(snap.lenses, []).map((ol) => ({ id: ol.id, slug: ol.slug, name: ol.name, shortLabel: ol.short_label, tagline: ol.tagline ?? '', description: ol.description ?? '', origin: ol.origin ?? 'agent' })),
-    parseJsonValue<any[]>(snap.memberships, []).map((ltm) => ({
+    parseJsonValue<SnapEntityTypeRow[]>(snap.entityTypes, []).map((et) => ({
+      id: et.id, name: et.name, color: et.color, description: et.description ?? '', examples: et.examples ?? '', origin: et.origin ?? 'agent',
+    })),
+    parseJsonValue<SnapRelationTypeRow[]>(snap.relationTypes, []).map((rt) => ({
+      id: rt.id, name: rt.name, label: rt.label, fromTypeId: rt.from_type_id, toTypeId: rt.to_type_id,
+      description: rt.description ?? '', isSymmetric: Boolean(rt.is_symmetric), origin: rt.origin ?? 'agent',
+    })),
+    parseJsonValue<SnapLensRow[]>(snap.lenses, []).map((ol) => ({
+      id: ol.id, slug: ol.slug, name: ol.name, shortLabel: ol.short_label,
+      tagline: ol.tagline ?? '', description: ol.description ?? '', origin: ol.origin ?? 'agent',
+    })),
+    parseJsonValue<SnapMembershipRow[]>(snap.memberships, []).map((ltm) => ({
       lensId: ltm.lens_id, memberKind: ltm.member_kind, entityTypeId: ltm.entity_type_id ?? null, relationTypeId: ltm.relation_type_id ?? null,
       overrideName: ltm.override_name ?? null, overrideLabel: ltm.override_label ?? null, overrideDescription: ltm.override_description ?? null,
       overrideExamples: ltm.override_examples ?? null, sortOrder: ltm.sort_order ?? 0,
@@ -541,20 +653,20 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
   const activeRelationTypes = coldStart ? [] : matchedLens ? [...matchedLens.relationTypes] : [...relationPool];
 
   const tripleSlicesByTriple = new Map<string, Array<{ sliceId: string; sourceId: string }>>();
-  for (const ts of parseJsonValue<any[]>(snap.tripleSlices, [])) {
+  for (const ts of parseJsonValue<SnapTripleSliceRow[]>(snap.tripleSlices, [])) {
     const arr = tripleSlicesByTriple.get(ts.triple_id);
     if (arr) arr.push({ sliceId: ts.slice_id, sourceId: ts.source_id });
     else tripleSlicesByTriple.set(ts.triple_id, [{ sliceId: ts.slice_id, sourceId: ts.source_id }]);
   }
-  const rawNodes = parseJsonValue<any[]>(snap.nodes, []);
+  const rawNodes = parseJsonValue<SnapNodeRow[]>(snap.nodes, []);
   const governed = applyUserGraphOverrides({
     canonicalNodes: rawNodes.map((row) => ({
       id: row.id, canonicalName: row.canonical_name, primaryTypeId: row.primary_type_id, layoutX: Number(row.layout_x), layoutY: Number(row.layout_y),
       ...(row.aliases?.length ? { aliases: [...row.aliases] } : {}),
       ...(row.description ? { description: row.description } : {}),
     })),
-    nodeMergedIntoMap: new Map(rawNodes.map((row) => [row.id as string, (row.merged_into_id as string | null) ?? null])),
-    mentions: parseJsonValue<any[]>(snap.mentions, []).map((em) => ({
+    nodeMergedIntoMap: new Map(rawNodes.map((row) => [row.id, row.merged_into_id ?? null])),
+    mentions: parseJsonValue<SnapMentionRow[]>(snap.mentions, []).map((em) => ({
       id: em.id, canonicalNodeId: em.canonical_node_id, canonicalName: em.canonical_name, entityTypeId: em.entity_type_id, sourceId: em.source_id,
       ...(em.slice_id ? { sliceId: em.slice_id } : {}),
       ...(em.anchor_id ? { anchorId: em.anchor_id } : {}),
@@ -563,7 +675,7 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
       ...(em.region_id ? { regionId: em.region_id } : {}),
       excerpt: em.excerpt, confidence: Number(em.confidence), rationale: em.rationale ?? '', status: em.status,
     })),
-    relations: parseJsonValue<any[]>(snap.triples, []).map((row) => {
+    relations: parseJsonValue<SnapTripleRow[]>(snap.triples, []).map((row) => {
       const tsRows = tripleSlicesByTriple.get(row.id) ?? [];
       return {
         id: row.id, relationTypeId: row.relation_type_id, fromNodeId: row.from_node_id, toNodeId: row.to_node_id,
@@ -574,17 +686,17 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
         ...(row.judgment_reason ? { judgmentReason: row.judgment_reason } : {}),
       };
     }),
-    overrides: parseJsonValue<any[]>(snap.overrides, []).map((ov) => ({
+    overrides: parseJsonValue<SnapOverrideRow[]>(snap.overrides, []).map((ov) => ({
       id: ov.id, overrideKind: ov.override_kind, targetNodeId: ov.target_node_id ?? null, mergedIntoNodeId: ov.merged_into_node_id ?? null,
       targetEdgeId: ov.target_edge_id ?? null, fromNodeId: ov.from_node_id ?? null, relationTypeId: ov.relation_type_id ?? null,
       toNodeId: ov.to_node_id ?? null, payload: ov.payload_json ?? {}, reason: ov.reason ?? '', active: ov.active !== false,
     })),
   });
 
-  const artifactHistory = parseJsonValue<any[]>(snap.artifacts, []).map(hydrateArtifactFromSnap);
+  const artifactHistory = parseJsonValue<SnapArtifactRow[]>(snap.artifacts, []).map(hydrateArtifactFromSnap);
   const latestArtifact = artifactHistory[0] ?? null;
   const artifactById = new Map(artifactHistory.filter((a): a is GeneratedArtifact & { id: string } => typeof a.id === 'string').map((a) => [a.id, a]));
-  const agentMessages: AgentMessage[] = parseJsonValue<any[]>(snap.messages, []).map((am) => {
+  const agentMessages: AgentMessage[] = parseJsonValue<SnapMessageRow[]>(snap.messages, []).map((am) => {
     const linked = (am.artifact_id ? artifactById.get(am.artifact_id) : undefined) ?? am.artifact_snapshot_json ?? undefined;
     return {
       id: am.id, role: am.role, timestamp: am.timestamp, text: am.text,
@@ -606,7 +718,9 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
     else {
       const rId = governed.resolveNodeId(rawSel);
       const deleted = governed.deletedNodeIds.has(rawSel) || governed.deletedNodeIds.has(rId);
-      selectedGraphItemId = !deleted && (governed.canonicalNodes.some((n) => n.id === rId) || governed.mentions.some((m) => m.canonicalNodeId === rId && m.status !== 'rejected')) ? rId : null;
+      const exists = governed.canonicalNodes.some((n) => n.id === rId)
+        || governed.mentions.some((m) => m.canonicalNodeId === rId && m.status !== 'rejected');
+      selectedGraphItemId = !deleted && exists ? rId : null;
     }
   }
 
@@ -677,7 +791,10 @@ export async function ingestCase04Preset(
   if (!staged.isStagedPreset) {
     await db.update(schema.projects).set({
       activeStage: opts.stayOnStage ? project.activeStage : 'sources',
-      uiStateJson: { ...(project.uiStateJson ?? {}), sourcesSubPage: staged.modality, sourceFilterId: staged.id, highlightedSliceId: null, addSourceModalOpen: false, notice: `${staged.title} is already curated.` },
+      uiStateJson: {
+        ...(project.uiStateJson ?? {}), sourcesSubPage: staged.modality, sourceFilterId: staged.id,
+        highlightedSliceId: null, addSourceModalOpen: false, notice: `${staged.title} is already curated.`,
+      },
       updatedAt: now,
     }).where(eq(schema.projects.id, projectId));
     return { alreadyIngested: true, workspace: await hydrateWorkspaceState(db, projectId) };
@@ -685,20 +802,26 @@ export async function ingestCase04Preset(
 
   const stayInStudio = Boolean(opts.stayOnStage && project.activeStage === 'studio');
   await db.transaction(async (tx) => {
-    const scope = (tbl: any) => and(eq(tbl.projectId, projectId), eq(tbl.presetId, presetId));
+    const scope = (tbl: { projectId: AnyPgColumn; presetId: AnyPgColumn }) =>
+      and(eq(tbl.projectId, projectId), eq(tbl.presetId, presetId));
     await tx.update(schema.sources).set({ isStagedPreset: false, included: true, updatedAt: now }).where(scope(schema.sources));
-    const promoted = await tx.update(schema.dataSlices).set({ isStagedPreset: false, focused: true, updatedAt: now }).where(scope(schema.dataSlices)).returning({ id: schema.dataSlices.id, sortOrder: schema.dataSlices.sortOrder });
+    const promoted = await tx.update(schema.dataSlices)
+      .set({ isStagedPreset: false, focused: true, updatedAt: now })
+      .where(scope(schema.dataSlices))
+      .returning({ id: schema.dataSlices.id, sortOrder: schema.dataSlices.sortOrder });
     await tx.update(schema.entityMentions).set({ isStagedPreset: false, updatedAt: now }).where(scope(schema.entityMentions));
     await tx.update(schema.relationTriples).set({ isStagedPreset: false, active: true, updatedAt: now }).where(scope(schema.relationTriples));
+    const leadNotice = presetDef.relations.length > 0 ? ` and ${presetDef.relations.length} new lead(s)` : '';
+    const prevSel = project.uiStateJson?.selectedGraphItemId ?? null;
     await tx.update(schema.projects).set({
       activeStage: stayInStudio ? 'studio' : 'sources',
       uiStateJson: {
         ...(project.uiStateJson ?? {}), sourcesSubPage: presetDef.source.modality, sourceFilterId: null,
         curateModalityFilter: null, curateContentCategoryFilter: null, curateSignalFilterId: null,
         highlightedSliceId: promoted.sort((a, b) => a.sortOrder - b.sortOrder)[0]?.id ?? null,
-        selectedGraphItemId: stayInStudio ? presetDef.relations[0]?.id ?? project.uiStateJson?.selectedGraphItemId ?? null : project.uiStateJson?.selectedGraphItemId ?? null,
+        selectedGraphItemId: stayInStudio ? (presetDef.relations[0]?.id ?? prevSel) : prevSel,
         activeSliceTheme: 'all', activeThemeSlug: 'all', addSourceModalOpen: false,
-        notice: `Curated ${presetDef.source.title} into ${presetDef.slices.length} new slice(s)${presetDef.relations.length > 0 ? ` and ${presetDef.relations.length} new lead(s)` : ''}.`,
+        notice: `Curated ${presetDef.source.title} into ${presetDef.slices.length} new slice(s)${leadNotice}.`,
       },
       updatedAt: now,
     }).where(eq(schema.projects.id, projectId));
@@ -708,21 +831,36 @@ export async function ingestCase04Preset(
 
 async function buildProjectSummary(db: AppDatabase, project: typeof schema.projects.$inferSelect): Promise<ProjectSummary> {
   const [srcRows, slRows, nodeRows, edgeRows, ovRows] = await Promise.all([
-    db.select({ id: schema.sources.id }).from(schema.sources).where(and(eq(schema.sources.projectId, project.id), eq(schema.sources.isStagedPreset, false))),
-    db.select({ id: schema.dataSlices.id }).from(schema.dataSlices).where(and(eq(schema.dataSlices.projectId, project.id), eq(schema.dataSlices.isStagedPreset, false))),
-    db.select({ id: schema.canonicalNodes.id, canonicalName: schema.canonicalNodes.canonicalName, primaryTypeId: schema.canonicalNodes.primaryTypeId, layoutX: schema.canonicalNodes.layoutX, layoutY: schema.canonicalNodes.layoutY, mergedIntoId: schema.canonicalNodes.mergedIntoId })
-      .from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, project.id)).orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
-    db.select({ id: schema.relationTriples.id, relationTypeId: schema.relationTriples.relationTypeId, fromNodeId: schema.relationTriples.fromNodeId, toNodeId: schema.relationTriples.toNodeId, edgeNature: schema.relationTriples.edgeNature, status: schema.relationTriples.status, trustTier: schema.relationTriples.trustTier, confidence: schema.relationTriples.confidence })
-      .from(schema.relationTriples).where(and(eq(schema.relationTriples.projectId, project.id), eq(schema.relationTriples.isStagedPreset, false), eq(schema.relationTriples.active, true)))
+    db.select({ id: schema.sources.id }).from(schema.sources)
+      .where(and(eq(schema.sources.projectId, project.id), eq(schema.sources.isStagedPreset, false))),
+    db.select({ id: schema.dataSlices.id }).from(schema.dataSlices)
+      .where(and(eq(schema.dataSlices.projectId, project.id), eq(schema.dataSlices.isStagedPreset, false))),
+    db.select({
+      id: schema.canonicalNodes.id, canonicalName: schema.canonicalNodes.canonicalName,
+      primaryTypeId: schema.canonicalNodes.primaryTypeId, layoutX: schema.canonicalNodes.layoutX,
+      layoutY: schema.canonicalNodes.layoutY, mergedIntoId: schema.canonicalNodes.mergedIntoId,
+    }).from(schema.canonicalNodes)
+      .where(eq(schema.canonicalNodes.projectId, project.id))
+      .orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
+    db.select({
+      id: schema.relationTriples.id, relationTypeId: schema.relationTriples.relationTypeId,
+      fromNodeId: schema.relationTriples.fromNodeId, toNodeId: schema.relationTriples.toNodeId,
+      edgeNature: schema.relationTriples.edgeNature, status: schema.relationTriples.status,
+      trustTier: schema.relationTriples.trustTier, confidence: schema.relationTriples.confidence,
+    }).from(schema.relationTriples)
+      .where(and(eq(schema.relationTriples.projectId, project.id), eq(schema.relationTriples.isStagedPreset, false), eq(schema.relationTriples.active, true)))
       .orderBy(asc(schema.relationTriples.createdAt), asc(schema.relationTriples.id)),
-    db.select().from(schema.userGraphOverrides).where(and(eq(schema.userGraphOverrides.projectId, project.id), eq(schema.userGraphOverrides.active, true)))
+    db.select().from(schema.userGraphOverrides)
+      .where(and(eq(schema.userGraphOverrides.projectId, project.id), eq(schema.userGraphOverrides.active, true)))
       .orderBy(asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
   ]);
   let nodeCount = nodeRows.length;
   let edgeCount = edgeRows.length;
   if (ovRows.length > 0 || nodeRows.some((n) => Boolean(n.mergedIntoId))) {
     const governed = applyUserGraphOverrides({
-      canonicalNodes: nodeRows.map((n) => ({ id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId, layoutX: n.layoutX, layoutY: n.layoutY })),
+      canonicalNodes: nodeRows.map((n) => ({
+        id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId, layoutX: n.layoutX, layoutY: n.layoutY,
+      })),
       mentions: [],
       relations: edgeRows.map((r) => ({ ...r, sourceIds: [], sliceIds: [], evidenceNote: '' })),
       nodeMergedIntoMap: new Map(nodeRows.map((n) => [n.id, n.mergedIntoId ?? null])),
@@ -744,9 +882,8 @@ async function buildProjectSummary(db: AppDatabase, project: typeof schema.proje
 
 export async function listProjects(db: AppDatabase, scope?: { uid: string } | null): Promise<ProjectSummary[]> {
   const q = db.select().from(schema.projects);
-  const rows = scope?.uid
-    ? await q.where(or(eq(schema.projects.visibility, 'team'), eq(schema.projects.ownerUid, scope.uid))).orderBy(desc(schema.projects.isCase04Seed), desc(schema.projects.updatedAt), asc(schema.projects.id))
-    : await q.orderBy(desc(schema.projects.isCase04Seed), desc(schema.projects.updatedAt), asc(schema.projects.id));
+  const filtered = scope?.uid ? q.where(or(eq(schema.projects.visibility, 'team'), eq(schema.projects.ownerUid, scope.uid))) : q;
+  const rows = await filtered.orderBy(desc(schema.projects.isCase04Seed), desc(schema.projects.updatedAt), asc(schema.projects.id));
   return Promise.all(rows.map((row) => buildProjectSummary(db, row)));
 }
 
@@ -791,7 +928,11 @@ export async function getActiveProjectId(db: AppDatabase): Promise<string | null
   }
   const readEpoch = activeProjectIdEpoch.get(db) ?? 0;
   const [active] = await db.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.isActive, true));
-  const id = active?.id ?? (await db.select({ id: schema.projects.id }).from(schema.projects).orderBy(desc(schema.projects.updatedAt), asc(schema.projects.id)).limit(1))[0]?.id ?? null;
+  const fallbackRow = active ? undefined : (
+    await db.select({ id: schema.projects.id }).from(schema.projects)
+      .orderBy(desc(schema.projects.updatedAt), asc(schema.projects.id)).limit(1)
+  )[0];
+  const id = active?.id ?? fallbackRow?.id ?? null;
   if (id && (activeProjectMutationsInFlight.get(db) ?? 0) === 0 && (activeProjectIdEpoch.get(db) ?? 0) === readEpoch) {
     activeProjectIdCache.set(db, id);
   }
@@ -805,9 +946,13 @@ export async function lockProjectLifecycle(db: AppDatabase): Promise<void> {
   await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:project-lifecycle'))`);
 }
 
+export interface CreateBlankProjectInput {
+  id?: string; title: string; description?: string;
+  ownerUid?: string | null; ownerEmail?: string | null; visibility?: 'private' | 'team';
+}
 export async function createBlankProject(
   db: AppDatabase,
-  input: { id?: string; title: string; description?: string; ownerUid?: string | null; ownerEmail?: string | null; visibility?: 'private' | 'team' },
+  input: CreateBlankProjectInput,
 ): Promise<{ project: ProjectSummary; workspace: StudioState }> {
   const cleanTitle = (input.title ?? '').trim() || 'Untitled Research Project';
   const projectId = input.id?.trim() || slugifyProjectId(cleanTitle);
@@ -863,26 +1008,39 @@ export async function deleteProject(
 export async function exportProjectBundle(db: AppDatabase, projectId: string): Promise<ProjectExportBundle> {
   const [project] = await db.select().from(schema.projects).where(eq(schema.projects.id, projectId));
   if (!project) throw new ProjectNotFoundError(projectId);
-  const byProj = (tbl: any, ...order: any[]) => db.select().from(tbl).where(eq(tbl.projectId, projectId)).orderBy(...order);
-  const [ws, sourceRows, anchorRows, entityTypeRows, relationTypeRows, lensRows, membershipRows, nodeRows, tripleSliceRows, overrideRows, artifactRows] = await Promise.all([
+  const [
+    ws, sourceRows, anchorRows, entityTypeRows, relationTypeRows,
+    lensRows, membershipRows, nodeRows, tripleSliceRows, overrideRows, artifactRows,
+  ] = await Promise.all([
     hydrateWorkspaceState(db, projectId),
-    db.select().from(schema.sources).where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.isStagedPreset, false))).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
-    byProj(schema.sourceAnchors, asc(schema.sourceAnchors.sortOrder), asc(schema.sourceAnchors.id)),
-    byProj(schema.ontologyEntityTypes, asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
-    byProj(schema.ontologyRelationTypes, asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
-    byProj(schema.ontologyLenses, asc(schema.ontologyLenses.sortOrder), asc(schema.ontologyLenses.id)),
-    byProj(schema.lensTypeMemberships, asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
-    byProj(schema.canonicalNodes, asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
-    byProj(schema.tripleSlices, asc(schema.tripleSlices.sortOrder), asc(schema.tripleSlices.id)),
-    byProj(schema.userGraphOverrides, asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
-    byProj(schema.artifacts, asc(schema.artifacts.createdAt), asc(schema.artifacts.versionNo), asc(schema.artifacts.id)),
+    db.select().from(schema.sources)
+      .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.isStagedPreset, false)))
+      .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+    db.select().from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, projectId))
+      .orderBy(asc(schema.sourceAnchors.sortOrder), asc(schema.sourceAnchors.id)),
+    db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, projectId))
+      .orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
+    db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, projectId))
+      .orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
+    db.select().from(schema.ontologyLenses).where(eq(schema.ontologyLenses.projectId, projectId))
+      .orderBy(asc(schema.ontologyLenses.sortOrder), asc(schema.ontologyLenses.id)),
+    db.select().from(schema.lensTypeMemberships).where(eq(schema.lensTypeMemberships.projectId, projectId))
+      .orderBy(asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
+    db.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, projectId))
+      .orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
+    db.select().from(schema.tripleSlices).where(eq(schema.tripleSlices.projectId, projectId))
+      .orderBy(asc(schema.tripleSlices.sortOrder), asc(schema.tripleSlices.id)),
+    db.select().from(schema.userGraphOverrides).where(eq(schema.userGraphOverrides.projectId, projectId))
+      .orderBy(asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
+    db.select().from(schema.artifacts).where(eq(schema.artifacts.projectId, projectId))
+      .orderBy(asc(schema.artifacts.createdAt), asc(schema.artifacts.versionNo), asc(schema.artifacts.id)),
   ]);
   const activeSrc = new Set(sourceRows.map((s) => s.id));
   const activeSl = new Set(ws.slices.map((s) => s.id));
   const activeTr = new Set(ws.relations.map((r) => r.id));
   const blobKeyBySrc = new Map(sourceRows.map((s) => [s.id, s.blobKey]));
   const { entityPool, relationPool, lenses } = projectOntologyLenses(
-    entityTypeRows as any, relationTypeRows as any, lensRows as any, membershipRows as any,
+    entityTypeRows, relationTypeRows, lensRows, membershipRows,
   );
 
   return {
@@ -895,8 +1053,11 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
       createdAt: project.createdAt.toISOString(), updatedAt: project.updatedAt.toISOString(),
     },
     themes: ws.projectThemes ?? [],
-    sources: ws.sources.map((src) => ({ ...src, hasBlob: Boolean(src.hasBlob), missingOriginalBlob: Boolean(src.missingOriginalBlob), blobKey: blobKeyBySrc.get(src.id) ?? null })),
-    sourceAnchors: anchorRows.filter((a: any) => activeSrc.has(a.sourceId)).map((a: any) => ({
+    sources: ws.sources.map((src) => ({
+      ...src, hasBlob: Boolean(src.hasBlob), missingOriginalBlob: Boolean(src.missingOriginalBlob),
+      blobKey: blobKeyBySrc.get(src.id) ?? null,
+    })),
+    sourceAnchors: anchorRows.filter((a) => activeSrc.has(a.sourceId)).map((a) => ({
       id: a.id, sourceId: a.sourceId, anchorKind: a.anchorKind, pageNo: a.pageNo ?? null, locator: a.locator,
       startSec: a.startSec ?? null, endSec: a.endSec ?? null, bbox: a.bboxJson ?? null, speaker: a.speaker ?? null,
       rawText: a.rawText, structuredPayload: a.structuredPayloadJson ?? null, sortOrder: a.sortOrder,
@@ -904,7 +1065,7 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
     slices: ws.slices,
     ontologyPool: {
       entityTypes: entityPool, relationTypes: relationPool, lenses,
-      memberships: membershipRows.map((m: any) => ({
+      memberships: membershipRows.map((m) => ({
         id: m.id, lensId: m.lensId, memberKind: m.memberKind, entityTypeId: m.entityTypeId ?? null,
         relationTypeId: m.relationTypeId ?? null, overrideName: m.overrideName ?? null,
         overrideLabel: m.overrideLabel ?? null, overrideDescription: m.overrideDescription ?? null,
@@ -912,22 +1073,22 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
       })),
     },
     knowledgeGraph: {
-      canonicalNodes: nodeRows.map((n: any) => ({
+      canonicalNodes: nodeRows.map((n) => ({
         id: n.id, canonicalName: n.canonicalName, aliases: [...(n.aliases ?? [])], primaryTypeId: n.primaryTypeId,
         description: n.description, layoutX: n.layoutX, layoutY: n.layoutY, mergedIntoId: n.mergedIntoId ?? null,
       })),
       mentions: ws.mentions, relations: ws.relations,
-      tripleSlices: tripleSliceRows.filter((ts: any) => activeTr.has(ts.tripleId) && activeSl.has(ts.sliceId)).map((ts: any) => ({
+      tripleSlices: tripleSliceRows.filter((ts) => activeTr.has(ts.tripleId) && activeSl.has(ts.sliceId)).map((ts) => ({
         id: ts.id, tripleId: ts.tripleId, sliceId: ts.sliceId, sourceId: ts.sourceId, sortOrder: ts.sortOrder,
       })),
-      overrides: overrideRows.map((ov: any) => ({
+      overrides: overrideRows.map((ov) => ({
         id: ov.id, overrideKind: ov.overrideKind, targetNodeId: ov.targetNodeId ?? null,
         mergedIntoNodeId: ov.mergedIntoNodeId ?? null, targetEdgeId: ov.targetEdgeId ?? null,
         fromNodeId: ov.fromNodeId ?? null, relationTypeId: ov.relationTypeId ?? null, toNodeId: ov.toNodeId ?? null,
         payload: ov.payloadJson ?? {}, reason: ov.reason, active: ov.active, createdAt: ov.createdAt.toISOString(),
       })),
     },
-    artifacts: artifactRows.map((a: any) => ({ ...hydrateArtifactFromSnap(a), markdownContent: a.markdownContent, createdAt: a.createdAt.toISOString() })),
+    artifacts: artifactRows.map(hydrateArtifactFromRow),
     agentMessages: ws.agentMessages,
   };
 }
@@ -949,18 +1110,28 @@ const OVERWRITE_DELETE_ORDER = [
   schema.ontologyEntityTypes, schema.agentMessages, schema.artifacts,
 ] as const;
 
-async function findCollidingIds(tx: AppDatabase, table: any, candidateIds: string[]): Promise<Set<string>> {
+type IdTable = PgTable & { id: AnyPgColumn };
+
+async function findCollidingIds(tx: AppDatabase, table: IdTable, candidateIds: string[]): Promise<Set<string>> {
   const unique = Array.from(new Set(candidateIds.filter(Boolean)));
   const colliding = new Set<string>();
   for (let i = 0; i < unique.length; i += 400) {
     const rows = await tx.select({ id: table.id }).from(table).where(inArray(table.id, unique.slice(i, i + 400)));
-    for (const r of rows as Array<{ id: string }>) colliding.add(r.id);
+    for (const r of rows) {
+      if (typeof r.id === 'string') colliding.add(r.id);
+    }
   }
   return colliding;
 }
 
-async function insertInChunks(tx: AppDatabase, table: any, rows: Array<Record<string, unknown>>): Promise<void> {
-  for (let i = 0; i < rows.length; i += 200) await tx.insert(table).values(rows.slice(i, i + 200));
+async function insertInChunks<T extends PgTable>(
+  tx: AppDatabase,
+  table: T,
+  rows: ReadonlyArray<T['$inferInsert']>,
+): Promise<void> {
+  for (let i = 0; i < rows.length; i += 200) {
+    await tx.insert(table).values(rows.slice(i, i + 200) as T['$inferInsert'][]);
+  }
 }
 
 export async function importProjectBundle(
@@ -972,8 +1143,12 @@ export async function importProjectBundle(
   if (mode !== 'create_new' && mode !== 'overwrite_existing') {
     throw new ProjectBundleValidationError(`Invalid import mode "${String(opts.mode)}". Expected "create_new" or "overwrite_existing".`, 'mode');
   }
-  if (opts.title !== undefined && typeof opts.title !== 'string') throw new ProjectBundleValidationError('Option "title" must be a string.', 'title');
-  if (opts.activate !== undefined && typeof opts.activate !== 'boolean') throw new ProjectBundleValidationError('Option "activate" must be a boolean.', 'activate');
+  if (opts.title !== undefined && typeof opts.title !== 'string') {
+    throw new ProjectBundleValidationError('Option "title" must be a string.', 'title');
+  }
+  if (opts.activate !== undefined && typeof opts.activate !== 'boolean') {
+    throw new ProjectBundleValidationError('Option "activate" must be a boolean.', 'activate');
+  }
   const requestedTarget = typeof opts.targetProjectId === 'string' ? opts.targetProjectId.trim() : '';
   if (mode === 'overwrite_existing' && !requestedTarget) {
     throw new ProjectBundleValidationError('Option "targetProjectId" is required when mode is "overwrite_existing".', 'targetProjectId');
@@ -997,13 +1172,14 @@ export async function importProjectBundle(
     } else {
       for (let attempt = 0; attempt < 8 && !targetProjectId; attempt++) {
         const cand = slugifyProjectId(finalTitle);
-        if ((await tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, cand)).limit(1)).length === 0) targetProjectId = cand;
+        const existing = await tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, cand)).limit(1);
+        if (existing.length === 0) targetProjectId = cand;
       }
       if (!targetProjectId) targetProjectId = `proj-${crypto.randomUUID()}`;
     }
 
     const remapAll = mode === 'create_new';
-    const collisionSpecs: Array<[any, string[]]> = [
+    const collisionSpecs: Array<[IdTable, string[]]> = [
       [schema.sources, bundle.sources.map((x) => x.id)],
       [schema.sourceAnchors, bundle.sourceAnchors.map((x) => x.id)],
       [schema.projectThemes, bundle.themes.map((x) => x.id)],
@@ -1030,10 +1206,16 @@ export async function importProjectBundle(
       let seq = 1;
       return (oldId?: string | null): string => {
         const clean = typeof oldId === 'string' ? oldId.trim() : '';
-        if (!remapAll && clean && !col.has(clean) && !used.has(clean)) { used.add(clean); return clean; }
+        if (!remapAll && clean && !col.has(clean) && !used.has(clean)) {
+          used.add(clean);
+          return clean;
+        }
         for (;;) {
           const cand = `${prefix}-${importTag}-${seq++}`;
-          if (!col.has(cand) && !used.has(cand)) { used.add(cand); return cand; }
+          if (!col.has(cand) && !used.has(cand)) {
+            used.add(cand);
+            return cand;
+          }
         }
       };
     };
@@ -1042,13 +1224,34 @@ export async function importProjectBundle(
       allocNode, allocMen, allocRel, allocTs, allocOv, allocArt, allocMsg,
     ] = ['src', 'anc', 'thm', 'slc', 'et', 'rt', 'lens', 'ltm', 'node', 'm', 'rel', 'ts', 'ugo', 'art', 'msg'].map((p, i) => makeAlloc(p, i));
 
+    interface EmbeddedAnchor {
+      anchorKind: SourceAnchorKind; locator: string; startSec: number | null; endSec: number | null;
+      bboxJson: AnchorBBoxJson | null; speaker: string | null; rawText: string;
+    }
     const sourceIdMap = new Map<string, string>();
-    const embeddedAnchors = new Map<string, { anchorKind: SourceAnchorKind; locator: string; startSec: number | null; endSec: number | null; bboxJson: { x: number; y: number; w: number; h: number } | null; speaker: string | null; rawText: string }>();
+    const embeddedAnchors = new Map<string, EmbeddedAnchor>();
     for (const src of bundle.sources) {
       sourceIdMap.set(src.id, allocSrc!(src.id));
-      for (const seg of src.segments ?? []) embeddedAnchors.set(`${src.id}|${seg.id}`, { anchorKind: src.modality === 'audio' || src.modality === 'video' ? 'audio_segment' : seg.speaker ? 'speaker_turn' : 'paragraph', locator: seg.locator || 'Segment', startSec: seg.startTimeSec ?? null, endSec: seg.endTimeSec ?? null, bboxJson: null, speaker: seg.speaker ?? null, rawText: seg.text ?? '' });
-      for (const reg of src.regions ?? []) embeddedAnchors.set(`${src.id}|${reg.id}`, { anchorKind: 'image_region', locator: reg.label || 'Region', startSec: null, endSec: null, bboxJson: { x: reg.x, y: reg.y, w: reg.w, h: reg.h }, speaker: null, rawText: reg.caption ?? '' });
-      for (const kf of src.keyframes ?? []) embeddedAnchors.set(`${src.id}|${kf.id}`, { anchorKind: 'video_keyframe', locator: kf.locator || 'Keyframe', startSec: kf.timestampSec ?? null, endSec: null, bboxJson: null, speaker: null, rawText: kf.caption ?? '' });
+      for (const seg of src.segments ?? []) {
+        const kind: SourceAnchorKind = src.modality === 'audio' || src.modality === 'video'
+          ? 'audio_segment' : seg.speaker ? 'speaker_turn' : 'paragraph';
+        embeddedAnchors.set(`${src.id}|${seg.id}`, {
+          anchorKind: kind, locator: seg.locator || 'Segment', startSec: seg.startTimeSec ?? null,
+          endSec: seg.endTimeSec ?? null, bboxJson: null, speaker: seg.speaker ?? null, rawText: seg.text ?? '',
+        });
+      }
+      for (const reg of src.regions ?? []) {
+        embeddedAnchors.set(`${src.id}|${reg.id}`, {
+          anchorKind: 'image_region', locator: reg.label || 'Region', startSec: null, endSec: null,
+          bboxJson: { x: reg.x, y: reg.y, w: reg.w, h: reg.h }, speaker: null, rawText: reg.caption ?? '',
+        });
+      }
+      for (const kf of src.keyframes ?? []) {
+        embeddedAnchors.set(`${src.id}|${kf.id}`, {
+          anchorKind: 'video_keyframe', locator: kf.locator || 'Keyframe', startSec: kf.timestampSec ?? null,
+          endSec: null, bboxJson: null, speaker: null, rawText: kf.caption ?? '',
+        });
+      }
     }
     const anchorIdMap = new Map(bundle.sourceAnchors.map((a) => [a.id, allocAnc!(a.id)]));
     const themeIdMap = new Map(bundle.themes.map((t) => [t.id, allocThm!(t.id)]));
@@ -1129,18 +1332,26 @@ export async function importProjectBundle(
     const missingBlobSources: MissingBlobSourceInfo[] = [];
     const sourceRows = bundle.sources.map((src, idx) => {
       const newSourceId = sourceIdMap.get(src.id)!;
-      const hadBlob = Boolean(src.hasBlob || src.missingOriginalBlob || (typeof src.blobKey === 'string' && src.blobKey.trim()) || isStaleProjectMediaUrl(src.mediaUrl) || rawUiMissing.has(src.id));
+      const hadBlob = Boolean(
+        src.hasBlob || src.missingOriginalBlob ||
+        (typeof src.blobKey === 'string' && src.blobKey.trim()) ||
+        isStaleProjectMediaUrl(src.mediaUrl) || rawUiMissing.has(src.id),
+      );
       const filename = typeof src.filename === 'string' && src.filename.trim() ? src.filename : src.title;
       const mimeType = typeof src.mimeType === 'string' && src.mimeType.trim() ? src.mimeType : null;
       if (hadBlob) {
         missingBlobSourceIds.push(newSourceId);
-        missingBlobSources.push({ sourceId: newSourceId, title: src.title, modality: src.modality, ...(filename ? { fileName: filename } : {}), ...(mimeType ? { mimeType } : {}) });
+        missingBlobSources.push({
+          sourceId: newSourceId, title: src.title, modality: src.modality,
+          ...(filename ? { fileName: filename } : {}), ...(mimeType ? { mimeType } : {}),
+        });
       }
       const ts = tsAt(idx);
+      const cleanMediaUrl = typeof src.mediaUrl === 'string' && src.mediaUrl.trim() ? src.mediaUrl.trim() : null;
       return {
         id: newSourceId, projectId: targetProjectId, title: src.title, filename, modality: src.modality, mimeType,
         blobKey: null, hasBlob: false, sizeBytes: null,
-        mediaUrl: hadBlob || isStaleProjectMediaUrl(src.mediaUrl) ? null : (typeof src.mediaUrl === 'string' && src.mediaUrl.trim() ? src.mediaUrl.trim() : null),
+        mediaUrl: hadBlob || isStaleProjectMediaUrl(src.mediaUrl) ? null : cleanMediaUrl,
         imageUrl: isStaleProjectMediaUrl(src.imageUrl) ? null : (typeof src.imageUrl === 'string' && src.imageUrl.trim() ? src.imageUrl.trim() : null),
         included: typeof src.included === 'boolean' ? src.included : true, isStagedPreset: false, presetId: null,
         meta: asStr(src.meta), summary: asStr(src.summary), dateRecorded: asStr(src.dateRecorded),
@@ -1148,7 +1359,7 @@ export async function importProjectBundle(
         waveformJson: Array.isArray(src.waveform) ? src.waveform.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)) : null,
         ingestStatus: src.ingestStatus === 'processing' || src.ingestStatus === 'failed' ? src.ingestStatus : 'ready',
         ingestError: asOptStr(src.ingestError), sortOrder: idx, createdAt: ts, updatedAt: ts,
-      };
+      } satisfies typeof schema.sources.$inferInsert;
     });
 
     const rawCf = rawUi.graphCanvasFilter;
@@ -1167,19 +1378,25 @@ export async function importProjectBundle(
     const remappedSel = !rawSel ? null
       : relationIdMap.get(rawSel) ?? syntheticEdgeIdMap.get(rawSel) ?? (rawSel.startsWith('REL-OV-') ? remapEdgeId(rawSel) : nodeIdMap.get(rawSel) ?? null);
 
+    const rawModFilter = rawUi.curateModalityFilter;
+    const rawArtKind = rawUi.activeArtifactKind;
     const nextUiState = defaultProjectUiState({
-      sourcesSubPage: typeof rawUi.sourcesSubPage === 'string' && VALID_SOURCES_SUBPAGES.has(rawUi.sourcesSubPage) ? rawUi.sourcesSubPage as any : 'curation',
+      sourcesSubPage: typeof rawUi.sourcesSubPage === 'string' && VALID_SOURCES_SUBPAGES.has(rawUi.sourcesSubPage)
+        ? (rawUi.sourcesSubPage as SourcesSubPageId) : 'curation',
       highlightedSliceId: typeof rawUi.highlightedSliceId === 'string' ? (sliceIdMap.get(rawUi.highlightedSliceId.trim()) ?? null) : null,
       sourceFilterId: typeof rawUi.sourceFilterId === 'string' ? (sourceIdMap.get(rawUi.sourceFilterId.trim()) ?? null) : null,
-      curateModalityFilter: typeof rawUi.curateModalityFilter === 'string' && VALID_BUNDLE_MODALITIES.has(rawUi.curateModalityFilter) ? rawUi.curateModalityFilter as SourceModality : null,
-      curateContentCategoryFilter: typeof rawUi.curateContentCategoryFilter === 'string' ? rawUi.curateContentCategoryFilter as any : null,
+      curateModalityFilter: typeof rawModFilter === 'string' && VALID_BUNDLE_MODALITIES.has(rawModFilter)
+        ? (rawModFilter as SourceModality) : null,
+      curateContentCategoryFilter: typeof rawUi.curateContentCategoryFilter === 'string'
+        ? (rawUi.curateContentCategoryFilter as SliceContentCategory) : null,
       curateSignalFilterId: typeof rawUi.curateSignalFilterId === 'string' ? rawUi.curateSignalFilterId : null,
       activeSliceTheme: isPresetSliceFocusThemeId(rawUi.activeSliceTheme as string) ? rawUi.activeSliceTheme as SliceFocusThemeId : 'all',
       activeThemeSlug: typeof rawUi.activeThemeSlug === 'string' && rawUi.activeThemeSlug.trim() ? rawUi.activeThemeSlug : 'all',
       sourcesSidebarCollapsed: Boolean(rawUi.sourcesSidebarCollapsed),
       selectedGraphItemId: remappedSel, graphCanvasFilter: remappedCf,
       includeSuggestedInGraph: typeof rawUi.includeSuggestedInGraph === 'boolean' ? rawUi.includeSuggestedInGraph : true,
-      activeArtifactKind: typeof rawUi.activeArtifactKind === 'string' && VALID_ARTIFACT_KINDS.has(rawUi.activeArtifactKind) ? rawUi.activeArtifactKind as ArtifactKind : 'framework',
+      activeArtifactKind: typeof rawArtKind === 'string' && VALID_ARTIFACT_KINDS.has(rawArtKind)
+        ? (rawArtKind as ArtifactKind) : 'framework',
       customSynthesisPrompt: typeof rawUi.customSynthesisPrompt === 'string' ? rawUi.customSynthesisPrompt : '',
       dismissedNudgeIds: Array.isArray(rawUi.dismissedNudgeIds) ? rawUi.dismissedNudgeIds.filter((id): id is string => typeof id === 'string') : [],
       agentDrawerOpen: Boolean(rawUi.agentDrawerOpen),
@@ -1189,6 +1406,7 @@ export async function importProjectBundle(
     });
 
     if (shouldActivate) await tx.update(schema.projects).set({ isActive: false });
+    const rawVer = bundle.project.schemaVersion;
     const projectFields = {
       title: finalTitle,
       description: typeof bundle.project.description === 'string' ? bundle.project.description : '',
@@ -1198,28 +1416,34 @@ export async function importProjectBundle(
       activeStage: normalizeWorkspaceStage(bundle.project.activeStage, nextUiState),
       activeLensId: resolvedActiveLensId,
       ontologyColdStart: Boolean(bundle.project.ontologyColdStart),
-      schemaVersion: typeof bundle.project.schemaVersion === 'number' && Number.isFinite(bundle.project.schemaVersion) && bundle.project.schemaVersion >= 0 ? Math.floor(bundle.project.schemaVersion) : 1,
+      schemaVersion: typeof rawVer === 'number' && Number.isFinite(rawVer) && rawVer >= 0 ? Math.floor(rawVer) : 1,
       embeddingModelId: typeof bundle.project.embeddingModelId === 'string' ? bundle.project.embeddingModelId : null,
       uiStateJson: nextUiState,
       updatedAt: now,
     };
     const [projectRow] = mode === 'overwrite_existing'
       ? await tx.update(schema.projects).set(projectFields).where(eq(schema.projects.id, targetProjectId)).returning()
-      : await tx.insert(schema.projects).values({ id: targetProjectId, ...projectFields, ownerUid: opts.ownerUid ?? null, ownerEmail: opts.ownerEmail ?? null, visibility: opts.visibility === 'team' ? 'team' : 'private', createdAt: now }).returning();
+      : await tx.insert(schema.projects).values({
+          id: targetProjectId, ...projectFields, ownerUid: opts.ownerUid ?? null, ownerEmail: opts.ownerEmail ?? null,
+          visibility: opts.visibility === 'team' ? 'team' : 'private', createdAt: now,
+        }).returning();
 
     await insertInChunks(tx, schema.sources, sourceRows);
 
-    const anchorRows: Array<Record<string, unknown>> = bundle.sourceAnchors.flatMap((anc, idx) => {
+    const anchorRows: Array<typeof schema.sourceAnchors.$inferInsert> = bundle.sourceAnchors.flatMap((anc, idx) => {
       const sourceId = sourceIdMap.get(anc.sourceId);
       const id = anchorIdMap.get(anc.id);
       if (!sourceId || !id) return [];
       return [{
         id, projectId: targetProjectId, sourceId,
-        anchorKind: typeof anc.anchorKind === 'string' && VALID_ANCHOR_KINDS.has(anc.anchorKind) ? anc.anchorKind : 'paragraph',
+        anchorKind: (typeof anc.anchorKind === 'string' && VALID_ANCHOR_KINDS.has(anc.anchorKind)
+          ? anc.anchorKind : 'paragraph') as SourceAnchorKind,
         pageNo: asOptFin(anc.pageNo), locator: asStr(anc.locator) || 'Anchor',
         startSec: asOptFin(anc.startSec), endSec: asOptFin(anc.endSec),
-        bboxJson: isPlainRecord(anc.bbox) ? anc.bbox : null, speaker: asOptStr(anc.speaker),
-        rawText: asStr(anc.rawText), structuredPayloadJson: isPlainRecord(anc.structuredPayload) ? anc.structuredPayload : null,
+        bboxJson: isPlainRecord(anc.bbox) ? (anc.bbox as unknown as AnchorBBoxJson) : null, speaker: asOptStr(anc.speaker),
+        rawText: asStr(anc.rawText),
+        structuredPayloadJson: isPlainRecord(anc.structuredPayload)
+          ? (anc.structuredPayload as unknown as AnchorStructuredPayloadJson) : null,
         sortOrder: asFin(anc.sortOrder, idx), createdAt: tsAt(idx),
       }];
     });
@@ -1231,17 +1455,20 @@ export async function importProjectBundle(
         mapped = allocAnc!(rawAncId || undefined);
         if (rawAncId) anchorIdMap.set(rawAncId, mapped);
         const emb = rawAncId ? embeddedAnchors.get(`${sl.sourceId}|${rawAncId}`) : undefined;
+        const fallbackKind: SourceAnchorKind = sl.method === 'image_region' ? 'image_region'
+          : sl.method === 'video_clip' ? 'video_keyframe' : sl.method === 'audio_window' ? 'audio_segment' : 'paragraph';
+        const anchorKind: SourceAnchorKind = typeof sl.anchorKind === 'string' && VALID_ANCHOR_KINDS.has(sl.anchorKind)
+          ? (sl.anchorKind as SourceAnchorKind) : (emb?.anchorKind ?? fallbackKind);
         anchorRows.push({
           id: mapped, projectId: targetProjectId, sourceId: sourceIdMap.get(sl.sourceId)!,
-          anchorKind: typeof sl.anchorKind === 'string' && VALID_ANCHOR_KINDS.has(sl.anchorKind)
-            ? sl.anchorKind
-            : emb?.anchorKind ?? (sl.method === 'image_region' ? 'image_region' : sl.method === 'video_clip' ? 'video_keyframe' : sl.method === 'audio_window' ? 'audio_segment' : 'paragraph'),
-          pageNo: asOptFin(sl.pageNo), locator: emb?.locator || asStr(sl.locator) || 'Restored Anchor',
+          anchorKind, pageNo: asOptFin(sl.pageNo), locator: emb?.locator || asStr(sl.locator) || 'Restored Anchor',
           startSec: emb?.startSec ?? (Array.isArray(sl.audioRangeSec) ? sl.audioRangeSec[0] : sl.videoRangeSec?.[0]) ?? null,
           endSec: emb?.endSec ?? (Array.isArray(sl.audioRangeSec) ? sl.audioRangeSec[1] : sl.videoRangeSec?.[1]) ?? null,
-          bboxJson: emb?.bboxJson ?? (isPlainRecord(sl.bbox) ? sl.bbox : null), speaker: emb?.speaker ?? null,
+          bboxJson: emb?.bboxJson ?? (isPlainRecord(sl.bbox) ? (sl.bbox as unknown as AnchorBBoxJson) : null),
+          speaker: emb?.speaker ?? null,
           rawText: emb?.rawText || asStr(sl.rawQuote) || asStr(sl.summary) || asStr(sl.headline),
-          structuredPayloadJson: isPlainRecord(sl.structuredPayload) ? sl.structuredPayload : null,
+          structuredPayloadJson: isPlainRecord(sl.structuredPayload)
+            ? (sl.structuredPayload as unknown as AnchorStructuredPayloadJson) : null,
           sortOrder: anchorRows.length, createdAt: tsAt(anchorRows.length + 1),
         });
       }
@@ -1293,16 +1520,24 @@ export async function importProjectBundle(
       overrideName: m?.overrideName ?? null, overrideLabel: kind === 'relation' ? (m?.overrideLabel ?? null) : null,
       overrideDescription: m?.overrideDescription ?? null, overrideExamples: kind === 'entity' ? (m?.overrideExamples ?? null) : null, sortOrder,
     });
-    const membershipRows: Array<Record<string, unknown>> = bundle.ontologyPool.memberships.flatMap((m, idx): Array<Record<string, unknown>> => {
+    const membershipRows: Array<typeof schema.lensTypeMemberships.$inferInsert> = bundle.ontologyPool.memberships.flatMap((m, idx) => {
       const slug = resolvedLensSlugByRaw.get(m.lensId);
       const lensId = slug ? lensSlugToNewId.get(slug) : undefined;
-      const typeId = m.memberKind === 'entity' ? (m.entityTypeId ? entityTypeIdMap.get(m.entityTypeId) : undefined) : (m.relationTypeId ? relationTypeIdMap.get(m.relationTypeId) : undefined);
+      const typeId = m.memberKind === 'entity'
+        ? (m.entityTypeId ? entityTypeIdMap.get(m.entityTypeId) : undefined)
+        : (m.relationTypeId ? relationTypeIdMap.get(m.relationTypeId) : undefined);
       return lensId && typeId ? [pushMem(lensId, m.memberKind, typeId, asFin(m.sortOrder, idx), m)] : [];
     });
     if (membershipRows.length === 0) {
       for (const e of normalizedLenses) {
-        (e.lens.entityTypes ?? []).forEach((et, i) => { const eid = entityTypeIdMap.get(et.id); if (eid) membershipRows.push(pushMem(e.newId, 'entity', eid, i)); });
-        (e.lens.relationTypes ?? []).forEach((rt, i) => { const rid = relationTypeIdMap.get(rt.id); if (rid) membershipRows.push(pushMem(e.newId, 'relation', rid, i)); });
+        (e.lens.entityTypes ?? []).forEach((et, i) => {
+          const eid = entityTypeIdMap.get(et.id);
+          if (eid) membershipRows.push(pushMem(e.newId, 'entity', eid, i));
+        });
+        (e.lens.relationTypes ?? []).forEach((rt, i) => {
+          const rid = relationTypeIdMap.get(rt.id);
+          if (rid) membershipRows.push(pushMem(e.newId, 'relation', rid, i));
+        });
       }
     }
     await insertInChunks(tx, schema.lensTypeMemberships, membershipRows);
@@ -1318,7 +1553,8 @@ export async function importProjectBundle(
       const newId = nodeIdMap.get(n.id);
       const targetId = n.mergedIntoId ? nodeIdMap.get(n.mergedIntoId) : undefined;
       if (newId && targetId && newId !== targetId) {
-        await tx.update(schema.canonicalNodes).set({ mergedIntoId: targetId }).where(and(eq(schema.canonicalNodes.projectId, targetProjectId), eq(schema.canonicalNodes.id, newId)));
+        await tx.update(schema.canonicalNodes).set({ mergedIntoId: targetId })
+          .where(and(eq(schema.canonicalNodes.projectId, targetProjectId), eq(schema.canonicalNodes.id, newId)));
       }
     }
 
@@ -1333,19 +1569,24 @@ export async function importProjectBundle(
       status: (typeof m.status === 'string' && VALID_VERIFICATION_STATUSES.has(m.status) ? m.status : 'verified') as VerificationStatus,
       isStagedPreset: false, presetId: null, createdAt: tsAt(3000 + idx), updatedAt: tsAt(3000 + idx),
     })));
-    await insertInChunks(tx, schema.relationTriples, relationsToInsert.map((rel, idx) => ({
-      id: relationIdMap.get(rel.id)!, projectId: targetProjectId, relationTypeId: relationTypeIdMap.get(rel.relationTypeId)!,
-      fromNodeId: nodeIdMap.get(rel.fromNodeId)!, toNodeId: nodeIdMap.get(rel.toNodeId)!,
-      edgeNature: (typeof rel.edgeNature === 'string' && VALID_EDGE_NATURES.has(rel.edgeNature) ? rel.edgeNature : rel.status === 'suggested' || rel.trustTier === 'high_stakes' ? 'hypothesis' : 'observed') as EdgeNature,
-      status: (typeof rel.status === 'string' && VALID_VERIFICATION_STATUSES.has(rel.status) ? rel.status : 'verified') as VerificationStatus,
-      trustTier: (typeof rel.trustTier === 'string' && VALID_TRUST_TIERS.has(rel.trustTier) ? rel.trustTier : 'routine') as TrustTier,
-      evidenceNote: asStr(rel.evidenceNote), judgmentReason: asOptStr(rel.judgmentReason), confidence: asFin(rel.confidence, 0.9),
-      sourceIds: Array.isArray(rel.sourceIds) ? rel.sourceIds.map((sid) => sourceIdMap.get(sid)).filter((s): s is string => Boolean(s)) : [],
-      active: true, origin: 'agent', isStagedPreset: false, presetId: null, createdAt: tsAt(4000 + idx), updatedAt: tsAt(4000 + idx),
-    })));
+    await insertInChunks(tx, schema.relationTriples, relationsToInsert.map((rel, idx) => {
+      const defaultNature: EdgeNature = rel.status === 'suggested' || rel.trustTier === 'high_stakes' ? 'hypothesis' : 'observed';
+      const edgeNature = (typeof rel.edgeNature === 'string' && VALID_EDGE_NATURES.has(rel.edgeNature)
+        ? rel.edgeNature : defaultNature) as EdgeNature;
+      return {
+        id: relationIdMap.get(rel.id)!, projectId: targetProjectId, relationTypeId: relationTypeIdMap.get(rel.relationTypeId)!,
+        fromNodeId: nodeIdMap.get(rel.fromNodeId)!, toNodeId: nodeIdMap.get(rel.toNodeId)!,
+        edgeNature,
+        status: (typeof rel.status === 'string' && VALID_VERIFICATION_STATUSES.has(rel.status) ? rel.status : 'verified') as VerificationStatus,
+        trustTier: (typeof rel.trustTier === 'string' && VALID_TRUST_TIERS.has(rel.trustTier) ? rel.trustTier : 'routine') as TrustTier,
+        evidenceNote: asStr(rel.evidenceNote), judgmentReason: asOptStr(rel.judgmentReason), confidence: asFin(rel.confidence, 0.9),
+        sourceIds: Array.isArray(rel.sourceIds) ? rel.sourceIds.map((sid) => sourceIdMap.get(sid)).filter((s): s is string => Boolean(s)) : [],
+        active: true, origin: 'agent', isStagedPreset: false, presetId: null, createdAt: tsAt(4000 + idx), updatedAt: tsAt(4000 + idx),
+      };
+    }));
 
     const seenTsPairs = new Set<string>();
-    const tripleSliceRows: Array<Record<string, unknown>> = [];
+    const tripleSliceRows: Array<typeof schema.tripleSlices.$inferInsert> = [];
     const pushTs = (tripleId: string, sliceId: string, sourceId: string, sortOrder: number, id?: string) => {
       const pair = `${tripleId}|${sliceId}`;
       if (seenTsPairs.has(pair)) return;
@@ -1382,8 +1623,8 @@ export async function importProjectBundle(
         ...(typeof p.status === 'string' && VALID_VERIFICATION_STATUSES.has(p.status) ? { status: p.status as VerificationStatus } : {}),
         ...(typeof p.evidenceNote === 'string' ? { evidenceNote: p.evidenceNote } : {}),
         ...(typeof p.judgmentReason === 'string' ? { judgmentReason: p.judgmentReason } : {}),
-        ...(Array.isArray(p.sliceIds) ? { sliceIds: p.sliceIds.filter((id): id is string => typeof id === 'string').map((id) => sliceIdMap.get(id) ?? id) } : {}),
-        ...(Array.isArray(p.sourceIds) ? { sourceIds: p.sourceIds.filter((id): id is string => typeof id === 'string').map((id) => sourceIdMap.get(id) ?? id) } : {}),
+        ...(Array.isArray(p.sliceIds) ? { sliceIds: asStrArr(p.sliceIds).map((id) => sliceIdMap.get(id) ?? id) } : {}),
+        ...(Array.isArray(p.sourceIds) ? { sourceIds: asStrArr(p.sourceIds).map((id) => sourceIdMap.get(id) ?? id) } : {}),
         ...(typeof p.confidence === 'number' && Number.isFinite(p.confidence) ? { confidence: p.confidence } : {}),
       };
       return [{
@@ -1402,12 +1643,14 @@ export async function importProjectBundle(
       Array.isArray(rawSec) ? rawSec.filter(isPlainRecord).map((sec) => ({
         heading: typeof sec.heading === 'string' ? sec.heading : '', takeaway: typeof sec.takeaway === 'string' ? sec.takeaway : '',
         body: typeof sec.body === 'string' ? sec.body : '',
-        citedNodeIds: Array.isArray(sec.citedNodeIds) ? sec.citedNodeIds.filter((x): x is string => typeof x === 'string').map((id) => nodeIdMap.get(id) ?? id) : [],
-        citedEdgeIds: Array.isArray(sec.citedEdgeIds) ? sec.citedEdgeIds.filter((x): x is string => typeof x === 'string').map((id) => remapEdgeId(id) ?? id) : [],
+        citedNodeIds: asStrArr(sec.citedNodeIds).map((id) => nodeIdMap.get(id) ?? id),
+        citedEdgeIds: asStrArr(sec.citedEdgeIds).map((id) => remapEdgeId(id) ?? id),
       })) : [];
     const rewriteGaps = (rawGaps: unknown): EvidenceGapAction[] =>
       Array.isArray(rawGaps) ? rawGaps.filter(isPlainRecord).map((g, gIdx) => {
-        const actionType: EvidenceGapAction['actionType'] = g.actionType === 'ingest_preset' || g.actionType === 'review_lead' || g.actionType === 'open_add_source' ? g.actionType : 'open_add_source';
+        const at = g.actionType;
+        const actionType: EvidenceGapAction['actionType'] =
+          at === 'ingest_preset' || at === 'review_lead' || at === 'open_add_source' ? at : 'open_add_source';
         const rawPayload = typeof g.payload === 'string' ? g.payload : '';
         return {
           id: typeof g.id === 'string' && g.id.trim() ? g.id : `gap-${gIdx + 1}`,
@@ -1425,7 +1668,8 @@ export async function importProjectBundle(
       const newId = oldId ? artifactIdMap.get(oldId)! : allocArt!();
       const kind: DeliverableKind = typeof art.kind === 'string' && VALID_ARTIFACT_KINDS.has(art.kind) ? art.kind as DeliverableKind : 'custom';
       const usedVers = usedVerByKind.get(kind) ?? new Set<number>();
-      let ver = typeof art.versionNo === 'number' && Number.isFinite(art.versionNo) && art.versionNo >= 1 ? Math.floor(art.versionNo) : (maxVerByKind.get(kind) ?? 0) + 1;
+      let ver = typeof art.versionNo === 'number' && Number.isFinite(art.versionNo) && art.versionNo >= 1
+        ? Math.floor(art.versionNo) : (maxVerByKind.get(kind) ?? 0) + 1;
       while (usedVers.has(ver)) ver = (maxVerByKind.get(kind) ?? ver) + 1;
       usedVers.add(ver);
       usedVerByKind.set(kind, usedVers);
@@ -1449,10 +1693,11 @@ export async function importProjectBundle(
     });
     await insertInChunks(tx, schema.artifacts, artifactRows);
     for (const { newId, parentNewId } of artParentUpdates) {
-      await tx.update(schema.artifacts).set({ parentArtifactId: parentNewId }).where(and(eq(schema.artifacts.projectId, targetProjectId), eq(schema.artifacts.id, newId)));
+      await tx.update(schema.artifacts).set({ parentArtifactId: parentNewId })
+        .where(and(eq(schema.artifacts.projectId, targetProjectId), eq(schema.artifacts.id, newId)));
     }
 
-    const messageRows = bundle.agentMessages.map((msg, idx) => {
+    const messageRows: Array<typeof schema.agentMessages.$inferInsert> = bundle.agentMessages.map((msg, idx) => {
       const actions: AgentActionChip[] | null = Array.isArray(msg.actions)
         ? msg.actions.map((act) => ({
             ...act,
@@ -1463,9 +1708,10 @@ export async function importProjectBundle(
         : null;
       const snap = isPlainRecord(msg.artifact) ? msg.artifact : null;
       const remappedSnap: GeneratedArtifact | null = snap ? {
-        ...(snap as any),
+        ...(snap as unknown as GeneratedArtifact),
         ...(typeof snap.id === 'string' && snap.id.trim() ? { id: artifactIdMap.get(snap.id.trim()) ?? snap.id.trim() } : {}),
-        parentArtifactId: typeof snap.parentArtifactId === 'string' && snap.parentArtifactId.trim() ? (artifactIdMap.get(snap.parentArtifactId.trim()) ?? null) : null,
+        parentArtifactId: typeof snap.parentArtifactId === 'string' && snap.parentArtifactId.trim()
+          ? (artifactIdMap.get(snap.parentArtifactId.trim()) ?? null) : null,
         sections: rewriteSections(snap.sections), evidenceGaps: rewriteGaps(snap.evidenceGaps),
       } : null;
       return {
@@ -1506,7 +1752,8 @@ export async function rebindSourceBlobInDb(db: AppDatabase, params: RebindSource
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:curation'), hashtext(${projectId}))`);
     const [projectRow] = await tx.select().from(schema.projects).where(eq(schema.projects.id, projectId)).limit(1);
     if (!projectRow) throw new ProjectNotFoundError(projectId);
-    const [existingSource] = await tx.select().from(schema.sources).where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId))).limit(1);
+    const [existingSource] = await tx.select().from(schema.sources)
+      .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId))).limit(1);
     if (!existingSource) throw new SourceNotFoundError(projectId, sourceId);
 
     const expectedMediaFamily = classifySourceMediaFamily(existingSource);
@@ -1529,7 +1776,10 @@ export async function rebindSourceBlobInDb(db: AppDatabase, params: RebindSource
 
     const prevUi: schema.ProjectUiStateJson = isPlainRecord(projectRow.uiStateJson) ? { ...projectRow.uiStateJson } : {};
     if (Array.isArray(prevUi.missingBlobSourceIds)) {
-      const nextIds = prevUi.missingBlobSourceIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter((id) => id && id !== sourceId);
+      const nextIds = prevUi.missingBlobSourceIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => id && id !== sourceId);
       if (nextIds.length > 0) prevUi.missingBlobSourceIds = nextIds;
       else delete prevUi.missingBlobSourceIds;
     }

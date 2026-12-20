@@ -322,9 +322,13 @@ function isCorePresetIngestPrompt(head: string): boolean {
 function matchCase04PresetPrompt(prompt: string, stagedPresetIds: ReadonlySet<string>): string | null {
   if (stagedPresetIds.size === 0) return null;
   const t = prompt.trim();
-  if (!t || t.length > 500 || isDiagnosticOrInterrogativeGraphPrompt(t) || isExplicitCurateScoperPrompt(t) || /\b(?:filter|focus|scope|narrow|exclude|remove|drop|delete|slices?)\b|筛选|聚焦|过滤|切片|排除|移除|剔除/i.test(t) || detectDeliverableIntent(t, undefined) !== null) return null;
+  if (!t || t.length > 500 || isDiagnosticOrInterrogativeGraphPrompt(t) || isExplicitCurateScoperPrompt(t)
+    || /\b(?:filter|focus|scope|narrow|exclude|remove|drop|delete|slices?)\b|筛选|聚焦|过滤|切片|排除|移除|剔除/i.test(t)
+    || detectDeliverableIntent(t, undefined) !== null) return null;
   if (stagedPresetIds.has('PRESET-IMG-RELAY') && (/^PRESET-IMG-RELAY$/i.test(t) || (PRESET_INGEST_VERB_RE.test(t) && (PRESET_RELAY_ID_RE.test(t) || (PRESET_RELAY_SUBJECT_RE.test(t) && PRESET_RELAY_MEDIA_RE.test(t)))))) return 'PRESET-IMG-RELAY';
-  if (stagedPresetIds.has('PRESET-PDF-SENSOR') && (/^PRESET-PDF-SENSOR$/i.test(t) || (PRESET_INGEST_VERB_RE.test(t) && (PRESET_SENSOR_ID_RE.test(t) || PRESET_SENSOR_TARGET_RE.test(t))))) return 'PRESET-PDF-SENSOR';
+  if (stagedPresetIds.has('PRESET-PDF-SENSOR') && (/^PRESET-PDF-SENSOR$/i.test(t) || (PRESET_INGEST_VERB_RE.test(t) && (PRESET_SENSOR_ID_RE.test(t) || PRESET_SENSOR_TARGET_RE.test(t))))) {
+    return 'PRESET-PDF-SENSOR';
+  }
   return null;
 }
 
@@ -397,31 +401,74 @@ function matchCase04LensAlias(text: string, lenses: ReadonlyArray<OntologyLensCo
 
 interface ParsedPureLensSwitch { targetRaw: string; sourceRaw: string | null; hasExplicitLensWord: boolean; }
 const PURE_SWITCH_FORBIDDEN_AUDIT_RE = /\b(?:epistemic|evidence|graph|cross[-\s]?source)\s{1,4}audits?\b|认识论审计|证据审计|图谱审计/i;
+const EN_GOV_NO = 'nodes?|entities|entity|edges?|links?|relations?|triples?';
+const EN_GOV_EXT = 'edges?|links?|relations?|triples?|hypothes[ei]s|tensions?|leads?';
+const ZH_GRAPH_NO = '节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线';
+const EN_DELIV_ZH = '研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述';
+const ZH_TALK_V = '讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊';
+const ZH_CONF_SFX = '(?:(?:(?:为(?!什么|何)|成)\\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\\s{0,2}(?:实线|事实|观察事实|状态))?)?';
+const EN_POL_PLS = '(?:(?:please|now)\\s{1,4}(?:,\\s{0,4})?)?(?:(?:can|could|would|will|may)\\s{1,4}you\\s{1,4}(?:please\\s{1,4})?)?';
+const EN_POLITE_OPT = `(?:(?:please|now)\\s{1,4})?(?:(?:can|could|would|will|may)\\s{1,4}you\\s{1,4}(?:please\\s{1,4})?)?(?:(?:please\\s{1,4})?help\\s{1,4}(?:(?:me|us)\\s{1,4})?(?:to\\s{1,4})?)?`;
+const ZH_POLITE_OPT = `(?:请(?:问)?\\s{0,2})?(?:(?:现在|先)\\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\\s{0,2})?(?:请\\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\\s{0,2})?`;
+const ZH_POLITE_SHORT = `(?:请(?:问)?\\s{0,2})?(?:(?:现在|先)\\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\\s{0,2})?(?:请\\s{0,2})?(?:(?:帮我|替我|帮我们|替我们)\\s{0,2})?`;
+const LENS_Q_SRC = `["'\`\\u201d\\u2019\\u300d\\u300f\\u300b]{0,4}`;
+const ZH_SW_CONJ = `(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\\s{0,4}`;
+const ZH_SW_VERBS = `切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成`;
+const EN_SW_MOD = `(?:(?:the|our|this|that|active|current|existing|research|ontology)\\s{1,4}){0,3}lens(?:es)?`;
+const EN_SW_PROJ = `(?:in|for|within|on)\\s{1,4}(?:(?:this|the|our)\\s{1,4}(?:(?:current|active)\\s{1,4})?|(?:current|active)\\s{1,4})(?:project|workspace|study|case)`;
+const EN_CONFIRM_MOD_SRC = `(?:(?:an?|the|our|this|selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\\s{1,4}){0,3}`;
+const EN_CONFIRM_TAIL_SRC = `(?=(?:\\s{1,4}(?:to|as|into)\\s{1,4}(?:(?:an?|the)\\s{1,4})?(?:(?:confirmed|verified|epistemic|cross[-\\s]source|causal|provisional)\\s{1,4})?(?:observed|confirmed|verified|fact|solid|tensions?|hypothes[ei]s)(?:\\s{1,4}(?:facts?|edges?|links?|relations?|triples?|states?|status)|\\s{1,4}by\\s{1,4}(?:our|the|field)\\s{1,4}(?:audit|inspection|logs?))?)?(?:\\s{1,4}(?:using|with|citing|backed(?:\\s{1,4}by)?|via|from)\\s{1,4}(?:(?:the\\s{1,4})?slices?\\b|SLC-\\d{1,8}(?!\\d))[^\\n.!?。！？]{0,28})?(?:\\s{1,4}(?:in|on|under|within|for|using|with|according\\s{1,4}to)\\s{1,4}(?:(?:the|this|that|our|current|active|existing)\\s{1,4})?(?:[a-z0-9&'\\u2019-]{1,24}\\s{1,4}){0,4}(?:lens(?:es)?|projects?|workspaces?|studies|study|graphs?|canvas))?(?:[,\\s]{1,4}please)?\\s{0,4}[.!?。！？]{0,4}$)`;
+const ZH_CONFIRM_TAIL_SRC = `(?=\\s{0,4}${ZH_CONF_SFX}\\s{0,4}(?:吗)?\\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\\s{0,2}[（(]?\\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\\d+)\\s{0,4}(?:下|中|里|内)?[）)]?\\s{0,4}(?:吗)?\\s{0,4}[。！？.!?]{0,4}$))`;
+const ZH_CONFIRM_OBJ_SRC = `(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)${ZH_CONFIRM_TAIL_SRC}|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\\s{0,2}){0,2}(?:${ZH_GRAPH_NO}|(?:REL|TR)-\\d{1,8}(?!\\d))${ZH_CONFIRM_TAIL_SRC})`;
+const ZH_SWITCH_ANALYZE_TAIL_SRC = `(?:${ZH_SW_VERBS}|切换|启用|使用)\\s{0,2}[^\\s，,。！？.!?视角透镜切换改设从由把将（()）]{2,16}?(?:(?:${ZH_TALK_V}|看看|看下|看一看|查一下|查一查)\\s{0,2}[^\\s，,。！？.!?吗视角透镜（()）][^\\n，,。！？.!?吗视角透镜（()）]{0,28}|(?:进行|开展|做(?:一(?:次|番|个|轮|下|点)|一下)?|完成)\\s{0,2}[^\\n，,。！？.!?视角透镜吗（()）]{0,18}?(?:审计|分析|排查|评估|诊断|检查|核实|验证|核查)|(?:审计|分析|排查|评估|诊断|检查|查看|(?<![已未待])确认|核实|验证|核查|解释|说明|解读|介绍|梳理|盘点|剖析|对比|比较|追踪|追溯|印证|佐证)(?:一下)?(?!\\s{0,2}(?:视角|透镜|吗|${ZH_SW_VERBS}|[（()）]))\\s{0,2}[^\\s，,。！？.!?视角透镜吗（()）][^\\n，,。！？.!?视角透镜吗（()）]{1,28})(?![^\\n，,。！？]{0,24}(?:视角|透镜)${LENS_Q_SRC}(?:\\s{0,2}[（(][^\\n）)]{1,30}[）)])?\\s{0,4}(?:吗)?\\s{0,4}[。！？.!?]{0,4}$)`;
+const EN_SW_VERB_TAIL = `analyze|analyse|summarize|summarise|explain|evaluate|assess|spot|find|check|confirm|verify|promote|delete|remove|merge|combine|rename|relabel|retype|reclassify|draft|write|generate|synthesize|inspect|investigate|diagnose|identify|examine|review|describe|outline|clarify|elaborate|surface|tell|see|determine|look|break|walk|talk|take|give|run|perform|conduct|infer|detect|uncover|filter|focus|scope|add|create|evolve|induce|highlight|compare|contrast|trace|validate|corroborate|cross[-\\s]?check`;
 const PURE_SWITCH_ALWAYS_FORBIDDEN_OBJECT_RE = /\b(?:slices?|sources?|filters?|curate|nodes?|entities|entity|edges?|links?|triples?|REL-\d{1,8}|TR-\d{1,8}|stages?|studio|graphs?|deliverables?|sections?|presets?|entity\s{1,4}types?|relation\s{1,4}types?|dimensions?|type\s{1,4}of)\b|切片|素材|筛选|过滤|筛选页|节点|实体|连线|三元组|图谱|本体页|交付物|预设|实体类型|关系类型|维度/i;
 const PURE_SWITCH_EVOLUTION_HEAD_RE = /\b(?:reframe|evolve|extend|introduce)\b|新增|添加|增加|创建|定义|扩展|补充|重构|重塑/i;
-const PURE_SWITCH_EN_TRAILING_TASK_RE = /\b(?:to|and|then)\s{1,4}(?:(?:please|now)\s{1,4})?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:(?:please\s{1,4})?help\s{1,4}(?:(?:me|us)\s{1,4})?(?:to\s{1,4})?)?(?:analyze|analyse|summarize|summarise|explain|evaluate|assess|spot|find|check|confirm|verify|promote|delete|remove|merge|combine|rename|relabel|retype|reclassify|draft|write|generate|synthesize|inspect|investigate|diagnose|identify|examine|review|describe|outline|clarify|elaborate|surface|tell|see|determine|look|break|walk|talk|take|give|run|perform|conduct|infer|detect|uncover|filter|focus|scope|add|create|evolve|induce|highlight|compare|contrast|trace|validate|corroborate|cross[-\s]?check)\b|\b(?:and|then)\s{1,4}(?:(?:please|now)\s{1,4})?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:(?:please\s{1,4})?help\s{1,4}(?:(?:me|us)\s{1,4})?(?:to\s{1,4})?)?(?:audit(?!\s{1,4}(?:chain\s{1,4})?lens(?:es)?\b)|change|set)\b|\b(?:and|then)\s{1,4}(?:(?:please|now)\s{1,4})?(?:is|are|was|were|does|do|did|has|have|had|can|could|would|will|may|should|what|why|how|where|which|who|when|whether)\b|\blens(?:es)?["'`\u201d\u2019\u300d\u300f\u300b]{0,4}\s{1,4}to\s{1,4}(?:(?:please|now)\s{1,4})?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:(?:please\s{1,4})?help\s{1,4}(?:(?:me|us)\s{1,4})?(?:to\s{1,4})?)?(?:audit\s{1,4}(?!(?:chain(?:\s{1,4}lens(?:es)?)?|lens(?:es)?)\b|from\b|please\b|now\b|(?:in|for|within|on)\s{1,4}(?:(?:this|the|our)\s{1,4}(?:(?:current|active)\s{1,4})?|(?:current|active)\s{1,4})(?:project|workspace|study|case)\b)[a-z0-9#"'\u201c\u2018]|(?:change|set)\s{1,4}[a-z0-9#"'\u201c\u2018])/i;
-const PURE_SWITCH_ZH_TRAILING_TASK_RE = /(?:(?:透镜|视角)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}\s{0,4}(?:[，,]\s{0,4})?(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?|(?:并|并且|再|然后|同时|顺便|以便|(?<![未过往进出回上下本原外])(?:来|去)|(?<!可)以)\s{0,4})(?:请(?:问)?\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:进行|开展|做|完成|审计|分析|排查|评估|诊断|检查|查看|审视|观察|确认|核实|验证|核查|核对|复盘|研判|比对|对比|比较|追踪|追溯|印证|佐证|寻找|发现|识别|梳理|总结|生成|起草|撰写|整理|输出|汇总|编制|编写|制作|看看|看下|看一看|解释|说明|讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|解读|介绍|描述|概括|概述|剖析|盘点|探讨|查查|查一下|查一查|了解|告诉|合并|删除|删掉|移除|剔除|忽略|驳回|重命名|改名|改类|采信|升格|新增|归纳|筛选|过滤|聚焦|高亮)|(?:切换到|切换至|切换为|切换|切到|切至|换到|换至|换成|改为|改成|设为|设成|启用|使用)\s{0,2}[^\s，,。！？.!?视角透镜切换改设从由把将（()）]{2,16}?(?:(?:讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|看看|看下|看一看|查一下|查一查)\s{0,2}[^\s，,。！？.!?吗视角透镜（()）][^\n，,。！？.!?吗视角透镜（()）]{0,28}|(?:进行|开展|做(?:一(?:次|番|个|轮|下|点)|一下)?|完成)\s{0,2}[^\n，,。！？.!?视角透镜吗（()）]{0,18}?(?:审计|分析|排查|评估|诊断|检查|核实|验证|核查)|(?:审计|分析|排查|评估|诊断|检查|查看|(?<![已未待])确认|核实|验证|核查|解释|说明|解读|介绍|梳理|盘点|剖析|对比|比较|追踪|追溯|印证|佐证)(?:一下)?(?!\s{0,2}(?:视角|透镜|吗|切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成|[（()）]))\s{0,2}[^\s，,。！？.!?视角透镜吗（()）][^\n，,。！？.!?视角透镜吗（()）]{1,28})(?![^\n，,。！？]{0,24}(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}(?:\s{0,2}[（(][^\n）)]{1,30}[）)])?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)/;
-const PURE_SWITCH_ZH_LOCATIVE_LENS_RE = /(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}\s{0,4}(?:[，,]\s{0,4})?(?:下|中|里|内)/;
+const PURE_SWITCH_EN_TRAILING_TASK_RE = new RegExp(
+  [
+    `\\b(?:to|and|then)\\s{1,4}${EN_POLITE_OPT}(?:${EN_SW_VERB_TAIL})\\b|\\b(?:and|then)\\s{1,4}${EN_POLITE_OPT}(?:audit(?!\\s{1,4}(?:chain\\s{1,4})?lens(?:es)?\\b)`,
+    `|change|set)\\b|\\b(?:and|then)\\s{1,4}(?:(?:please|now)\\s{1,4})?(?:is|are|was|were|does|do|did|has|have|had|can|could|would|will|may|should|what|why|how|where`,
+    `|which|who|when|whether)\\b|\\blens(?:es)?${LENS_Q_SRC}\\s{1,4}to\\s{1,4}${EN_POLITE_OPT}(?:audit\\s{1,4}(?!(?:chain(?:\\s{1,4}lens(?:es)?)?|lens(?:es)?)\\b|from\\b`,
+    `|please\\b|now\\b|${EN_SW_PROJ}\\b)[a-z0-9#"'\\u201c\\u2018]|(?:change|set)\\s{1,4}[a-z0-9#"'\\u201c\\u2018])`,
+  ].join(''),
+  'i',
+);
+const PURE_SWITCH_ZH_TRAILING_TASK_RE = new RegExp(
+  [
+    `(?:(?:透镜|视角)${LENS_Q_SRC}\\s{0,4}(?:[，,]\\s{0,4})?(?:${ZH_SW_CONJ})?|(?:并|并且|再|然后|同时|顺便|以便|(?<![未过往进出回上下本原外])(?:来|去)|(?<!可)以)\\s{0,4})${ZH_POLITE_OPT}(?:进行|开展|做|完成`,
+    `|审计|分析|排查|评估|诊断|检查|查看|审视|观察|确认|核实|验证|核查|核对|复盘|研判|比对|对比|比较|追踪|追溯|印证|佐证|寻找|发现|识别|梳理|总结|生成|起草|撰写|整理|输出|汇总|编制|编写|制作|看看|看下|看一看|解释|说明|${ZH_TALK_V}|解读|介绍|描述|概括|概述|剖析|盘点|探讨`,
+    `|查查|查一下|查一查|了解|告诉|合并|删除|删掉|移除|剔除|忽略|驳回|重命名|改名|改类|采信|升格|新增|归纳|筛选|过滤|聚焦|高亮)|${ZH_SWITCH_ANALYZE_TAIL_SRC}`,
+  ].join(''),
+);
+const PURE_SWITCH_ZH_LOCATIVE_LENS_RE = new RegExp(`(?:视角|透镜)${LENS_Q_SRC}\\s{0,4}(?:[，,]\\s{0,4})?(?:下|中|里|内)`);
 const PURE_SWITCH_EN_PREP_LENS_CUE_RE = /\b(?:under|within|according\s{1,4}to|using|via|citing|based\s{1,4}on)\s{1,4}|\bwith\s{1,4}(?:the|this|our|current|active|existing)\s{1,4}/i;
-const PURE_SWITCH_INTERROGATIVE_RE = /\b(?:what|why|how|where|which|who|when|whether)\b|^(?:should|did|does|do|is|are|was|were|has|have|had)\b|什么|哪些|哪个|哪里|哪儿|为什么|怎么|如何|是否|有没有|有无|是不是|存不存在|(?:了吗|呢|好吗|行吗|对吗)\s{0,4}[。！？.!?]{0,4}$/i;
+const PURE_SWITCH_INTERROGATIVE_RE =
+  /\b(?:what|why|how|where|which|who|when|whether)\b|^(?:should|did|does|do|is|are|was|were|has|have|had)\b|什么|哪些|哪个|哪里|哪儿|为什么|怎么|如何|是否|有没有|有无|是不是|存不存在|(?:了吗|呢|好吗|行吗|对吗)\s{0,4}[。！？.!?]{0,4}$/i;
 const PURE_SWITCH_STANDALONE_FORBIDDEN_RE = /\b(?:frameworks?|timelines?|briefs?|reports?|memos?|observed|confirmed|verified|fact|solid|tensions?|hypothes[ei]s|contradictions?|blind\s{0,4}spots?|evidence\s{1,4}gaps?)\b|演化|研究框架|分析框架|设计简报|干预简报|矛盾报告|张力报告|简报|报告|框架|时间线|备忘录|综述|孤证|断链|盲区|缺口|实线|虚线|事实|张力|假设|矛盾/i;
-const PURE_SWITCH_CURRENT_ONLY_TARGET_RE = /^(?:(?:the|our|this|that)\s{1,4})?(?:current|active|existing|present|same)(?:\s{1,4}(?:research|ontology))?(?:\s{1,4}lens(?:es)?)?$|^(?:(?:the|our|this|that)\s{1,4})?(?:(?:active|current|existing|present|same|research|ontology)\s{1,4}){0,3}lens(?:es)?$|^(?:当前|现有|目前|原本|原来)(?:的)?(?:研究|本体)?(?:视角|透镜)?$|^(?:本|这个|那个|该|此)(?:的)?(?:研究|本体)?(?:视角|透镜)$|^(?:研究|本体)?(?:视角|透镜)$/i;
+const PURE_SWITCH_CURRENT_ONLY_TARGET_RE = new RegExp(
+  [
+    `^(?:(?:the|our|this|that)\\s{1,4})?(?:current|active|existing|present|same)(?:\\s{1,4}(?:research|ontology))?(?:\\s{1,4}lens(?:es)?)?$|^(?:(?:the|our|this`,
+    `|that)\\s{1,4})?(?:(?:active|current|existing|present|same|research|ontology)\\s{1,4}){0,3}lens(?:es)?$|^(?:当前|现有|目前|原本|原来)(?:的)?(?:研究|本体)?(?:视角|透镜)?$|^(?:本|这个|那个|该`,
+    `|此)(?:的)?(?:研究|本体)?(?:视角|透镜)$|^(?:研究|本体)?(?:视角|透镜)$`,
+  ].join(''),
+  'i',
+);
 const PURE_SWITCH_FORBIDDEN_TARGET_HEAD_RE = /^(?:analyze|analyse|summarize|summarise|explain|evaluate|assess|check|inspect|investigate|diagnose|verify|confirm|examine|review|describe|outline|clarify|elaborate|surface|tell|see|determine|look|break|walk|talk|infer|detect|uncover|delete|remove|drop|dismiss|merge|combine|rename|relabel|retype|reclassify|promote|draft|write|generate|synthesize|filter|focus|scope|highlight|induce|evolve)\b/i;
-const EN_PROJECT_SCOPE_PREFIX_RE = /^(?:in|for|within|on)\s{1,4}(?:(?:this|the|our)\s{1,4}(?:(?:current|active)\s{1,4})?|(?:current|active)\s{1,4})(?:project|workspace|study|case)(?:\s{0,4},\s{0,4}|\s{1,4})/i;
-const EN_POLITE_SWITCH_PREFIX_RE = /^(?:(?:please|now)\s{1,4}(?:,\s{0,4})?)?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:(?:please\s{1,4})?help\s{1,4}(?:(?:me|us)\s{1,4})?(?:to\s{1,4})?)?/i;
-const EN_DEICTIC_SWITCH_VERB_RE = /^(?:change|set|switch|use)\s{1,4}(?:(?:it|them)(?:\b|\s*$)|(?:this|that)(?!\s{1,4}(?:(?:active|current|existing|research|ontology)\s{1,4}){0,3}lens(?:es)?\b)(?:\b|\s*$))/i;
-const EN_TARGET_FIRST_TO_HEAD_RE = /^(?:switch|change|set|activate|apply|select)(?:\s{1,4}(?:(?:the|our|this|that|active|current|existing|research|ontology)\s{1,4}){0,3}lens(?:es)?)?\s{1,4}(?:to|into|as)\s{1,4}/i;
-const EN_SOURCE_FIRST_FROM_HEAD_RE = /^(?:switch|change|set)(?:\s{1,4}(?:(?:the|our|this|that|active|current|existing|research|ontology)\s{1,4}){0,3}lens(?:es)?)?\s{1,4}from\s{1,4}/i;
+const EN_PROJECT_SCOPE_PREFIX_RE = new RegExp(`^${EN_SW_PROJ}(?:\\s{0,4},\\s{0,4}|\\s{1,4})`, 'i');
+const EN_POLITE_SWITCH_PREFIX_RE = new RegExp(`^${EN_POLITE_OPT.replace('(?:(?:please|now)\\s{1,4})?', '(?:(?:please|now)\\s{1,4}(?:,\\s{0,4})?)?')}`, 'i');
+const EN_DEICTIC_SWITCH_VERB_RE = new RegExp(`^(?:change|set|switch|use)\\s{1,4}(?:(?:it|them)(?:\\b|\\s*$)|(?:this|that)(?!\\s{1,4}(?:(?:active|current|existing|research|ontology)\\s{1,4}){0,3}lens(?:es)?\\b)(?:\\b|\\s*$))`, 'i');
+const EN_TARGET_FIRST_TO_HEAD_RE = new RegExp(`^(?:switch|change|set|activate|apply|select)(?:\\s{1,4}${EN_SW_MOD})?\\s{1,4}(?:to|into|as)\\s{1,4}`, 'i');
+const EN_SOURCE_FIRST_FROM_HEAD_RE = new RegExp(`^(?:switch|change|set)(?:\\s{1,4}${EN_SW_MOD})?\\s{1,4}from\\s{1,4}`, 'i');
 const EN_DIRECT_VERB_HEAD_RE = /^(?:switch|change|set|activate|apply|select|use)\s{1,4}/i;
 const ZH_PROJECT_SCOPE_PREFIX_RE = /^(?:在(?:当前|现有|本)?(?:的)?(?:研究)?(?:课题|项目|工作区)(?:中|里|内)[，,\s]{0,4})/;
-const ZH_POLITE_SWITCH_PREFIX_RE = /^(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们)\s{0,2})?/;
+const ZH_POLITE_SWITCH_PREFIX_RE = new RegExp(`^${ZH_POLITE_SHORT}`);
 const ZH_SWITCH_TRANSITION_VERBS = ['切换到', '切换至', '切换为', '切到', '切至', '换到', '换至', '换成', '改为', '改成', '设为', '设成'] as const;
 const EN_TRAILING_PROJECT_SCOPES = [
   ' in this project', ' in the current project', ' in our current project', ' in this current project', ' in the active project',
   ' in the project', ' in our project', ' for this project', ' within this project', ' in this study', ' in the current study',
   ' in this workspace', ' in the current workspace',
 ] as const;
-const LENS_TAIL_RE = /(?:\blens(?:es)?|透镜|视角)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}$/i;
+const LENS_TAIL_RE = new RegExp(`(?:\\blens(?:es)?|透镜|视角)${LENS_Q_SRC}$`, 'i');
 const POLITE_MA_RE = /^(?:在(?:当前|现有|本)?(?:的)?(?:研究)?(?:课题|项目|工作区)(?:中|里|内)[，,\s]{0,4})?(?:请(?:问)?\s{0,2})?(?:可以|能|能够)/;
 const BARE_SELF_KEEP_LENS_RE = /^(?:(?:keep(?:\s{1,4}using)?|stay\s{1,4}on|remain\s{1,4}on)\s{1,4}(?:(?:the|our|this|that)\s{1,4})?(?:(?:active|current|existing|present|same|research|ontology)\s{1,4}){0,3}lens(?:es)?|(?:保持|保留|维持)\s{0,4}(?:当前|现有|目前|原本|原来|本|这个|那个|该|此)?(?:的)?(?:研究|本体)?(?:视角|透镜))$/i;
 
@@ -448,15 +495,16 @@ const stripLeadRegexes = (s: string, res: RegExp[]): string => {
 };
 
 function stripSwitchPunctAndTrailingScope(raw: string, allowPoliteMa: boolean): { enBody: string; zhBody: string } {
-  let end = raw.length, count = 0;
-  while (end > 0 && count < 6 && '.!?。！？'.includes(raw[end - 1]!)) { end--; count++; }
-  const base = raw.slice(0, end).trimEnd();
+  const base = trimTrailingPunct(raw, 6);
   const zhBody = allowPoliteMa && base.endsWith('吗') && base.length > 1 ? base.slice(0, -1).trimEnd() : base;
   const trimPlease = (s: string) => (s.length > 7 && /\splease$/i.test(s) ? s.slice(0, -7).trimEnd() : s);
   let enBody = trimPlease(base);
   const lower = enBody.toLowerCase();
   for (const sfx of EN_TRAILING_PROJECT_SCOPES) {
-    if (lower.endsWith(sfx) && enBody.length > sfx.length) { enBody = enBody.slice(0, -sfx.length).trimEnd(); break; }
+    if (lower.endsWith(sfx) && enBody.length > sfx.length) {
+      enBody = enBody.slice(0, -sfx.length).trimEnd();
+      break;
+    }
   }
   return { enBody: trimPlease(enBody), zhBody };
 }
@@ -505,8 +553,10 @@ function parsePureLensSwitchCommand(prompt: string, stage: StageId, opts?: { onl
     const after = coreEn.slice(enTo[0].length).trim();
     const sp = findAsciiSpaceKeywordSplit(after, ['from']);
     if (sp && (hasExplicitLensWord || stage === 'ontology') && fitEn(sp.lhs) && fitEn(sp.rhs)) {
-      targetRaw = sp.lhs; sourceRaw = sp.rhs;
-    } else if (!sp && fitEn(after) && (hasExplicitLensWord || (stage === 'ontology' && /^(?:switch|change|set)\b/i.test(coreEn) && /^[a-z0-9"'\u201c\u2018][\w\s&"'\u201c\u201d\u2018\u2019-]{1,44}$/i.test(after)))) {
+      targetRaw = sp.lhs;
+      sourceRaw = sp.rhs;
+    } else if (!sp && fitEn(after) && (hasExplicitLensWord || (stage === 'ontology' && /^(?:switch|change|set)\b/i.test(coreEn)
+      && /^[a-z0-9"'\u201c\u2018][\w\s&"'\u201c\u201d\u2018\u2019-]{1,44}$/i.test(after)))) {
       targetRaw = after;
     }
   }
@@ -514,7 +564,8 @@ function parsePureLensSwitchCommand(prompt: string, stage: StageId, opts?: { onl
     const enFrom = EN_SOURCE_FIRST_FROM_HEAD_RE.exec(coreEn);
     const sp = enFrom ? findAsciiSpaceKeywordSplit(coreEn.slice(enFrom[0].length).trim(), ['to', 'into', 'as']) : null;
     if (sp && (hasExplicitLensWord || stage === 'ontology') && fitEn(sp.lhs) && fitEn(sp.rhs)) {
-      sourceRaw = sp.lhs; targetRaw = sp.rhs;
+      sourceRaw = sp.lhs;
+      targetRaw = sp.rhs;
     }
   }
   if (!targetRaw) {
@@ -524,9 +575,11 @@ function parsePureLensSwitchCommand(prompt: string, stage: StageId, opts?: { onl
       const fromSp = findAsciiSpaceKeywordSplit(after, ['from']);
       const toSp = !fromSp ? findAsciiSpaceKeywordSplit(after, ['to', 'into', 'as']) : null;
       if (fromSp && /\blens(?:es)?\b|透镜|视角/i.test(fromSp.lhs) && fitEn(fromSp.lhs) && fitEn(fromSp.rhs)) {
-        targetRaw = fromSp.lhs; sourceRaw = fromSp.rhs;
+        targetRaw = fromSp.lhs;
+        sourceRaw = fromSp.rhs;
       } else if (toSp && /^(?:switch|change|set)\b/i.test(coreEn) && /\blens(?:es)?\b|透镜|视角/i.test(toSp.lhs) && fitEn(toSp.lhs) && fitEn(toSp.rhs)) {
-        sourceRaw = toSp.lhs; targetRaw = toSp.rhs;
+        sourceRaw = toSp.lhs;
+        targetRaw = toSp.rhs;
       } else if (!fromSp && !toSp && fitEn(after) && LENS_TAIL_RE.test(after)) {
         targetRaw = after;
       }
@@ -545,7 +598,8 @@ function parsePureLensSwitchCommand(prompt: string, stage: StageId, opts?: { onl
         if (/^(?:从|自|由|原为|原本是|原)\s{0,2}/.test(inside)) {
           const src = inside.replace(/^(?:从|自|由|原为|原本是|原)\s{0,2}/, '').trim();
           if (lhs.length >= 2 && lhs.length <= 44 && src.length >= 2 && src.length <= 44 && !/[，,]/.test(lhs) && (hasExplicitLensWord || stage === 'ontology')) {
-            targetRaw = lhs; sourceRaw = src;
+            targetRaw = lhs;
+            sourceRaw = src;
           }
         }
       } else {
@@ -553,7 +607,10 @@ function parsePureLensSwitchCommand(prompt: string, stage: StageId, opts?: { onl
           if (rest[i] === '从' || rest[i] === '由') {
             const lhs = rest.slice(0, i).trim(), rhs = rest.slice(i + 1).trim();
             if (lhs.length >= 2 && lhs.length <= 44 && rhs.length >= 2 && rhs.length <= 44 && /(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}$/.test(lhs) && /(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}$/.test(rhs)) {
-              if (!/[，,]/.test(lhs)) { targetRaw = lhs; sourceRaw = rhs; }
+              if (!/[，,]/.test(lhs)) {
+                targetRaw = lhs;
+                sourceRaw = rhs;
+              }
               break;
             }
           }
@@ -569,20 +626,32 @@ function parsePureLensSwitchCommand(prompt: string, stage: StageId, opts?: { onl
       let bestIdx = -1, bestV = '';
       for (const v of ZH_SWITCH_TRANSITION_VERBS) {
         const idx = coreZh.indexOf(v, 2);
-        if (idx >= 2 && (bestIdx < 0 || idx < bestIdx)) { bestIdx = idx; bestV = v; }
+        if (idx >= 2 && (bestIdx < 0 || idx < bestIdx)) {
+          bestIdx = idx;
+          bestV = v;
+        }
       }
       if (bestIdx >= 2 && bestV) {
         const before = coreZh.slice(0, bestIdx).trim(), after = coreZh.slice(bestIdx + bestV.length).trim();
         if ((after.length >= 2 || (hasExplicitLensWord && /^(?:本|该|此|它)$/.test(after))) && after.length <= 46 && !/[，,]/.test(after) && !/[，,]/.test(before)) {
           const baM = /^(?:把|将)\s{0,2}(?:当前|现有|本)?(?:的)?(?:研究|本体)?(?:视角|透镜)\s{0,4}(?:从|由)\s{0,2}(.{1,34})$/.exec(before);
           const frM = !baM ? /^(?:把|将|从|由)\s{0,2}(.{0,34}?(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4})$/.exec(before) : null;
-          if (baM?.[1] || frM?.[1]) { sourceRaw = (baM?.[1] ?? frM?.[1])!.trim(); targetRaw = after; }
+          if (baM?.[1] || frM?.[1]) {
+            sourceRaw = (baM?.[1] ?? frM?.[1])!.trim();
+            targetRaw = after;
+          }
           else if (/(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}$/.test(after)) {
             const rawSrc = before.slice(1).trim();
-            if (rawSrc.length >= 2 && rawSrc.length <= 32 && !/^(?:它|这个|这条|这些|那个|那条|选中)$/.test(rawSrc)) { sourceRaw = rawSrc; targetRaw = after; }
+            if (rawSrc.length >= 2 && rawSrc.length <= 32 && !/^(?:它|这个|这条|这些|那个|那条|选中)$/.test(rawSrc)) {
+              sourceRaw = rawSrc;
+              targetRaw = after;
+            }
           } else if (/^(?:从|由)/.test(before) && /^(?:切换到|切换至|切换为|切到|切至|换到|换至|换成)$/.test(bestV) && (hasExplicitLensWord || stage === 'ontology')) {
             const rawSrc = before.slice(1).trim();
-            if (rawSrc.length >= 2 && rawSrc.length <= 32) { sourceRaw = rawSrc; targetRaw = after; }
+            if (rawSrc.length >= 2 && rawSrc.length <= 32) {
+              sourceRaw = rawSrc;
+              targetRaw = after;
+            }
           }
         }
       }
@@ -598,7 +667,8 @@ function parsePureLensSwitchCommand(prompt: string, stage: StageId, opts?: { onl
   if (!cleaned || PURE_SWITCH_FORBIDDEN_TARGET_HEAD_RE.test(cleaned) || findAsciiSpaceKeywordSplit(cleaned, ['from'])) return null;
   const isSelf = PURE_SWITCH_CURRENT_ONLY_TARGET_RE.test(cleaned) || (hasExplicitLensWord && (/^(?:it|this|that|them|same)$/i.test(cleaned) || /^(?:本|这个|那个|该|此|它|同一|同一个)$/.test(cleaned)));
   if (opts?.onlySelfOrDeicticTarget ? !isSelf : (isSelf || /^(?:it|this|that|them|same)\b/i.test(cleaned) || /^(?:本|这个|那个|该|此|它|同一|同一个)$/.test(cleaned))) return null;
-  if (/\blens(?:es)?\b|透镜|视角/i.test(cleaned) ? !LENS_TAIL_RE.test(cleaned) : (PURE_SWITCH_STANDALONE_FORBIDDEN_RE.test(cleaned) || Boolean(findAsciiSpaceKeywordSplit(cleaned, ['to', 'from', 'then'])))) return null;
+  if (/\blens(?:es)?\b|透镜|视角/i.test(cleaned) ? !LENS_TAIL_RE.test(cleaned) : (PURE_SWITCH_STANDALONE_FORBIDDEN_RE.test(cleaned)
+    || Boolean(findAsciiSpaceKeywordSplit(cleaned, ['to', 'from', 'then'])))) return null;
   return { targetRaw: cleaned, sourceRaw, hasExplicitLensWord };
 }
 
@@ -651,7 +721,10 @@ function matchTargetLensSwitch(prompt: string, lenses: ReadonlyArray<OntologyLen
   for (const l of lenses) {
     for (const v of candsOf(l)) {
       for (const c of [v.trim().toLowerCase(), normalizeLensLookupToken(v)]) {
-        if (c && (containsLensCandidate(lower, c) || containsLensCandidate(normHay, c)) && c.length > bestLen) { best = l; bestLen = c.length; }
+        if (c && (containsLensCandidate(lower, c) || containsLensCandidate(normHay, c)) && c.length > bestLen) {
+          best = l;
+          bestLen = c.length;
+        }
       }
     }
   }
@@ -665,35 +738,53 @@ const isUnmatchedPureLensSwitchAttempt = (p: string, stage: StageId, lenses: Rea
 
 const EN_HIGHLIGHT_HYP_RE = /^(?:highlight|show\s{1,4}only|filter\s{1,4}(?:the\s{1,4})?(?:graph|canvas)\s{1,4}to|focus\s{1,4}on)\s{1,4}(?:the\s{1,4})?(?:epistemic\s{1,4})?(?:tensions?(?:\s{1,4}(?:and|&)\s{1,4}hypotheses)?|hypotheses(?:\s{1,4}(?:and|&)\s{1,4}tensions?)?|dashed\s{1,4}(?:edges|links|lines))\b/i;
 const ZH_HIGHLIGHT_HYP_RE = /^(?:请)?(?:高亮|只看|筛选)[^\n]{0,30}(?:张力|假设|虚线)/;
-const EN_HIGHLIGHT_OBS_RE = /^(?:highlight|show\s{1,4}only|filter\s{1,4}(?:the\s{1,4})?(?:graph|canvas)\s{1,4}to)\s{1,4}(?:the\s{1,4})?(?:confirmed\s{1,4}|verified\s{1,4})?observed\s{1,4}(?:edges|links|relations|facts)\b/i;
+const EN_HIGHLIGHT_OBS_RE =
+  /^(?:highlight|show\s{1,4}only|filter\s{1,4}(?:the\s{1,4})?(?:graph|canvas)\s{1,4}to)\s{1,4}(?:the\s{1,4})?(?:confirmed\s{1,4}|verified\s{1,4})?observed\s{1,4}(?:edges|links|relations|facts)\b/i;
 const ZH_HIGHLIGHT_OBS_RE = /^(?:请)?(?:高亮|只看|筛选)[^\n]{0,30}(?:实线|事实关系)/;
 const EN_CLEAR_HL_RE = /^(?:clear|reset|remove)\s{1,4}(?:the\s{1,4})?(?:graph|canvas)\s{1,4}(?:highlight|filter)\b|^show\s{1,4}all\s{1,4}(?:graph\s{1,4})?(?:edges|links)\b/i;
 const ZH_CLEAR_HL_RE = /^(?:请)?清除[^\n]{0,20}画布[^\n]{0,20}筛选|^(?:请)?恢复全部连线/;
-const ZH_HL_LEAD_RE = /^(?:(?:在|使用|利用|用)[^\n，,。！？]{1,28}?(?:视角|透镜|图谱)(?:下|中|里|内|上)?[，,\s]{0,4})?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我)\s{0,2})?/;
+const ZH_HL_LEAD_RE =
+  /^(?:(?:在|使用|利用|用)[^\n，,。！？]{1,28}?(?:视角|透镜|图谱)(?:下|中|里|内|上)?[，,\s]{0,4})?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我)\s{0,2})?/;
 
 function stripCanvasHighlightLeadPrefix(trimmed: string): string {
   const afterPrep = extractAfterEnglishPrepositionalScope(trimmed);
   return stripLeadRegexes(afterPrep[0] ?? trimmed, [EN_POLITE_SWITCH_PREFIX_RE, ZH_HL_LEAD_RE]);
 }
 
+const HL_NON_GRAPH_RE = /\b(?:slice|slices|curate|source|sources|audio|video|pdf|document|interview|clip|photo|note)s?\b|切片|素材|资料|访谈|音频|视频|筛选页/i;
+
 function isCoreCanvasHighlightPrompt(head: string): boolean {
-  if (!head || head.length > 180 || /\b(?:slice|slices|curate|source|sources|audio|video|pdf|document|interview|clip|photo|note|what|why|how|whether|if)s?\b|切片|素材|资料|访谈|音频|视频|筛选页|为什么|怎么|如何|是否|有没有/i.test(head)) return false;
+  if (!head || head.length > 180 || HL_NON_GRAPH_RE.test(head) || /\b(?:what|why|how|whether|if)\b|为什么|怎么|如何|是否|有没有/i.test(head)) {
+    return false;
+  }
   const s = stripCanvasHighlightLeadPrefix(head.trim());
-  if (EN_HIGHLIGHT_HYP_RE.test(s) || ZH_HIGHLIGHT_HYP_RE.test(s) || EN_HIGHLIGHT_OBS_RE.test(s) || ZH_HIGHLIGHT_OBS_RE.test(s) || EN_CLEAR_HL_RE.test(s) || ZH_CLEAR_HL_RE.test(s)) return true;
-  return /^highlight\s{1,4}(?:(?:the\s{1,4})?(?:canonical\s{1,4}|graph\s{1,4})?(?:node|entity|edge|link|relation)\s{1,4}|[^\n.!?。！？]{2,56})$/i.test(s.replace(/[.!?。！？]{1,4}$/, '').trim()) ||
-    /^高亮\s{0,4}(?:(?:图谱|画布)(?:上|中)?(?:的)?\s{0,4})?(?:节点|实体|连线|关系)?\s{0,4}[^\s.!?。！？\n][^\n.!?。！？]{1,50}$/.test(s.replace(/(?:吗)?[.!?。！？]{0,4}$/, '').trim());
+  if (
+    EN_HIGHLIGHT_HYP_RE.test(s) || ZH_HIGHLIGHT_HYP_RE.test(s)
+    || EN_HIGHLIGHT_OBS_RE.test(s) || ZH_HIGHLIGHT_OBS_RE.test(s)
+    || EN_CLEAR_HL_RE.test(s) || ZH_CLEAR_HL_RE.test(s)
+  ) return true;
+  return /^highlight\s{1,4}(?:(?:the\s{1,4})?(?:canonical\s{1,4}|graph\s{1,4})?(?:node|entity|edge|link|relation)\s{1,4}|[^\n.!?。！？]{2,56})$/i
+    .test(s.replace(/[.!?。！？]{1,4}$/, '').trim())
+    || /^高亮\s{0,4}(?:(?:图谱|画布)(?:上|中)?(?:的)?\s{0,4})?(?:节点|实体|连线|关系)?\s{0,4}[^\s.!?。！？\n][^\n.!?。！？]{1,50}$/
+      .test(s.replace(/(?:吗)?[.!?。！？]{0,4}$/, '').trim());
 }
 
-function matchCanvasHighlightFilter(prompt: string, stage: StageId, workspace?: StudioState): { filter: GraphCanvasFilter | null; selectedItemId?: string; summary: string; reply: string } | null {
+function matchCanvasHighlightFilter(
+  prompt: string,
+  stage: StageId,
+  workspace?: StudioState,
+): { filter: GraphCanvasFilter | null; selectedItemId?: string; summary: string; reply: string } | null {
   const t = prompt.trim();
-  if (!t || t.length > 180 || isDiagnosticOrInterrogativeGraphPrompt(t) || /\b(?:slice|slices|curate|source|sources|audio|video|pdf|document|interview|clip|photo|note)s?\b|切片|素材|资料|访谈|音频|视频|筛选页/i.test(t)) return null;
+  if (!t || t.length > 180 || isDiagnosticOrInterrogativeGraphPrompt(t) || HL_NON_GRAPH_RE.test(t)) return null;
   if (detectDeliverableIntent(t, undefined) !== null || isGraphGovernancePrompt(t) || isOntologyEvolutionPrompt(t) || isOntologyInductionPrompt(t) || isKnowledgeGraphBuildPrompt(t)) return null;
   const head = stripCanvasHighlightLeadPrefix(t);
   if (workspace) {
     const cleanEnd = head.replace(/(?:吗)?[.!?。！？]{0,4}$/, '').trim();
     const cleanEn = cleanEnd.length > 7 && cleanEnd.toLowerCase().endsWith(' please') ? cleanEnd.slice(0, -7).trimEnd() : cleanEnd;
-    const m = /^highlight\s{1,4}(?:(?:the\s{1,4})?(?:canonical\s{1,4}|graph\s{1,4})?(?:node|entity|edge|link|relation)\s{1,4})?([^\n]{2,60})$/i.exec(cleanEn.replace(/\s{1,4}(?:on|in)\s{1,4}the\s{1,4}(?:graph|canvas)$/i, ''))
-      ?? /^高亮\s{0,4}(?:(?:图谱|画布)(?:上|中)?(?:的)?\s{0,4})?(?:节点|实体|连线|关系)?\s{0,4}([^\n]{2,60})$/.exec(cleanEnd.replace(/在(?:图谱|画布)上$/, '').trim());
+    const m = /^highlight\s{1,4}(?:(?:the\s{1,4})?(?:canonical\s{1,4}|graph\s{1,4})?(?:node|entity|edge|link|relation)\s{1,4})?([^\n]{2,60})$/i
+      .exec(cleanEn.replace(/\s{1,4}(?:on|in)\s{1,4}the\s{1,4}(?:graph|canvas)$/i, ''))
+      ?? /^高亮\s{0,4}(?:(?:图谱|画布)(?:上|中)?(?:的)?\s{0,4})?(?:节点|实体|连线|关系)?\s{0,4}([^\n]{2,60})$/
+        .exec(cleanEnd.replace(/在(?:图谱|画布)上$/, '').trim());
     if (m?.[1]) {
       const phrase = stripOuterQuotes(m[1].trim());
       if (!/\b(?:tensions?|hypotheses|hypothesis|dashed|observed|edges|links|lines|relations|facts)\b|张力|假设|虚线|实线|事实关系/i.test(phrase)) {
@@ -702,21 +793,45 @@ function matchCanvasHighlightFilter(prompt: string, stage: StageId, workspace?: 
         if (resolvedId) {
           const node = (workspace.canonicalNodes ?? []).find((n) => n.id === resolvedId) ?? deriveKnowledgeGraph(workspace, true).nodes.find((n) => n.id === resolvedId);
           const label = edge ? edge.id : node && 'canonicalName' in node ? node.canonicalName : (node?.name ?? resolvedId);
-          return { filter: null, selectedItemId: resolvedId, summary: `Highlighted ${label} (${resolvedId}) on the graph canvas.`, reply: `Highlighted **${label}** (\`${resolvedId}\`) and spotlighted its connected neighborhood on the **03 Graph** canvas.` };
+          return {
+            filter: null, selectedItemId: resolvedId,
+            summary: `Highlighted ${label} (${resolvedId}) on the graph canvas.`,
+            reply: `Highlighted **${label}** (\`${resolvedId}\`) and spotlighted its connected neighborhood on the **03 Graph** canvas.`,
+          };
         }
       }
     }
   }
-  if (stage !== 'studio' && !/\b(?:on\s{1,4}the\s{1,4}graph|in\s{1,4}the\s{1,4}graph|graph\s{1,4}canvas|on\s{1,4}the\s{1,4}canvas|dashed\s{1,4}(?:lines?|edges?|links?))\b|图谱上|画布上|虚线/i.test(t)) return null;
-  if (EN_HIGHLIGHT_HYP_RE.test(head) || ZH_HIGHLIGHT_HYP_RE.test(head)) return { filter: { kind: 'edgeNature', nature: 'hypothesis' }, summary: 'Highlighted tensions and causal hypotheses on the graph canvas.', reply: 'Applied the **Tensions & Hypotheses** canvas filter — amber dashed epistemic leads are highlighted while routine observed edges are dimmed for inspection.' };
-  if (EN_HIGHLIGHT_OBS_RE.test(head) || ZH_HIGHLIGHT_OBS_RE.test(head)) return { filter: { kind: 'edgeNature', nature: 'observed' }, summary: 'Highlighted confirmed observed relations on the graph canvas.', reply: 'Applied the **Observed Facts** canvas filter — solid empirical edges remain highlighted on the graph.' };
-  if (EN_CLEAR_HL_RE.test(head) || ZH_CLEAR_HL_RE.test(head)) return { filter: null, summary: 'Cleared graph canvas filter — showing all nodes and edges.', reply: 'Cleared the graph canvas filter so both solid `observed` relations and dashed `tension` / `hypothesis` leads are visible together.' };
+  if (stage !== 'studio' && !/\b(?:(?:on|in)\s{1,4}the\s{1,4}graph|graph\s{1,4}canvas|on\s{1,4}the\s{1,4}canvas|dashed\s{1,4}(?:lines?|edges?|links?))\b|图谱上|画布上|虚线/i.test(t)) {
+    return null;
+  }
+  if (EN_HIGHLIGHT_HYP_RE.test(head) || ZH_HIGHLIGHT_HYP_RE.test(head)) {
+    return {
+      filter: { kind: 'edgeNature', nature: 'hypothesis' },
+      summary: 'Highlighted tensions and causal hypotheses on the graph canvas.',
+      reply: 'Applied the **Tensions & Hypotheses** canvas filter — amber dashed epistemic leads are highlighted while routine observed edges are dimmed for inspection.',
+    };
+  }
+  if (EN_HIGHLIGHT_OBS_RE.test(head) || ZH_HIGHLIGHT_OBS_RE.test(head)) {
+    return {
+      filter: { kind: 'edgeNature', nature: 'observed' },
+      summary: 'Highlighted confirmed observed relations on the graph canvas.',
+      reply: 'Applied the **Observed Facts** canvas filter — solid empirical edges remain highlighted on the graph.',
+    };
+  }
+  if (EN_CLEAR_HL_RE.test(head) || ZH_CLEAR_HL_RE.test(head)) {
+    return {
+      filter: null,
+      summary: 'Cleared graph canvas filter — showing all nodes and edges.',
+      reply: 'Cleared the graph canvas filter so both solid `observed` relations and dashed `tension` / `hypothesis` leads are visible together.',
+    };
+  }
   return null;
 }
 
-const ZH_VO_DELIV_RE = /(?:起草|生成|合成|撰写|整理|输出|合并|整合|汇总|总结|编制|编写|制作)[^\n]{0,35}(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?!\s{0,2}(?:中|里|内)(?:的)?)/;
+const ZH_VO_DELIV_RE = new RegExp(`(?:起草|生成|合成|撰写|整理|输出|合并|整合|汇总|总结|编制|编写|制作)[^\\n]{0,35}(?:${EN_DELIV_ZH})(?!\\s{0,2}(?:中|里|内)(?:的)?)`);
 const ZH_VO_SHULI_RE = /梳理[^\n，,。！？]{0,20}?(?:事件时间线|时间线|时序梳理|研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|研究备忘录|备忘录|交付物|综述)(?!\s{0,2}(?:中|里|内)(?:的)?)/;
-const ZH_OV_DELIV_RE = /(?:进行|开展|做(?:一(?:份|个|版|次|番|轮|下|点)|一下)?|完成)[^\n，,。！？]{0,20}?(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作)/;
+const ZH_OV_DELIV_RE = new RegExp(`(?:进行|开展|做(?:一(?:份|个|版|次|番|轮|下|点)|一下)?|完成)[^\\n，,。！？]{0,20}?(?:${EN_DELIV_ZH})(?:的)?\\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作)`);
 const EN_EPISTEMIC_SOURCE_REPORT_SUMMARY_RE = /\b(?:summari[sz]e|distill|compile|outline)\s{1,4}(?:(?:all|the|our|these|those|any|key|main|major)\s{1,4}){0,3}(?:[a-z-]{1,20}\s{1,4}){0,2}(?:contradictions|tensions|anomalies|discrepancies|conflicts|gaps|inconsistencies|blind\s{0,4}spots|hypotheses)\s{1,4}(?:(?:and|&)\s{1,4}(?:[a-z-]{1,20}\s{1,4}){0,1}(?:contradictions|tensions|anomalies|discrepancies|conflicts|gaps|inconsistencies)\s{1,4})?(?:in|from|within|across|inside|of)\s{1,4}(?:the|this|that|these|those|our)\s{1,4}(?:[a-z0-9#-]{1,24}\s{1,4}){0,3}(?:reports?|logs?|memos?|briefs?|documents?|notes?)\b(?![^\n]{0,60}\b(?:into|as)\s{1,4}(?:an?\s{1,4}|the\s{1,4}|our\s{1,4})?(?:[a-z-]{1,20}\s{1,4}){0,3}(?:report|brief|memo|framework|timeline|summary|deliverable)\b)/i;
 const ZH_DIGIT_MAP: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 
@@ -729,30 +844,61 @@ function inferDeliverableKindFromPrompt(prompt: string): DeliverableKind {
   return 'custom';
 }
 
-function detectDeliverableIntent(prompt: string, latestArtifact: GeneratedArtifact | null | undefined, stage: StageId = 'studio'): { kind: DeliverableKind; isSectionRewrite: boolean; inferredSectionIndex: number | null } | null {
+function detectDeliverableIntent(prompt: string, latestArtifact: GeneratedArtifact | null | undefined,
+  stage: StageId = 'studio'): { kind: DeliverableKind; isSectionRewrite: boolean; inferredSectionIndex: number | null } | null {
   const head = sliceClassifierHead(prompt);
   if (!head || hasNegatedDirective(head) || hasConditionalOrDeferredQualifier(head) || isReportExplanationOrReadOnlyInquiry(head) || isUnpunctuatedOrExplicitQuestion(head, stage)) return null;
   const enSec = head.match(/\b(?:rewrite|revise|update|refine|expand|tighten)\s+(?:section|chapter|part)\s+(?:#?(\d{1,3})|"([^"\n]{1,120})")/i);
   const zhSec = head.match(/(?:定向)?(?:精修|改写|重写|修改|润色|扩写|更新)[^\n。！？]{0,80}?第\s*([0-9一二三四五六七八九十两]{1,4})\s*[节章段部分]/);
   if (enSec || zhSec) {
     let idx: number | null = null;
-    if (enSec?.[1]) { const p = Number.parseInt(enSec[1], 10); if (Number.isFinite(p) && p >= 1) idx = p - 1; }
-    else if (enSec?.[2] && latestArtifact) { const found = latestArtifact.sections.findIndex((s) => s.heading.toLowerCase().includes(enSec[2]!.trim().toLowerCase())); if (found >= 0) idx = found; }
-    else if (zhSec?.[1]) { const p = ZH_DIGIT_MAP[zhSec[1]] ?? Number.parseInt(zhSec[1], 10); if (Number.isFinite(p) && p >= 1) idx = p - 1; }
+    if (enSec?.[1]) {
+      const p = Number.parseInt(enSec[1], 10);
+      if (Number.isFinite(p) && p >= 1) idx = p - 1;
+    }
+    else if (enSec?.[2] && latestArtifact) {
+      const found = latestArtifact.sections.findIndex((s) => s.heading.toLowerCase().includes(enSec[2]!.trim().toLowerCase()));
+      if (found >= 0) idx = found;
+    }
+    else if (zhSec?.[1]) {
+      const p = ZH_DIGIT_MAP[zhSec[1]] ?? Number.parseInt(zhSec[1], 10);
+      if (Number.isFinite(p) && p >= 1) idx = p - 1;
+    }
     return { kind: latestArtifact?.kind ?? inferDeliverableKindFromPrompt(head), isSectionRewrite: true, inferredSectionIndex: idx };
   }
-  if (isDiagnosticOrInterrogativeGraphPrompt(head, stage) || isOntologyInductionPrompt(head) || isKnowledgeGraphBuildPrompt(head) || isOntologyEvolutionPrompt(head) || isGraphGovernancePrompt(head)) return null;
+  if (isDiagnosticOrInterrogativeGraphPrompt(head, stage) || isOntologyInductionPrompt(head) || isKnowledgeGraphBuildPrompt(head)
+    || isOntologyEvolutionPrompt(head) || isGraphGovernancePrompt(head)) return null;
   if (/\b(?:create|build|add|define|introduce)\s+(?:(?:an?|the|new|custom|observed|tension|hypothesis)\s+){0,4}(?:entity|entities|relation|relations|edge|edges|link|links|triple|triples|node|nodes|dimension|dimensions|type|types|lens|lenses)\b/i.test(head)) return null;
   const s04 = detectStage04SynthesisIntent(head, stage, latestArtifact);
   if (s04) return { kind: s04.kind, isSectionRewrite: s04.isSectionRewrite, inferredSectionIndex: s04.inferredSectionIndex };
-  const ok = (/\b(?:draft|generate|synthesize|write|compose|produce|create|build|consolidate|combine|unify|compile|summarize|summarise|distill)\b[\s\S]{0,70}\b(?:research\s+framework|analytical\s+framework|framework|design\s+brief|intervention\s+brief|action\s+brief|contradictions?\s+(?:report|brief|summary)|tensions?\s*(?:&|and)\s*blindspots?|tensions?\s+(?:report|brief|summary)|chronological\s+timeline|event\s+timeline|timeline|field\s+memo|synthesis\s+memo|deliverables?|report|brief|memo)\b/i.test(head) && !EN_EPISTEMIC_SOURCE_REPORT_SUMMARY_RE.test(head))
+  const ok = (EN_DELIVERABLE_SYNTH_RE.test(head) && !EN_EPISTEMIC_SOURCE_REPORT_SUMMARY_RE.test(head))
     || ZH_VO_DELIV_RE.test(head) || ZH_VO_SHULI_RE.test(head) || ZH_OV_DELIV_RE.test(head);
   return ok ? { kind: inferDeliverableKindFromPrompt(head), isSectionRewrite: false, inferredSectionIndex: null } : null;
 }
 
-const EN_CONFIRM_GOV_RE = /\bconfirm\s{1,4}(?:(?:this|it|that|selected|current)|(?:(?:an?|the|our|this|selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:nodes?|entities|entity|items?|edges?|links?|relations?|triples?|hypothes[ei]s|tensions?|leads?|observed)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?|that\s{1,4}(?:(?:selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:node|entity|item|edge|link|relation|triple|hypothesis|tension|lead)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?|(?:REL|TR)-\d{1,8}(?!\d))(?=(?:\s{1,4}(?:to|as|into)\s{1,4}(?:(?:an?|the)\s{1,4})?(?:(?:confirmed|verified|epistemic|cross[-\s]source|causal|provisional)\s{1,4})?(?:observed|confirmed|verified|fact|solid|tensions?|hypothes[ei]s)(?:\s{1,4}(?:facts?|edges?|links?|relations?|triples?|states?|status)|\s{1,4}by\s{1,4}(?:our|the|field)\s{1,4}(?:audit|inspection|logs?))?)?(?:\s{1,4}(?:using|with|citing|backed(?:\s{1,4}by)?|via|from)\s{1,4}(?:(?:the\s{1,4})?slices?\b|SLC-\d{1,8}(?!\d))[^\n.!?。！？]{0,28})?(?:\s{1,4}(?:in|on|under|within|for|using|with|according\s{1,4}to)\s{1,4}(?:(?:the|this|that|our|current|active|existing)\s{1,4})?(?:[a-z0-9&'\u2019-]{1,24}\s{1,4}){0,4}(?:lens(?:es)?|projects?|workspaces?|studies|study|graphs?|canvas))?(?:[,\s]{1,4}please)?\s{0,4}[.!?。！？]{0,4}$)/i;
-const EN_VERIFY_GOV_RE = /\bverify\s{1,4}(?:(?:this|it|that|selected|current)(?=\s{1,4}(?:(?:to|as|into)\b|(?:using|with|citing|backed(?:\s{1,4}by)?|via|from)\s{1,4}(?:(?:the\s{1,4})?slices?\b|SLC-\d{1,8}(?!\d))))|(?:(?:an?|the|our|this|selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:edges?|links?|relations?|triples?|hypothes[ei]s|tensions?|leads?)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?(?=\s{1,4}(?:to|as|into)\b)|that\s{1,4}(?:(?:selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:hypothesis|tension|lead)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?(?=\s{1,4}(?:to|as|into)\b)|(?:REL|TR)-\d{1,8}(?!\d)(?=\s{1,4}(?:to|as|into)\b)|(?:this|selected|current|(?:the\s{1,4})?(?:selected|current))\s{1,4}(?:edges?|links?|relations?|triples?|nodes?|entities|entity|items?)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?|that\s{1,4}(?:(?:selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:edge|link|relation|triple|node|entity|item)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?)(?=(?:\s{1,4}(?:to|as|into)\s{1,4}(?:(?:an?|the)\s{1,4})?(?:(?:confirmed|verified|epistemic|cross[-\s]source|causal|provisional)\s{1,4})?(?:observed|confirmed|verified|fact|solid|tensions?|hypothes[ei]s)(?:\s{1,4}(?:facts?|edges?|links?|relations?|triples?|states?|status)|\s{1,4}by\s{1,4}(?:our|the|field)\s{1,4}(?:audit|inspection|logs?))?)?(?:\s{1,4}(?:using|with|citing|backed(?:\s{1,4}by)?|via|from)\s{1,4}(?:(?:the\s{1,4})?slices?\b|SLC-\d{1,8}(?!\d))[^\n.!?。！？]{0,28})?(?:\s{1,4}(?:in|on|under|within|for|using|with|according\s{1,4}to)\s{1,4}(?:(?:the|this|that|our|current|active|existing)\s{1,4})?(?:[a-z0-9&'\u2019-]{1,24}\s{1,4}){0,4}(?:lens(?:es)?|projects?|workspaces?|studies|study|graphs?|canvas))?(?:[,\s]{1,4}please)?\s{0,4}[.!?。！？]{0,4}$)/i;
-const ZH_CONFIRM_GOV_RE = /(?<![已未待])确认(?:\s{0,2}一下)?\s{0,2}(?!(?:是否|有没有|有无|是不是|存不存在))(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d))(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)))/i;
+const EN_CONFIRM_GOV_RE = new RegExp(
+  [
+    `\\bconfirm\\s{1,4}(?:(?:this|it|that|selected|current)|${EN_CONFIRM_MOD_SRC}(?:nodes?|entities|entity|items?|${EN_GOV_EXT}|observed)(?:\\s{1,4}(?:REL`,
+    `|TR)-\\d{1,8}(?!\\d))?|that\\s{1,4}${EN_CONFIRM_MOD_SRC}(?:node|entity|item|edge|link|relation|triple|hypothesis|tension|lead)(?:\\s{1,4}(?:REL`,
+    `|TR)-\\d{1,8}(?!\\d))?|(?:REL|TR)-\\d{1,8}(?!\\d))${EN_CONFIRM_TAIL_SRC}`,
+  ].join(''),
+  'i',
+);
+const EN_VERIFY_GOV_RE = new RegExp(
+  [
+    `\\bverify\\s{1,4}(?:(?:this|it|that|selected|current)(?=\\s{1,4}(?:(?:to|as|into)\\b|(?:using|with|citing|backed(?:\\s{1,4}by)?|via`,
+    `|from)\\s{1,4}(?:(?:the\\s{1,4})?slices?\\b|SLC-\\d{1,8}(?!\\d))))|${EN_CONFIRM_MOD_SRC}(?:${EN_GOV_EXT})(?:\\s{1,4}(?:REL|TR)-\\d{1,8}(?!\\d))?(?=\\s{1,4}(?:to|as`,
+    `|into)\\b)|that\\s{1,4}${EN_CONFIRM_MOD_SRC}(?:hypothesis|tension|lead)(?:\\s{1,4}(?:REL|TR)-\\d{1,8}(?!\\d))?(?=\\s{1,4}(?:to|as|into)\\b)|(?:REL`,
+    `|TR)-\\d{1,8}(?!\\d)(?=\\s{1,4}(?:to|as|into)\\b)|(?:this|selected|current|(?:the\\s{1,4})?(?:selected|current))\\s{1,4}(?:edges?|links?|relations?|triples?|nodes?`,
+    `|entities|entity|items?)(?:\\s{1,4}(?:REL|TR)-\\d{1,8}(?!\\d))?|that\\s{1,4}${EN_CONFIRM_MOD_SRC}(?:edge|link|relation|triple|node|entity|item)(?:\\s{1,4}(?:REL`,
+    `|TR)-\\d{1,8}(?!\\d))?)${EN_CONFIRM_TAIL_SRC}`,
+  ].join(''),
+  'i',
+);
+const ZH_CONFIRM_GOV_RE = new RegExp(
+  `(?<![已未待])确认(?:\\s{0,2}一下)?\\s{0,2}(?!(?:是否|有没有|有无|是不是|存不存在))(?:(?:为(?!什么|何)|成)|${ZH_CONFIRM_OBJ_SRC})`,
+  'i',
+);
 const ZH_BA_CONFIRM_GOV_RE = /^(?:把|将)\s{0,2}(?:(?:这条|这根|这段|那条|那根|那段|它)|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d)))\s{0,2}(?:确认(?:\s{0,2}一下)?|标为|标记为|设为|改为|转为)(?:\s{0,2}(?:(?:为|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?(?=\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)/i;
 const EN_GOV_GUARD_VERB_RE = /\b(?:merge|combine|unify|consolidate|deduplicate|rename|relabel|retype|reclassify|delete|remove|dismiss|drop|reject|promote|solidify|confirm|adjudicate|adopt|approve|uphold|overrule|verify|mark|set|change|connect|link)\b/i;
 const ZH_GOV_GUARD_VERB_RE = /确认|裁决|采纳|核准|批准|否决|采信|升格|删|移除|剔除|忽略|驳回|合并|归并|重命名|改名|改类|转为|改为|设为|标为|标记为|添加关系|新增连线|建立连线/;
@@ -767,35 +913,66 @@ const EN_DELIB_RE = /\b(?:should|shall|ought\s{1,4}to|must)\s{1,4}(?:we|i|they|y
 const ZH_DELIB_RE = /是否|是不是|要不要|该不该|应不应该|应不应|需不需要|值不值得|应该|应当|有没有必要|有必要吗|如果|假如|假若|倘若/;
 const EN_CLAUSE_INIT_Q_RE = /^(?:is|are|was|were|does|do|did|has|have|had|should|shall|(?:can|could|would|will|may|might)(?=\s{1,4}(?!(?:you|we|i|u|please|it\s{1,4}be)\b)[a-z0-9#"'\u201c])|(?:(?:please\s{1,4})?(?:tell\s{1,4}(?:me|us)\s{1,4})?)?(?:what|which|why|how|where|who|whom|whose|when|whether)(?!\s{1,4}slices?\b))\b/i;
 const ZH_CLAUSE_INIT_Q_RE = /^(?:请问\s{0,2})?(?:为什么|为何|怎么|怎样|如何|什么是|是什么|有哪些|哪些(?!\s{0,2}(?:切片|素材))|哪个(?!\s{0,2}(?:切片|素材))|哪条(?!\s{0,2}(?:切片|素材))|哪根|哪份|哪段(?!\s{0,2}(?:切片|素材))|哪里|哪儿|存在什么|存在哪些|有什么|什么(?!\s{0,2}(?:切片|素材))|谁|多少|是否|有没有|有无|是不是|要不要|该不该|应不应该|需不需要)/;
-const EN_PREP_START_RE = /^(?:(?:please|now)\s{1,4}(?:,\s{0,4})?)?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:in|under|within|using|use|with|according\s{1,4}to|from|based\s{1,4}on|on|for)\s{1,4}/i;
+const EN_PREP_START_RE = new RegExp(`^${EN_POL_PLS}(?:in|under|within|using|use|with|according\\s{1,4}to|from|based\\s{1,4}on|on|for)\\s{1,4}`, 'i');
 const EN_SCOPE_NOUN_RE = /\b(?:lens(?:es)?|projects?|workspaces?|studies|study|cases?|stages?|graphs?|canvas|views?)\b/i;
-const EN_COMPOUND_SW_RE = /^(?:(?:please|now)\s{1,4}(?:,\s{0,4})?)?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:(?:in|for|within|on)\s{1,4}(?:(?:this|the|our)\s{1,4}(?:(?:current|active)\s{1,4})?|(?:current|active)\s{1,4})(?:project|workspace|study|case)(?:\s{0,4},\s{0,4}|\s{1,4}))?(?:(?:please|now)\s{1,4}(?:,\s{0,4})?)?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:(?:please\s{1,4})?help\s{1,4}(?:(?:me|us)\s{1,4})?(?:to\s{1,4})?)?(?:switch|change|set|activate|apply|select|use)\s{1,4}/i;
+const EN_COMPOUND_SW_RE = new RegExp(
+  `^${EN_POL_PLS}(?:${EN_SW_PROJ}(?:\\s{0,4},\\s{0,4}|\\s{1,4}))?${EN_POLITE_OPT}(?:switch|change|set|activate|apply|select|use)\\s{1,4}`,
+  'i',
+);
 const EN_ANALYTICAL_RE = /^(?:audit(?!\s{1,4}(?:chain\s{1,4})?lens(?:es)?\b)|check|analyze|compare|contrast|trace|validate|corroborate|cross[-\s]?check|analyse|inspect|investigate|diagnose|spot|find|identify|surface|evaluate|assess|summarize|summarise|outline|explain|describe|clarify|elaborate|review|examine|determine|see|infer|detect|uncover|(?:walk|talk)\s{1,4}(?:(?:me|us)\s{1,4})?through|talk\s{1,4}about|break\s{1,4}(?:(?:it|this|that|them)\s{1,4})?down|look\s{1,4}(?:(?:closely|carefully)\s{1,4})?(?:at|into|for|over|through)|(?:take|have)\s{1,4}a\s{1,4}(?:closer\s{1,4}|quick\s{1,4}|brief\s{1,4})?look|give\s{1,4}(?:(?:me|us)\s{1,4})?(?:an?\s{1,4})?(?:(?:quick|brief|short|detailed)\s{1,4})?(?:overview|summary|breakdown|explanation|analysis|assessment|rundown)|(?:run|perform|conduct|do)\s{1,4}(?:an?\s{1,4}|the\s{1,4})?(?:[\w-]{1,20}\s{1,4}){0,3}(?:analysis|audit|check|diagnosis|inspection|review|assessment|evaluation|investigation)|tell\s{1,4}(?:me|us|if|whether|what|why|how|which|where|who|when)|what|why|how|where|which|who|when|whether|is|are|was|were|does|do|did|has|have|had|should|(?:can|could|would|will|may)(?!\s{1,4}(?:you|we|i)\b))\b/i;
 const EN_DIRECT_POLITE_RE = /^(?:(?:please|now|kindly)\s{1,4}(?:,\s{0,4})?)?(?:can|could|would|will|may)\s{1,4}you\b|^(?:please|kindly)\s{1,4}/i;
 const ZH_DIAG_YN_RE = /是否|有没有|有无|是不是|存不存在/;
 const ZH_DIAG_COMP_RE = /是否|有没有|有无|是不是|存不存在|什么|哪些|哪个|哪里|哪儿|为什么|怎么|如何|多少/;
 const ZH_DIAG_MATRIX_RE = /确认|核实|验证|看看|看下|看一看|查查|查一下|告诉(?:我|我们)|了解(?:一下)?/;
-const ZH_ANALYTICAL_CTX_RE = /^(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:(?:(?:把|将|从|由)[^\n，,。！？]{0,34}?)?(?:切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成|切换|启用|应用|选择|使用)(?:[^\n，,。！？]{0,26}?(?:透镜|视角)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}(?:\s{0,2}[（(][^\n）)]{1,30}[）)])?\s{0,4}(?:[，,]\s{0,4})?(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?|[^\n，,。！？]{1,28}?(?:[，,]\s{0,4}(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?|\s{0,4}(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4}))|(?:在|基于|结合|根据|围绕|针对)(?:[^\n，,。！？]{1,30}?(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上|基础上)?[，,\s]{0,4}|[^\n，,。！？透镜视角]{1,24}?[，,]\s{0,4})|(?:基于|结合|根据)[^\n，,。！？透镜视角]{1,24}?\s{0,4}|从[^\n，,。！？切换改设]{1,26}?(?:视角|透镜|角度|层面)(?:下|中|里|内|出发|来看)?[，,\s]{0,4}(?!\s{0,2}(?:切换|切到|切至|换到|换至|换成|改为|改成|设为|设成))|(?:使用|利用|用|通过|借助|以)[^\n，,。！？]{0,24}?(?:透镜|视角|课题|项目|工作区|图谱)(?:下|中|里|内)?[，,\s]{0,4}(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?)(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:并|并且|再|然后|同时|顺便|来|去|以|以便)\s{0,4})?){0,2}(?:(?:进行|开展|做(?:一(?:次|番|个|轮|下|点|份|版)|一下)?|完成)\s{0,4}(?![^\n，,。！？]{0,20}(?:研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|报告|事件时间线|时间线|时序梳理|研究备忘录|备忘录|交付物|综述)(?:的)?\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作))[^\n，,。！？]{0,18}?)?(?:审计|检查|诊断|分析|查看|审视|观察|(?:核实|验证)(?:一下)?(?!\s{0,2}(?:一下\s{0,2})?(?:为|成))|(?<![已未待])确认(?:\s{0,2}一下)?(?!\s{0,2}(?:一下\s{0,2})?(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选|它)(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\s{0,2}){0,2}(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|(?:REL|TR)-\d{1,8}(?!\d))(?=\s{0,4}(?:(?:(?:为(?!什么|何)|成)\s{0,2})?(?:已核实|已确认|已验证)(?:(?:的)?\s{0,2}(?:实线|事实|观察事实|状态))?)?\s{0,4}(?:吗)?\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)|[，,]?\s{0,2}[（(]?\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\d+)\s{0,4}(?:下|中|里|内)?[）)]?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$))))|核查|核对|复盘|研判|比对|对比|比较|追踪|追溯|印证|佐证|看看|看下|看一看|排查|寻找|发现|识别|评估|解释|说明|描述|介绍|解读|总结|梳理|概括|概述|讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|剖析|盘点|探讨|查一下|查一查|查查|了解一下|了解|告诉(?:我|我们|大家|一下)?|为什么|怎么|如何|什么是|是什么|有哪些|哪些|哪个|哪里|哪儿|存在什么|存在哪些|有什么|什么|多少|谁|是否|有没有|有无|是不是|存不存在)|^(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:在[^\n，,。！？]{1,24}?(?:课题|项目|工作区)(?:中|里|内)?[，,\s]{0,4})?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们|替我们|给我|给我们)\s{0,2})?(?:(?:把|将|从|由)[^\n，,。！？]{0,30}?)?(?:切换到|切换至|切换为|切换|切到|切至|换到|换至|换成|改为|改成|设为|设成|启用|使用)\s{0,2}[^\s，,。！？.!?视角透镜切换改设从由把将（()）]{2,16}?(?:(?:讲一下|讲一讲|讲讲|说一下|说一说|说说|谈一下|谈一谈|谈谈|聊一下|聊一聊|聊聊|看看|看下|看一看|查一下|查一查)\s{0,2}[^\s，,。！？.!?吗视角透镜（()）][^\n，,。！？.!?吗视角透镜（()）]{0,28}|(?:进行|开展|做(?:一(?:次|番|个|轮|下|点)|一下)?|完成)\s{0,2}[^\n，,。！？.!?视角透镜吗（()）]{0,18}?(?:审计|分析|排查|评估|诊断|检查|核实|验证|核查)|(?:审计|分析|排查|评估|诊断|检查|查看|核实|验证|核查|解释|说明|解读|介绍|梳理|盘点|剖析|对比|比较|追踪|追溯|印证|佐证)(?:一下)?(?!\s{0,2}(?:视角|透镜|吗|切换到|切换至|切换为|切到|切至|换到|换至|换成|改为|改成|设为|设成|[（()）]))\s{0,2}[^\s，,。！？.!?视角透镜吗（()）][^\n，,。！？.!?视角透镜吗（()）]{1,28})(?![^\n，,。！？]{0,24}(?:视角|透镜)["'`\u201d\u2019\u300d\u300f\u300b]{0,4}(?:\s{0,2}[（(][^\n）)]{1,30}[）)])?\s{0,4}(?:吗)?\s{0,4}[。！？.!?]{0,4}$)/;
+const ZH_ANALYTICAL_CTX_RE = new RegExp(
+  [
+    `^${ZH_POLITE_OPT}(?:(?:(?:(?:把|将|从|由)[^\\n，,。！？]{0,34}?)?(?:${ZH_SW_VERBS}|切换|启用|应用|选择|使用)(?:[^\\n，,。！？]{0,26}?(?:透镜`,
+    `|视角)${LENS_Q_SRC}(?:\\s{0,2}[（(][^\\n）)]{1,30}[）)])?\\s{0,4}(?:[，,]\\s{0,4})?(?:${ZH_SW_CONJ})?|[^\\n，,。！？]{1,28}?(?:[，,]\\s{0,4}(?:${ZH_SW_CONJ})?`,
+    `|\\s{0,4}${ZH_SW_CONJ}))|(?:在|基于|结合|根据|围绕|针对)(?:[^\\n，,。！？]{1,30}?(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上|基础上)?[，,\\s]{0,4}|[^\\n，,。！？透镜视角]{1,24}?[，,]\\s{0,4})|(?:基于`,
+    `|结合|根据)[^\\n，,。！？透镜视角]{1,24}?\\s{0,4}|从[^\\n，,。！？切换改设]{1,26}?(?:视角|透镜|角度|层面)(?:下|中|里|内|出发|来看)?[，,\\s]{0,4}(?!\\s{0,2}(?:切换|切到|切至|换到|换至|换成|改为|改成|设为|设成))|(?:使用|利用|用`,
+    `|通过|借助|以)[^\\n，,。！？]{0,24}?(?:透镜|视角|课题|项目|工作区|图谱)(?:下|中|里|内)?[，,\\s]{0,4}(?:${ZH_SW_CONJ})?)${ZH_POLITE_OPT}(?:${ZH_SW_CONJ})?){0,2}(?:(?:进行|开展|做(?:一(?:次|番|个|轮|下|点`,
+    `|份|版)|一下)?|完成)\\s{0,4}(?![^\\n，,。！？]{0,20}(?:${EN_DELIV_ZH})(?:的)?\\s{0,4}(?:生成|起草|合成|撰写|整理|输出|汇总|总结|梳理|编制|编写|制作))[^\\n，,。！？]{0,18}?)?(?:审计|检查|诊断|分析|查看|审视|观察|(?:核实`,
+    `|验证)(?:一下)?(?!\\s{0,2}(?:一下\\s{0,2})?(?:为|成))|(?<![已未待])确认(?:\\s{0,2}一下)?(?!\\s{0,2}(?:一下\\s{0,2})?(?:(?:为(?!什么|何)|成)|(?:这条|这根|这段|这个|那条|那根|那段|那个|当前|选中|所选`,
+    `|它)(?=\\s{0,4}${ZH_CONF_SFX}\\s{0,4}(?:吗)?\\s{0,4}(?:[。！？.!?]|$|[，,]?\\s{0,2}[（(]?\\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片`,
+    `|SLC-\\d+)\\s{0,4}(?:下|中|里|内)?[）)]?\\s{0,4}(?:吗)?\\s{0,4}[。！？.!?]{0,4}$))|(?:(?:这条|这根|这段|这个|那条|那根|那段|那个|该|此|当前|选中|所选)(?:的)?\\s{0,2})?(?:(?:待考|待核|冲突|矛盾|张力|假设|牵强|因果`,
+    `|跨源|未确认|已确认|已核实|虚线|实线)(?:的)?\\s{0,2}){0,2}(?:${ZH_GRAPH_NO}|(?:REL|TR)-\\d{1,8}(?!\\d))(?=\\s{0,4}${ZH_CONF_SFX}\\s{0,4}(?:吗)?\\s{0,4}(?:[。！？.!?]|$|(?:为(?!什么|何)|成)`,
+    `|[，,]?\\s{0,2}[（(]?\\s{0,2}(?:在|使用|用|结合|基于|通过|引用|根据)[^\\n，,。！？.!?确认]{1,24}?(?:视角|透镜|切片|SLC-\\d+)\\s{0,4}(?:下|中|里|内)?[）)]?\\s{0,4}(?:吗)?\\s{0,4}[。！？.!?]{0,4}$))))|核查`,
+    `|核对|复盘|研判|比对|对比|比较|追踪|追溯|印证|佐证|看看|看下|看一看|排查|寻找|发现|识别|评估|解释|说明|描述|介绍|解读|总结|梳理|概括|概述|${ZH_TALK_V}|剖析|盘点|探讨|查一下|查一查|查查|了解一下|了解|告诉(?:我|我们|大家|一下)?|为什么|怎么|如何|什么是|是什么|有哪些`,
+    `|哪些|哪个|哪里|哪儿|存在什么|存在哪些|有什么|什么|多少|谁|是否|有没有|有无|是不是|存不存在)|^${ZH_POLITE_OPT}(?:在[^\\n，,。！？]{1,24}?(?:课题|项目|工作区)(?:中|里|内)?[，,\\s]{0,4})?${ZH_POLITE_OPT}(?:(?:把|将|从`,
+    `|由)[^\\n，,。！？]{0,30}?)?(?:切换到|切换至|切换为|切换|切到|切至|换到|换至|换成|改为|改成|设为|设成|启用|使用)\\s{0,2}[^\\s，,。！？.!?视角透镜切换改设从由把将（()）]{2,16}?(?:(?:${ZH_TALK_V}|看看|看下|看一看|查一下`,
+    `|查一查)\\s{0,2}[^\\s，,。！？.!?吗视角透镜（()）][^\\n，,。！？.!?吗视角透镜（()）]{0,28}|(?:进行|开展|做(?:一(?:次|番|个|轮|下|点)|一下)?|完成)\\s{0,2}[^\\n，,。！？.!?视角透镜吗（()）]{0,18}?(?:审计|分析|排查|评估|诊断|检查`,
+    `|核实|验证|核查)|(?:审计|分析|排查|评估|诊断|检查|查看|核实|验证|核查|解释|说明|解读|介绍|梳理|盘点|剖析|对比|比较|追踪|追溯|印证|佐证)(?:一下)?(?!\\s{0,2}(?:视角|透镜|吗|${ZH_SW_VERBS}`,
+    `|[（()）]))\\s{0,2}[^\\s，,。！？.!?视角透镜吗（()）][^\\n，,。！？.!?视角透镜吗（()）]{1,28})(?![^\\n，,。！？]{0,24}(?:视角`,
+    `|透镜)${LENS_Q_SRC}(?:\\s{0,2}[（(][^\\n）)]{1,30}[）)])?\\s{0,4}(?:吗)?\\s{0,4}[。！？.!?]{0,4}$)`,
+  ].join(''),
+);
 const ZH_INT_PAT_RE = /是什么关系|是什么原因|有哪些(?:问题|矛盾|张力|风险|隐患|盲区|缺口|证据|原因)|存在(?:什么|哪些)(?:问题|矛盾|张力|风险|隐患|盲区|缺口|关系)|为什么/;
 const ZH_POLITE_MODAL_RE = /^(?:(?:在|从|基于|结合|根据|使用|利用|用|通过)[^\n，,。！？]{1,30}?(?:(?:视角|透镜|课题|项目|工作区|图谱|阶段)(?:下|中|里|内|上)?[，,\s]{0,4}|[，,]\s{0,4}))?(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:能否|可以|能不能|可不可以|麻烦|劳驾|请帮我|请替我|请|能帮我|能够帮我|(?:能|能够)(?=把|将|删|改|合|重|采|转|设|切|高|筛|只|恢|添|导|归|新|起|生|进|开|完|做|编|写|制|梳|汇|总|整|撰|输|确|构|提|抽|建|搭|填|一))/;
 const WH_OR_DIAG_RE = /\b(?:what|why|how|where|which|who|when|whether)\b|\b(?:verify|confirm|see|determine|check)\s{1,4}if\b|\b(?:blind\s{0,4}spots?|evidence\s{1,4}gaps?|contradictions?|root\s{1,4}causes?)\b|什么|哪些|哪个|哪儿|哪里|谁|多少|为什么|怎么|如何|是否|有没有|有无|是不是|存不存在|了吗\s{0,4}[？?]$|孤证|断链|盲区|缺口/i;
 const POLITE_NON_ANALYTICAL_CMD_RE = /\b(?:rename|relabel|retype|reclassify|delete|remove|drop|dismiss|reject|merge|combine|unify|promote|solidify|link|connect|highlight|clear|reset|restore|filter|focus|scope|narrow|show\s{1,4}only|exclude|unfocus|hide|add|ingest|import|load|pull\s{1,4}in|bring\s{1,4}in|activate|switch|change|set|mark|draft|generate|synthesize|write|compose|produce|create|build|rebuild|re-build|extract|re-extract|populate|construct|refresh|evolve|extend|induce|configure|setup|bind)\b|重命名|改名|改类|修改|归类|删(?:掉|除|了)?|移除|剔除|忽略|驳回|合并|归并|采信|确认为(?!什么|何)|升格|转为|改为|设为|建立连线|新增连线|添加关系|高亮|清除|重置|恢复|筛选|聚焦|过滤|只看|只保留|去掉|排除|添加|导入|加入|补采|引入|加载|切换|切到|切至|换到|换至|换成|启用|新增|增加|创建|定义|扩展|演化|归纳|构建|提取|抽取|重建|重新建图|建图|搭建|建立|填充|起草|生成|撰写|合成|编制|编写|制作|整理|输出|汇总|总结|梳理[^\n，,。！？]{0,20}?(?:事件时间线|时间线|时序梳理|研究框架|分析框架|框架|设计简报|干预简报|简报|矛盾报告|张力报告|研究报告|调查报告|分析报告|研究备忘录|备忘录|交付物|综述)(?!\s{0,2}(?:中|里|内)(?:的)?)|配置模型|绑定模型/i;
 const stripQuotedSpans = (h: string): string => h.replace(/"[^"\n]{0,160}"|\u201c[^\u201d\n]{0,160}\u201d|\u300c[^\u300d\n]{0,160}\u300d|\u300e[^\u300f\n]{0,160}\u300f/g, ' ');
-const stripEnCmd = (c: string): string => { const m = EN_CMD_LEAD_RE.exec(c); return m && m[0].length ? c.slice(m[0].length).trimStart() : c; };
-const stripZhCmd = (c: string): string => { const m = ZH_CMD_LEAD_RE.exec(c); return m && m[0].length ? c.slice(m[0].length).trimStart() : c; };
+const stripEnCmd = (c: string): string => {
+  const m = EN_CMD_LEAD_RE.exec(c);
+  return m && m[0].length ? c.slice(m[0].length).trimStart() : c;
+};
+const stripZhCmd = (c: string): string => {
+  const m = ZH_CMD_LEAD_RE.exec(c);
+  return m && m[0].length ? c.slice(m[0].length).trimStart() : c;
+};
 const atHead = (c: string, re: RegExp): boolean => re.exec(c)?.index === 0;
 
 function extractAfterEnglishPrepositionalScope(head: string): string[] {
   const prep = EN_PREP_START_RE.exec(head);
   if (!prep) return [];
   const start = prep[0].length;
-  const maxEnd = Math.min(head.length, start + 72);
-  let end = maxEnd;
-  for (let i = start; i < maxEnd; i++) if ('.!?\n'.includes(head[i]!)) { end = i; break; }
+  const end = findAsciiClauseEnd(head, start, 72);
   const win = head.slice(start, end);
   const out: string[] = [];
   const ci = win.indexOf(',');
-  if (ci >= 1) { const a = head.slice(start + ci + 1).trimStart(); if (a) out.push(a); }
+  if (ci >= 1) {
+    const a = head.slice(start + ci + 1).trimStart();
+    if (a) out.push(a);
+  }
   let off = 0;
   while (off < win.length) {
     const m = EN_SCOPE_NOUN_RE.exec(win.slice(off));
@@ -803,7 +980,10 @@ function extractAfterEnglishPrepositionalScope(head: string): string[] {
     const nEnd = off + m.index + m[0].length;
     const raw = head.slice(start + nEnd);
     const sep = /^(?:\s{0,4},\s{0,4}|\s{1,4}to\s{1,4}|\s{1,4})/i.exec(raw);
-    if (sep) { const a = raw.slice(sep[0].length).trimStart(); if (a && !out.includes(a)) out.push(a); }
+    if (sep) {
+      const a = raw.slice(sep[0].length).trimStart();
+      if (a && !out.includes(a)) out.push(a);
+    }
     off = nEnd;
   }
   return out;
@@ -814,22 +994,30 @@ function extractAfterEnglishCompoundSwitch(head: string): string[] {
   if (!sw) return [];
   const out: string[] = [];
   const start = sw[0].length;
-  const maxEnd = Math.min(head.length, start + 140);
-  let end = maxEnd;
-  for (let i = start; i < maxEnd; i++) if ('.!?\n'.includes(head[i]!)) { end = i; break; }
+  const end = findAsciiClauseEnd(head, start, 140);
   const win = head.slice(start, end), lower = win.toLowerCase();
   for (const conn of [' and ', ' then ', ' to ']) {
     let pos = lower.indexOf(conn);
-    while (pos >= 0) { const a = head.slice(start + pos + conn.length).trimStart(); if (a) out.push(a); pos = lower.indexOf(conn, pos + conn.length); }
+    while (pos >= 0) {
+      const a = head.slice(start + pos + conn.length).trimStart();
+      if (a) out.push(a);
+      pos = lower.indexOf(conn, pos + conn.length);
+    }
   }
   const ci = win.indexOf(',');
-  if (ci >= 1) { const a = head.slice(start + ci + 1).trimStart().replace(/^(?:and|then)\s{1,4}/i, ''); if (a) out.push(a); }
+  if (ci >= 1) {
+    const a = head.slice(start + ci + 1).trimStart().replace(/^(?:and|then)\s{1,4}/i, '');
+    if (a) out.push(a);
+  }
   return out;
 }
 
 function collectCommandClauses(head: string): string[] {
   const out: string[] = [];
-  const push = (c: string) => { const t = c.trim(); if (t && out.length < 16 && !out.includes(t)) out.push(t); };
+  const push = (c: string) => {
+    const t = c.trim();
+    if (t && out.length < 16 && !out.includes(t)) out.push(t);
+  };
   push(head);
   const stripped = stripGovernanceLensContext(head);
   push(stripped);
@@ -846,9 +1034,21 @@ function collectCommandClauses(head: string): string[] {
 
 const isAnchoredEnConfirmGov = (h: string): boolean => /\bconfirm\b/i.test(h) && collectCommandClauses(h).some((c) => atHead(stripEnCmd(c), EN_CONFIRM_GOV_RE));
 const isAnchoredEnVerifyGov = (h: string): boolean => /\bverify\b/i.test(h) && collectCommandClauses(h).some((c) => atHead(stripEnCmd(c), EN_VERIFY_GOV_RE));
-const isAnchoredZhConfirmGov = (h: string): boolean => h.includes('确认') && collectCommandClauses(h).some((c) => { const core = stripZhCmd(c); return atHead(core, ZH_CONFIRM_GOV_RE) || ZH_BA_CONFIRM_GOV_RE.test(core); });
-const hasEnImpGovHead = (h: string): boolean => EN_IMP_GOV_VERB_RE.test(h) && collectCommandClauses(h).some((c) => stripQuotedSpans(c).split(/[.!?]\s{1,4}(?=[A-Z*>\u2022-])/).some((s) => atHead(stripEnCmd(s.replace(/^[*>\u2022-]{1,4}\s{0,2}/, '')), EN_IMP_GOV_VERB_RE)));
-const hasZhGovCmdHead = (h: string): boolean => !/^请问/.test(h) && collectCommandClauses(h).some((c) => /^(?:把|将(?!会|要|被)|(?:(?:这个|那个|这条|那条|当前|选中)?(?:节点|实体|连线|关系|三元组|假设|张力|虚线|实线)|(?:REL|TR)-\d{1,8})?\s{0,2}(?:合并|归并|重命名|改名|改类|修改|归类|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|升格|转为|改为|设为|标为|标记为|添加关系|新增连线|建立连线))/i.test(stripZhCmd(c)));
+const isAnchoredZhConfirmGov = (h: string): boolean =>
+  h.includes('确认') && collectCommandClauses(h).some((c) => {
+    const core = stripZhCmd(c);
+    return atHead(core, ZH_CONFIRM_GOV_RE) || ZH_BA_CONFIRM_GOV_RE.test(core);
+  });
+const hasEnImpGovHead = (h: string): boolean =>
+  EN_IMP_GOV_VERB_RE.test(h) && collectCommandClauses(h).some((c) =>
+    stripQuotedSpans(c).split(/[.!?]\s{1,4}(?=[A-Z*>\u2022-])/)
+      .some((s) => atHead(stripEnCmd(s.replace(/^[*>\u2022-]{1,4}\s{0,2}/, '')), EN_IMP_GOV_VERB_RE)),
+  );
+const hasZhGovCmdHead = (h: string): boolean =>
+  !/^请问/.test(h) && collectCommandClauses(h).some((c) =>
+    /^(?:把|将(?!会|要|被)|(?:(?:这个|那个|这条|那条|当前|选中)?(?:节点|实体|连线|关系|三元组|假设|张力|虚线|实线)|(?:REL|TR)-\d{1,8})?\s{0,2}(?:合并|归并|重命名|改名|改类|修改|归类|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|升格|转为|改为|设为|标为|标记为|添加关系|新增连线|建立连线))/i
+      .test(stripZhCmd(c)),
+  );
 
 function matchesEnAddEdgeBetween(head: string): boolean {
   if (!/\b(?:edge|link|relation|triple)\b/i.test(head) || !/\b(?:between|from|to)\b/i.test(head)) return false;
@@ -874,7 +1074,12 @@ function matchesZhMergeInto(head: string): boolean {
     if (/^(?:合并|归并)\s{0,4}(?:到|至|入)\s{0,4}[^\s\n，,。！？]/.test(after)) {
       const before = head.slice(Math.max(0, idx - 68), idx);
       let cb = before;
-      for (let i = before.length - 1; i >= 0; i--) if ('\n，,。！？'.includes(before[i]!)) { cb = before.slice(i + 1); break; }
+      for (let i = before.length - 1; i >= 0; i--) {
+        if ('\n，,。！？'.includes(before[i]!)) {
+          cb = before.slice(i + 1);
+          break;
+        }
+      }
       if (/(?:把|将)\s{0,4}[^\s\n，,。！？]/.test(cb)) return true;
     }
     off = idx + 2;
@@ -900,9 +1105,41 @@ const matchesZhGovMut = (h: string): boolean =>
   /(?:节点|实体|连线|关系|边|三元组|假设|张力|虚线|实线|REL-\d+|TR-\d+)[\s\S]{0,20}(?:合并|归并|删掉|删除|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|标为|标记为|设为|改为|转为|升格)/i.test(h) ||
   (matchesZhMergeInto(h) && !/(?:切片|素材|框架|简报|报告|时间线|备忘录|交付物|综述)/.test(h));
 
+const trimTrailingPunct = (raw: string, maxChars: number): string => {
+  let end = raw.length;
+  let count = 0;
+  while (end > 0 && count < maxChars && '.!?。！？'.includes(raw[end - 1]!)) {
+    end -= 1;
+    count += 1;
+  }
+  return raw.slice(0, end).trimEnd();
+};
+
+const findAsciiClauseEnd = (text: string, start: number, maxLen: number): number => {
+  const maxEnd = Math.min(text.length, start + maxLen);
+  for (let i = start; i < maxEnd; i++) {
+    if ('.!?\n'.includes(text[i]!)) return i;
+  }
+  return maxEnd;
+};
+
+const EN_DELIVERABLE_NOUN_SRC =
+  '(?:research\\s+framework|analytical\\s+framework|framework|design\\s+brief|intervention\\s+brief|action\\s+brief|contradictions?\\s+(?:report|brief|summary)|tensions?\\s*(?:&|and)\\s*blindspots?|tensions?\\s+(?:report|brief|summary)|chronological\\s+timeline|event\\s+timeline|timeline|field\\s+memo|synthesis\\s+memo|deliverables?|report|brief|memo)';
+const EN_DELIVERABLE_SYNTH_RE = new RegExp(
+  `\\b(?:draft|generate|synthesize|write|compose|produce|create|build|consolidate|combine|unify|compile|summarize|summarise|distill)\\b[\\s\\S]{0,70}\\b${EN_DELIVERABLE_NOUN_SRC}\\b`,
+  'i',
+);
+const EN_DELIVERABLE_SYNTH_LINE_RE = new RegExp(
+  `\\b(?:draft|generate|synthesize|write|compose|produce|create|build|consolidate|combine|unify|compile|summarize|summarise|distill)\\b[^\\n]{0,70}\\b${EN_DELIVERABLE_NOUN_SRC}\\b`,
+  'i',
+);
+const isBlockedOntOrKgHead = (h: string): boolean =>
+  !h || /^请问/.test(h) || EN_NEG_GOV_RE.test(h) ||
+  /\b(?:do\s{1,4}not|don['\u2019]?t|never|not\s{1,4}yet)\b|不要|不用|不必|先别|请勿|切勿|暂不/i.test(h);
+
 function isOntologyInductionPrompt(prompt: string): boolean {
   const h = sliceClassifierHead(prompt);
-  if (!h || /^请问/.test(h) || EN_NEG_GOV_RE.test(h) || /\b(?:do\s{1,4}not|don['\u2019]?t|never|not\s{1,4}yet)\b|不要|不用|不必|先别|请勿|切勿|暂不/i.test(h)) return false;
+  if (isBlockedOntOrKgHead(h)) return false;
   return collectCommandClauses(h).some((c) =>
     /^(?:induce|propose|discover|derive|generate|build|construct)\b[^\n.!?]{0,48}\b(?:lenses|ontology(?:\s{1,4}(?:framework|schema|structure|model))?)\b/i.test(stripEnCmd(c)) ||
     /^(?:从(?:当前|已)?(?:聚焦|选中|选定)(?:的)?(?:切片|线索)\s{0,2}|(?:根据|基于|结合)(?:这些|当前|上述|已有)?(?:切片|线索|材料|文献)\s{0,2})?(?:归纳|生成|冷启动|提取|构建|建立|搭建)[^\n。！？]{0,28}(?:透镜|视角|本体框架|本体结构|本体模型)/.test(stripZhCmd(c)),
@@ -911,7 +1148,7 @@ function isOntologyInductionPrompt(prompt: string): boolean {
 
 function isKnowledgeGraphBuildPrompt(prompt: string): boolean {
   const h = sliceClassifierHead(prompt);
-  if (!h || /^请问/.test(h) || EN_NEG_GOV_RE.test(h) || /\b(?:do\s{1,4}not|don['\u2019]?t|never|not\s{1,4}yet)\b|不要|不用|不必|先别|请勿|切勿|暂不/i.test(h)) return false;
+  if (isBlockedOntOrKgHead(h)) return false;
   if (matchesEnAddEdgeBetween(h) || /(?:之间|从[^\n，,。！？]{1,24}到)[^\n。！？]{0,20}(?:添加|新增|建立|创建)(?:关系|连线|边|三元组)/.test(h)) return false;
   if (detectStage03KgBuildIntent(h)) return true;
   return collectCommandClauses(h).some((c) =>
@@ -931,9 +1168,11 @@ function isOntologyEvolutionPrompt(prompt: string): boolean {
 
 function isCoreDeliverableSynthesisPrompt(h: string): boolean {
   if (!h || isKnowledgeGraphBuildPrompt(h)) return false;
-  if (/\b(?:rewrite|revise|update|refine|expand)\s{1,4}section\s{1,4}(?:#?\d{1,3}|"[^"\n]{1,120}")/i.test(h) || /(?:改写|重写|修改|润色|扩写)\s{0,4}第\s{0,4}[0-9一二三四五六七八九十]{1,4}\s{0,4}[节章段]/.test(h)) return true;
+  if (/\b(?:rewrite|revise|update|refine|expand)\s{1,4}section\s{1,4}(?:#?\d{1,3}|"[^"\n]{1,120}")/i.test(h) || /(?:改写|重写|修改|润色|扩写)\s{0,4}第\s{0,4}[0-9一二三四五六七八九十]{1,4}\s{0,4}[节章段]/.test(h)) {
+    return true;
+  }
   if (/\b(?:create|build|add|define|introduce)\s{1,4}(?:(?:an?|the|new|custom|observed|tension|hypothesis)\s{1,4}){0,4}(?:entity|entities|relation|relations|edge|edges|link|links|triple|triples|node|nodes|dimension|dimensions|type|types|lens|lenses)\b/i.test(h)) return false;
-  return (/\b(?:draft|generate|synthesize|write|compose|produce|create|build|consolidate|combine|unify|compile|summarize|summarise|distill)\b[^\n]{0,70}\b(?:research\s{1,4}framework|analytical\s{1,4}framework|framework|design\s{1,4}brief|intervention\s{1,4}brief|action\s{1,4}brief|contradictions?\s{1,4}(?:report|brief|summary)|tensions?\s{0,4}(?:&|and)\s{0,4}blindspots?|tensions?\s{1,4}(?:report|brief|summary)|chronological\s{1,4}timeline|event\s{1,4}timeline|timeline|field\s{1,4}memo|synthesis\s{1,4}memo|deliverables?|report|brief|memo)\b/i.test(h) && !EN_EPISTEMIC_SOURCE_REPORT_SUMMARY_RE.test(h))
+  return (EN_DELIVERABLE_SYNTH_LINE_RE.test(h) && !EN_EPISTEMIC_SOURCE_REPORT_SUMMARY_RE.test(h))
     || ZH_VO_DELIV_RE.test(h) || ZH_VO_SHULI_RE.test(h) || ZH_OV_DELIV_RE.test(h) || detectStage04SynthesisIntent(h, 'studio') !== null;
 }
 
@@ -941,7 +1180,10 @@ function isNonImperativeGovernanceForm(head: string, stage: StageId = 'studio'):
   if (!head) return false;
   const u = stripQuotedSpans(head);
   if (!EN_GOV_GUARD_VERB_RE.test(u) && !ZH_GOV_GUARD_VERB_RE.test(u)) return false;
-  if (/\b(?:slices?|curate|sources?)\b|切片|筛选页|素材/i.test(u) && !/\b(?:nodes?|entities|entity|edges?|links?|relations?|triples?|hypothes[ei]s|tensions?|REL-\d+|TR-\d+|graph)\b|节点|实体|连线|关系|三元组|实线|虚线|假设|张力|图谱/i.test(u)) return false;
+  if (
+    /\b(?:slices?|curate|sources?)\b|切片|筛选页|素材/i.test(u)
+    && !/\b(?:nodes?|entities|entity|edges?|links?|relations?|triples?|hypothes[ei]s|tensions?|REL-\d+|TR-\d+|graph)\b|节点|实体|连线|关系|三元组|实线|虚线|假设|张力|图谱/i.test(u)
+  ) return false;
   if (
     hasNegatedDirective(u) || hasConditionalOrDeferredQualifier(u) || isReportExplanationOrReadOnlyInquiry(u) || isUnpunctuatedOrExplicitQuestion(u, stage) ||
     EN_NEG_GOV_RE.test(u) || ZH_NEG_GOV_RE.test(u) || EN_WH_RE.test(u) || ZH_WH_RE.test(u) || EN_DELIB_RE.test(u) || ZH_DELIB_RE.test(u) ||
@@ -1006,11 +1248,14 @@ function isDiagnosticOrInterrogativeGraphPrompt(prompt: string, stage: StageId =
   ) return true;
   if (isOtherNonGovCmd(h) || isCoreGraphGovernanceMutationPrompt(h)) return false;
   if (/\b(?:verify|confirm)\b/i.test(h) || (/(?<![已未待])确认/.test(h) && !isAnchoredZhConfirmGov(h)) || (matchesEnGovMut(h) && !hasEnImpGovHead(h))) return true;
-  if (matchesDirectEnAnalytical(h) || extractAfterEnglishPrepositionalScope(h).some((a) => matchesDirectEnAnalytical(a) || extractAfterEnglishPrepositionalScope(a).some(matchesDirectEnAnalytical)) || extractAfterEnglishCompoundSwitch(h).some(matchesDirectEnAnalytical) || ZH_ANALYTICAL_CTX_RE.test(h) || hasBoundedZhDiag(h, ZH_DIAG_COMP_RE) || ZH_INT_PAT_RE.test(h)) return true;
+  if (matchesDirectEnAnalytical(h) || extractAfterEnglishPrepositionalScope(h).some((a) => matchesDirectEnAnalytical(a)
+    || extractAfterEnglishPrepositionalScope(a).some(matchesDirectEnAnalytical)) || extractAfterEnglishCompoundSwitch(h).some(matchesDirectEnAnalytical)
+    || ZH_ANALYTICAL_CTX_RE.test(h) || hasBoundedZhDiag(h, ZH_DIAG_COMP_RE) || ZH_INT_PAT_RE.test(h)) return true;
   if (t.endsWith('?') || t.endsWith('？')) {
     const polite = EN_DIRECT_POLITE_RE.test(h) || extractAfterEnglishPrepositionalScope(h).some((s) => EN_DIRECT_POLITE_RE.test(s)) || ZH_POLITE_MODAL_RE.test(h);
     if (polite) {
-      const qCue = WH_OR_DIAG_RE.test(h) || (/\b(?:verify|confirm|see|determine|check|find\s{1,4}out|know|tell\s{1,4}(?:me|us))\s{1,4}that\s{1,4}/i.test(h) && !isAnchoredEnConfirmGov(h) && !isAnchoredEnVerifyGov(h));
+      const qCue = WH_OR_DIAG_RE.test(h) || (/\b(?:verify|confirm|see|determine|check|find\s{1,4}out|know|tell\s{1,4}(?:me|us))\s{1,4}that\s{1,4}/i.test(h)
+        && !isAnchoredEnConfirmGov(h) && !isAnchoredEnVerifyGov(h));
       const stripped = stripGovernanceLensContext(h);
       const hay = /[a-z\u4e00-\u9fff]{2}/i.test(stripped.replace(/\b(?:please|thanks|thank\s{1,4}you|now)\b/gi, '')) ? stripped : h;
       if (!qCue && (POLITE_NON_ANALYTICAL_CMD_RE.test(hay) || isAnchoredEnConfirmGov(h) || isAnchoredEnVerifyGov(h) || isAnchoredZhConfirmGov(h))) return false;
@@ -1022,7 +1267,9 @@ function isDiagnosticOrInterrogativeGraphPrompt(prompt: string, stage: StageId =
 
 const isGraphGovernancePrompt = (p: string): boolean => {
   const h = sliceClassifierHead(p);
-  return Boolean(h && !isPureLensSwitchCommand(h, 'ontology') && !isBareSelfOrDeicticLensSwitchPrompt(h, 'ontology') && !isDiagnosticOrInterrogativeGraphPrompt(h) && !isOntologyInductionPrompt(h) && !isOntologyEvolutionPrompt(h) && !isKnowledgeGraphBuildPrompt(h) && !isExplicitCurateScoperPrompt(h) && isCoreGraphGovernanceMutationPrompt(h));
+  return Boolean(h && !isPureLensSwitchCommand(h, 'ontology') && !isBareSelfOrDeicticLensSwitchPrompt(h, 'ontology')
+    && !isDiagnosticOrInterrogativeGraphPrompt(h) && !isOntologyInductionPrompt(h) && !isOntologyEvolutionPrompt(h)
+    && !isKnowledgeGraphBuildPrompt(h) && !isExplicitCurateScoperPrompt(h) && isCoreGraphGovernanceMutationPrompt(h));
 };
 
 function isEpistemicAuditPrompt(prompt: string): boolean {
@@ -1047,14 +1294,17 @@ const requestsGraphAudit = (h: string): boolean => collectCommandClauses(h).some
 function isDeicticGraphGovernancePrompt(prompt: string, selectedId: string | null): boolean {
   if (!selectedId) return false;
   const h = sliceClassifierHead(prompt);
-  if (!h || isPureLensSwitchCommand(h, 'studio') || isBareSelfOrDeicticLensSwitchPrompt(h, 'studio') || isDiagnosticOrInterrogativeGraphPrompt(prompt) || isEpistemicAuditPrompt(h) || isExplicitCurateScoperPrompt(h)) return false;
+  if (!h || isPureLensSwitchCommand(h, 'studio') || isBareSelfOrDeicticLensSwitchPrompt(h, 'studio')
+    || isDiagnosticOrInterrogativeGraphPrompt(prompt) || isEpistemicAuditPrompt(h) || isExplicitCurateScoperPrompt(h)) return false;
   const scan = h
     .replace(/\b(?:current|active|existing|selected|this|that)\s{1,4}(?:(?:active|current|existing|research|ontology)\s{1,4}){0,3}(?:lens(?:es)?|projects?|workspaces?|studies|study|stages?)\b|(?:当前|现有|本|这个|那个|选中)(?:的)?(?:研究|本体)?(?:视角|透镜|课题|项目|工作区|阶段)/gi, ' ')
     .replace(/\b(confirm|verify|check|see|show|prove|indicate|suggest|ensure|determine|know|find\s{1,4}out)\s{1,4}that\b(?!\s{0,4}(?:[.!?。！？]|$)|\s{1,4}(?:to|as|into|in|on|under|within|for|with|from|using|according|citing|backed|via|please)\b|\s{1,4}(?:(?:selected|current|active|highlighted|focused|target|unconfirmed|suggested|dotted|provisional|tentative|causal|epistemic|weak|dashed|amber|solid|observed|confirmed|verified|canonical|graph)\s{1,4}){0,3}(?:node|entity|item|edge|link|relation|triple|hypothesis|tension|lead)(?:\s{1,4}(?:REL|TR)-\d{1,8}(?!\d))?(?=\s{0,4}(?:[.!?。！？]|$)|\s{1,4}(?:to|as|into|in|on|under|within|for|with|from|using|according|citing|backed|via|please)\b))/gi, '$1 ');
   if (!/\b(?:(?:this|that)(?!\s{1,4}(?:(?:active|current|existing|research|ontology)\s{1,4}){0,3}lens(?:es)?\b)|selected|current|it)\b|当前|选中|这条|那条|该|此|(?:这个|那个)(?!\s{0,2}(?:的\s{0,2})?(?:研究|本体)?(?:视角|透镜))|它/i.test(scan)) return false;
-  if (/\b(?:slices?|curate)\b|切片|筛选页/i.test(h) && !/\b(?:using|with|from|backed(?:\s{1,4}by)?|via|citing|in)\s{1,4}(?:(?:the\s{1,4})?slices?\b|SLC-\d+\b)|(?:引用|使用|结合|基于|根据)\s{0,2}切片/i.test(h) && !/\b(?:nodes?|entities|entity|edges?|links?|relations?|triples?|REL-\d+|TR-\d+)\b|节点|实体|连线|关系|假设|张力|虚线|实线/i.test(h)) return false;
+  if (/\b(?:slices?|curate)\b|切片|筛选页/i.test(h) && !/\b(?:using|with|from|backed(?:\s{1,4}by)?|via|citing|in)\s{1,4}(?:(?:the\s{1,4})?slices?\b|SLC-\d+\b)|(?:引用|使用|结合|基于|根据)\s{0,2}切片/i.test(h)
+    && !/\b(?:nodes?|entities|entity|edges?|links?|relations?|triples?|REL-\d+|TR-\d+)\b|节点|实体|连线|关系|假设|张力|虚线|实线/i.test(h)) return false;
   if (isNonImperativeGovernanceForm(h)) return false;
-  return (hasEnImpGovHead(h) && (/\b(?:merge|combine|unify|rename|relabel|retype|reclassify|delete|remove|dismiss|drop|reject|promote|solidify|mark|set|change|connect)\b/i.test(h) || /(?:^|\bplease\s+|\b(?:can|could|would|will|may)\s+you\s+(?:please\s+)?)link\s+(?:this|that|selected|current|it|the)\b/i.test(h)))
+  return (hasEnImpGovHead(h) && (/\b(?:merge|combine|unify|rename|relabel|retype|reclassify|delete|remove|dismiss|drop|reject|promote|solidify|mark|set|change|connect)\b/i.test(h)
+    || /(?:^|\bplease\s+|\b(?:can|could|would|will|may)\s+you\s+(?:please\s+)?)link\s+(?:this|that|selected|current|it|the)\b/i.test(h)))
     || isAnchoredEnConfirmGov(h) || isAnchoredEnVerifyGov(h)
     || (/(?:合并|归并|重命名|改名|改类|修改|删|移除|剔除|忽略|驳回|采信|确认为(?!什么|何)|标为|标记为|升格|转为|改为|设为)/.test(h) && hasZhGovCmdHead(h))
     || isAnchoredZhConfirmGov(h) || detectStage03GovernanceAdjudicationIntent(h, 'studio');
@@ -1065,7 +1315,8 @@ function isExplicitCurateScoperPrompt(prompt: string): boolean {
   if (!h) return false;
   if (isPureRestoreAllPrompt(h)) return true;
   const readOnly = /(?:有(?:哪些|多少)|看看|查看|了解|总结|讨论)[^\n]{0,20}(?:聚焦|当前)?[^\n]{0,6}切片/.test(h);
-  if (/\b(?:in\s+curate|curate\s+to|filter\s+(?:curate|slices|sources)|focus\s+(?:only\s+|the\s+|on\s+)?[^\n]{0,30}\bslices?|scope\s+slices?|narrow\s+slices?|only\s+show\s+[^\n]{0,30}\bslices?|(?:show|keep|include)\s+only\s+[^\n]{0,40}\bslices?|(?:unfocus|hide)\s+[^\n]{0,30}\bslices?|(?:which|what)\s+slices\b)\b/i.test(h) || (!readOnly && /(?:在)?筛选页|(?:筛选|(?<!从|基于|根据|结合|当前|已|已经|所有|全部)聚焦|过滤|只看|恢复|只保留|保留|去掉)[^\n]{0,15}切片/.test(h))) return true;
+  if (/\b(?:in\s+curate|curate\s+to|filter\s+(?:curate|slices|sources)|focus\s+(?:only\s+|the\s+|on\s+)?[^\n]{0,30}\bslices?|scope\s+slices?|narrow\s+slices?|only\s+show\s+[^\n]{0,30}\bslices?|(?:show|keep|include)\s+only\s+[^\n]{0,40}\bslices?|(?:unfocus|hide)\s+[^\n]{0,30}\bslices?|(?:which|what)\s+slices\b)\b/i.test(h)
+    || (!readOnly && /(?:在)?筛选页|(?:筛选|(?<!从|基于|根据|结合|当前|已|已经|所有|全部)聚焦|过滤|只看|恢复|只保留|保留|去掉)[^\n]{0,15}切片/.test(h))) return true;
   const enR = h.match(/\b(?:remove|drop|delete|exclude|dismiss)\s+([^.!?\n]{0,30}?)\bslices?\b/i);
   if (enR && !/\b(?:nodes?|entities|entity|edges?|links?|relations?|triples?|REL-\d+|TR-\d+)\b/i.test(enR[1] ?? '')) return true;
   const zhR = h.match(/(?:删除|删掉|移除|剔除|排除|忽略|去掉)([^。！？\n]{0,15}?)(?:切片|素材)/) ?? h.match(/(?:把|将)([^。！？\n]{0,20}?)(?:切片|素材)[^。！？\n]{0,6}?(?:删除|删掉|移除|剔除|排除|忽略|去掉)/);
@@ -1074,7 +1325,8 @@ function isExplicitCurateScoperPrompt(prompt: string): boolean {
 
 const isCurationScoperPrompt = (p: string): boolean => {
   const h = sliceClassifierHead(p);
-  return Boolean(h && (isExplicitCurateScoperPrompt(h) || /\b(?:filter|focus|scope|narrow|only\s+show|exclude|include|restore|slice|slices|curate)\b/i.test(h) || /(?:筛选|聚焦|过滤|切片|只看|排除|恢复|只保留|去掉)/i.test(h)));
+  return Boolean(h && (isExplicitCurateScoperPrompt(h) || /\b(?:filter|focus|scope|narrow|only\s+show|exclude|include|restore|slice|slices|curate)\b/i.test(h)
+    || /(?:筛选|聚焦|过滤|切片|只看|排除|恢复|只保留|去掉)/i.test(h)));
 };
 
 const CO_INVESTIGATOR_DISCUSSION_SCHEMA = z.object({ replyText: z.string().min(1) });
@@ -1087,7 +1339,8 @@ export function isCoInvestigatorDiscussionPrompt(prompt: string): boolean {
 const isStudioPlanDiscussionOverride = (p: string): boolean => {
   const h = sliceClassifierHead(p);
   return Boolean(h && !isExplicitCurateScoperPrompt(h) && !isKnowledgeGraphBuildPrompt(h) && !isEpistemicAuditPrompt(h) && !isDiagnosticOrInterrogativeGraphPrompt(h) &&
-    (/(?:你能做什么|你会什么|可以讨论方案吗|能讨论方案吗|只会执行|只能执行|讨论(?:一下)?(?:研究|分析|整体|下一步)?方案|聊聊(?:研究|分析)?方案|探讨(?:一下)?(?:研究|分析)?方案)/i.test(h) || /\b(?:what\s+can\s+you\s+do|can\s+you\s+discuss\s+(?:a|our|the)?\s*plan|let'?s\s+discuss\s+(?:a|our|the)\s+(?:research\s+)?plan)\b/i.test(h)));
+    (/(?:你能做什么|你会什么|可以讨论方案吗|能讨论方案吗|只会执行|只能执行|讨论(?:一下)?(?:研究|分析|整体|下一步)?方案|聊聊(?:研究|分析)?方案|探讨(?:一下)?(?:研究|分析)?方案)/i.test(h)
+      || /\b(?:what\s+can\s+you\s+do|can\s+you\s+discuss\s+(?:a|our|the)?\s*plan|let'?s\s+discuss\s+(?:a|our|the)\s+(?:research\s+)?plan)\b/i.test(h)));
 };
 const isNonMutatingAckOrRefusalPrompt = (p: string): boolean => {
   const t = p.trim();
@@ -1124,16 +1377,18 @@ const normGovBare = (raw: string): string => (raw || '').normalize('NFKC').repla
 function stripGovernanceLensContext(raw: string): string {
   let s = sanitizeWellFormedUtf16(raw.trim());
   if (!s) return '';
+  const enGovVerbs =
+    'please|help|can|could|would|will|rename|relabel|retype|reclassify|delete|remove|drop|dismiss|reject|merge|combine|unify|promote|confirm|soli'
+    + 'dify|verify|mark|set|change|update|convert|link|connect|add|create|build';
+  const zhCtxOpt = `(?:(?:请(?:问)?\\s{0,2})?(?:(?:现在|先)\\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\\s{0,2})?(?:请\\s{0,2})?(?:(?:帮我|替我|帮我们)\\s{0,2})?)`;
   s = s
-    .replace(/^(?:(?:(?:please|now)\s{1,4})?(?:(?:can|could|would|will)\s{1,4}you\s{1,4}(?:please\s{1,4})?)?(?:(?:under|within|in|using|use|with|according\s{1,4}to)\s{1,4}(?:(?:the|this|our)\s{1,4})?|(?:switch|change|set)(?:\s{1,4}(?:(?:the|this|our|current|active)\s{1,4}){0,2}lens(?:es)?)?\s{1,4}to\s{1,4}(?:(?:the|this|our)\s{1,4})?)[^,\n.!?]{1,44}?\blens(?:es)?(?:\s{0,4},\s{0,4}(?:(?:and|then)\s{1,4})?|\s{1,4}(?:to|and|then)\s{1,4}(?=(?:please|help|can|could|would|will|rename|relabel|retype|reclassify|delete|remove|drop|dismiss|reject|merge|combine|unify|promote|confirm|solidify|verify|mark|set|change|update|convert|link|connect|add|create|build)\b)|\s{1,4}(?=(?:please|help|can|could|would|will|rename|relabel|retype|reclassify|delete|remove|drop|dismiss|reject|merge|combine|unify|promote|confirm|solidify|verify|mark|set|change|update|convert|link|connect|add|create|build)\b)))/i, '')
-    .replace(/^(?:(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们)\s{0,2})?)(?:在[^\n，,。！？]{1,24}?(?:视角|透镜)(?:下|中|里|内)[，,\s]{0,4}|(?:使用|利用|用|结合|基于|通过)(?:当前|现有|本)?(?:的)?[^\n，,。！？]{0,20}?(?:视角|透镜)(?:下|中|里|内)?[，,\s]{0,4}(?:(?:并|并且|再|然后|来|去)\s{0,4})?|(?:(?:把|将|从|由)[^\n，,。！？]{0,24}?)?(?:切换到|切换至|切换为|切到|切至|换到|换至)[^\n，,。！？]{1,24}?(?:视角|透镜)[，,\s]{0,4}(?:(?:并|并且|再|然后|来|去)\s{0,4})?)(?:(?:请(?:问)?\s{0,2})?(?:(?:现在|先)\s{0,2})?(?:(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)\s{0,2})?(?:请\s{0,2})?(?:(?:帮我|替我|帮我们)\s{0,2})?)?/, '')
+    .replace(new RegExp(`^(?:(?:(?:please|now)\\s{1,4})?(?:(?:can|could|would|will)\\s{1,4}you\\s{1,4}(?:please\\s{1,4})?)?(?:(?:under|within|in|using|use|with|according\\s{1,4}to)\\s{1,4}(?:(?:the|this|our)\\s{1,4})?|(?:switch|change|set)(?:\\s{1,4}(?:(?:the|this|our|current|active)\\s{1,4}){0,2}lens(?:es)?)?\\s{1,4}to\\s{1,4}(?:(?:the|this|our)\\s{1,4})?)[^,\\n.!?]{1,44}?\\blens(?:es)?(?:\\s{0,4},\\s{0,4}(?:(?:and|then)\\s{1,4})?|\\s{1,4}(?:to|and|then)\\s{1,4}(?=(?:${enGovVerbs})\\b)|\\s{1,4}(?=(?:${enGovVerbs})\\b)))`, 'i'), '')
+    .replace(new RegExp(`^${zhCtxOpt}(?:在[^\\n，,。！？]{1,24}?(?:视角|透镜)(?:下|中|里|内)[，,\\s]{0,4}|(?:使用|利用|用|结合|基于|通过)(?:当前|现有|本)?(?:的)?[^\\n，,。！？]{0,20}?(?:视角|透镜)(?:下|中|里|内)?[，,\\s]{0,4}(?:(?:并|并且|再|然后|来|去)\\s{0,4})?|(?:(?:把|将|从|由)[^\\n，,。！？]{0,24}?)?(?:切换到|切换至|切换为|切到|切至|换到|换至)[^\\n，,。！？]{1,24}?(?:视角|透镜)[，,\\s]{0,4}(?:(?:并|并且|再|然后|来|去)\\s{0,4})?)${zhCtxOpt}?`), '')
     .trim();
   if (!s) return '';
   let ts = Math.max(0, s.length - 120);
   if (ts > 0 && s.charCodeAt(ts) >= 0xdc00 && s.charCodeAt(ts) <= 0xdfff) ts -= 1;
-  let tail = s.slice(ts), end = tail.length, cnt = 0;
-  while (end > 0 && cnt < 8 && '.!?。！？'.includes(tail[end - 1]!)) { end--; cnt++; }
-  tail = tail.slice(0, end).trimEnd()
+  const tail = trimTrailingPunct(s.slice(ts), 8)
     .replace(/(?:^|[^\s])\s{1,4}(?:(?:under|within|according\s{1,4}to)\s{1,4}(?:(?:the|this|our)\s{1,4})?|(?:in|for|using|with)\s{1,4}(?:the|this|our|current|active|existing)\s{1,4})[^.!?\n]{0,40}?\blens(?:es)?$/i, (m) => (m[0] === ' ' || m[0] === '\t' ? '' : m[0]!))
     .replace(/[，,\s（(]{0,4}(?:在[^\n。！？.!?）)]{1,24}?(?:视角|透镜)(?:下|中|里|内)|(?:使用|用|结合|基于)(?:当前|现有|本)?[^\n。！？.!?）)]{0,20}?(?:视角|透镜))[）)]?$/, '')
     .trimEnd();
@@ -1168,14 +1423,22 @@ function resolveWorkspaceEntityTypeId(phrase: string | null, ws: StudioState): s
   const np = normGovBare(t), cp = np.replace(/\s+/g, '');
   if (!np) return null;
   const uniqueOf = (pred: (e: { id: string; name: string }, nn: string, cn: string) => boolean) => {
-    const ids = new Set(entries.filter((e) => { const nn = normGovBare(e.name); return pred(e, nn, nn.replace(/\s+/g, '')); }).map((e) => e.id));
+    const ids = new Set(entries.filter((e) => {
+      const nn = normGovBare(e.name);
+      return pred(e, nn, nn.replace(/\s+/g, ''));
+    }).map((e) => e.id));
     return ids.size === 1 ? Array.from(ids)[0]! : null;
   };
   return uniqueOf((_e, nn, cn) => nn === np || cn === cp)
     ?? (np.length >= 2 ? uniqueOf((_e, nn, cn) => nn.includes(np) || cn.includes(cp) || (nn.length >= 3 && np.includes(nn)) || (cn.length >= 3 && cp.includes(cn))) : null)
     ?? (() => {
       const toks = np.split(' ').filter((x) => x.length >= 4);
-      return toks.length ? uniqueOf((e, nn) => { const et = [...nn.split(' '), ...normGovBare(e.id.replace(/^et[-_]/i, '')).split(' ')]; return toks.some((pt) => et.includes(pt)); }) : null;
+      return toks.length
+        ? uniqueOf((e, nn) => {
+            const et = [...nn.split(' '), ...normGovBare(e.id.replace(/^et[-_]/i, '')).split(' ')];
+            return toks.some((pt) => et.includes(pt));
+          })
+        : null;
     })();
 }
 
@@ -1226,11 +1489,14 @@ function inferEdgeNatureFromPrompt(prompt: string): EdgeNature | null {
   if (Number(obs) + Number(ten) + Number(hyp) === 1) return obs ? 'observed' : ten ? 'tension' : 'hypothesis';
   if (ten && (/\b(?:to|as|into)\s+(?:an?\s+)?(?:epistemic\s+|cross[-\s]source\s+)?tensions?\b/i.test(h) || /(?:转为|改为|设为|标为|标记为)\s*(?:跨源)?(?:张力|矛盾|冲突)/.test(h))) return 'tension';
   if (hyp && (/\b(?:to|as|into)\s+(?:an?\s+)?(?:causal\s+|provisional\s+)?hypothes[ei]s\b/i.test(h) || /(?:转为|改为|设为|标为|标记为)\s*(?:因果|待考)?假设/.test(h))) return 'hypothesis';
-  if (obs && (/\b(?:to|as|into)\s+(?:an?\s+)?(?:confirmed\s+|verified\s+)?(?:observed|fact|solid)\b/i.test(h) || /(?:转为|改为|设为|升格为|采信为|确认为)\s*(?:已确认)?(?:的)?(?:实线|事实|已确认)/.test(h) || /\b(?:promote|solidify)\b|采信|升格/i.test(h))) return 'observed';
+  if (obs && (/\b(?:to|as|into)\s+(?:an?\s+)?(?:confirmed\s+|verified\s+)?(?:observed|fact|solid)\b/i.test(h)
+    || /(?:转为|改为|设为|升格为|采信为|确认为)\s*(?:已确认)?(?:的)?(?:实线|事实|已确认)/.test(h) || /\b(?:promote|solidify)\b|采信|升格/i.test(h))) return 'observed';
   return null;
 }
 
-function buildGovernanceHintFromAction(action: Extract<SidekickExplicitAction, { kind: 'curate_graph' }>, extras: Partial<ExplicitGovernanceOperation> | undefined, prompt: string, fallbackId: string | null, ws: StudioState): ExplicitGovernanceOperation | null {
+function buildGovernanceHintFromAction(action: Extract<SidekickExplicitAction, { kind: 'curate_graph' }>,
+  extras: Partial<ExplicitGovernanceOperation> | undefined, prompt: string, fallbackId: string | null,
+  ws: StudioState): ExplicitGovernanceOperation | null {
   const op = action.operation ?? extras?.operationKind;
   if (!op) return null;
   const isEdgeOp = op === 'delete_edge' || op === 'set_edge_nature' || op === 'add_edge';
@@ -1279,7 +1545,13 @@ function waitForTurnOrAbort(waitPromise: Promise<void>, signal?: AbortSignal): P
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
     let done = false;
-    const finish = () => { if (!done) { done = true; signal.removeEventListener('abort', finish); resolve(); } };
+    const finish = () => {
+      if (!done) {
+        done = true;
+        signal.removeEventListener('abort', finish);
+        resolve();
+      }
+    };
     signal.addEventListener('abort', finish, { once: true });
     void waitPromise.then(finish, finish);
   });
@@ -1355,7 +1627,10 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       for (const r of allIds) {
         idSet.add(r.id);
         const m = r.id.match(/^MSG-(\d+)$/);
-        if (m) { const n = Number.parseInt(m[1]!, 10); if (Number.isFinite(n) && n > maxNum) maxNum = n; }
+        if (m) {
+          const n = Number.parseInt(m[1]!, 10);
+          if (Number.isFinite(n) && n > maxNum) maxNum = n;
+        }
       }
       let maxSort = -1, maxMs = 0;
       for (const r of projMsgs) {
@@ -1428,11 +1703,30 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
     const streamSanitizer = createStreamingSurfaceSanitizer((d) => rawEmit('token_delta', { delta: d }));
     const safeEmit: SidekickSseEmitter = (event, data) => {
       if (signal?.aborted) return;
-      if (event === 'token_delta') { streamSanitizer.push((data as SidekickSseEventMap['token_delta']).delta); return; }
-      if (event === 'step_plan') { const p = data as SidekickSseEventMap['step_plan']; rawEmit('step_plan', { ...p, steps: p.steps.map(sanitizeResearcherSurfaceText) }); return; }
-      if (event === 'step_progress') { const p = data as SidekickSseEventMap['step_progress']; rawEmit('step_progress', { ...p, stepLabel: sanitizeResearcherSurfaceText(p.stepLabel) }); return; }
-      if (event === 'page_update') { const p = data as SidekickSseEventMap['page_update']; rawEmit('page_update', { ...p, summary: sanitizeResearcherSurfaceText(p.summary) }); return; }
-      if (event === 'state_patch') { const p = data as SidekickSseEventMap['state_patch']; rawEmit('state_patch', { ...p, ...(p.workspace ? { workspace: sanitizeWorkspaceSurface(p.workspace) } : {}) }); return; }
+      if (event === 'token_delta') {
+        streamSanitizer.push((data as SidekickSseEventMap['token_delta']).delta);
+        return;
+      }
+      if (event === 'step_plan') {
+        const p = data as SidekickSseEventMap['step_plan'];
+        rawEmit('step_plan', { ...p, steps: p.steps.map(sanitizeResearcherSurfaceText) });
+        return;
+      }
+      if (event === 'step_progress') {
+        const p = data as SidekickSseEventMap['step_progress'];
+        rawEmit('step_progress', { ...p, stepLabel: sanitizeResearcherSurfaceText(p.stepLabel) });
+        return;
+      }
+      if (event === 'page_update') {
+        const p = data as SidekickSseEventMap['page_update'];
+        rawEmit('page_update', { ...p, summary: sanitizeResearcherSurfaceText(p.summary) });
+        return;
+      }
+      if (event === 'state_patch') {
+        const p = data as SidekickSseEventMap['state_patch'];
+        rawEmit('state_patch', { ...p, ...(p.workspace ? { workspace: sanitizeWorkspaceSurface(p.workspace) } : {}) });
+        return;
+      }
       if (event === 'message_final') {
         streamSanitizer.flush();
         const f = data as SidekickSseEventMap['message_final'];
@@ -1487,8 +1781,30 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       if (stepIdx < 0) safeEmit('step_plan', { steps: ['Checking 4-slot model configuration & compliance status…', 'Preparing inline model onboarding card…'], skillChain: ['model-onboarding'] });
       emitStepProgress(missingSlot ? `Slot "${missingSlot}" is unconfigured — opening inline model setup…` : 'Inspecting 4-slot model configuration & Codex CLI status…', 'model-onboarding');
       const out = await registry.getSkill('model-onboarding').run({ action: 'status', prompt: llmPrompt, stage: request.stage, missingSlot, persistMessage: false }, makeSkillCtx('model-onboarding'));
-      await finalize({ stage: request.stage, text: out.assistantMessage.text, actions: out.assistantMessage.actions ?? null, pageUpdate: out.assistantMessage.pageUpdate ?? null, modelSetupCard: true, modelStatus: out.status });
+      await finalize({ stage: request.stage, text: out.assistantMessage.text, actions: out.assistantMessage.actions ?? null,
+        pageUpdate: out.assistantMessage.pageUpdate ?? null, modelSetupCard: true, modelStatus: out.status });
     };
+
+    const requireSlot = async (slot: TaskModelSlot): Promise<boolean> => {
+      if (await modelRouter.isSlotConfigured(slot)) return true;
+      await runOnboardingFallback(slot);
+      return false;
+    };
+    const emitEnrichedPatch = async (ws: StudioState) =>
+      safeEmit('state_patch', { workspace: await enrichWorkspaceNonSeedSlices(db, ws) });
+    const formatKgBullets = (
+      sk4: { canonicalNodesCreated: number; mentionsInserted: number; observedTriplesInserted: number },
+      sk5: { tensionsInferred: number; hypothesesInferred: number; evidenceGaps: unknown[] },
+      zh: boolean,
+    ) => zh
+      ? [
+          `- **基础图谱实体与关系**：共对齐 **${sk4.canonicalNodesCreated}** 个规范实体节点、**${sk4.mentionsInserted}** 处切片提及与 **${sk4.observedTriplesInserted}** 条观测关系。`,
+          `- **认知审计**：识别 **${sk5.tensionsInferred}** 条跨源张力、**${sk5.hypothesesInferred}** 条因果假设线索与 **${sk5.evidenceGaps.length}** 项证据缺口。`,
+        ]
+      : [
+          `- **Shared Base KG**: **${sk4.canonicalNodesCreated}** canonical node(s), **${sk4.mentionsInserted}** grounded mention(s), and **${sk4.observedTriplesInserted}** observed relation(s).`,
+          `- **Epistemic Audit**: **${sk5.tensionsInferred}** cross-source tension(s), **${sk5.hypothesesInferred}** causal hypothesis lead(s), and **${sk5.evidenceGaps.length}** field evidence gap(s).`,
+        ];
 
     const handleCurateFirstBlocked = (err: CurateFirstGateError) => finalize({
       stage: 'ontology', text: err.message,
@@ -1528,15 +1844,21 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
         return p ? p.included : true;
       });
       const isZh = /[\u4e00-\u9fff]/.test(request.prompt);
-      const manageable = 'getSlotProviderKind' in modelRouter && typeof modelRouter.getSlotProviderKind === 'function' && 'runAgentTurn' in modelRouter && typeof modelRouter.runAgentTurn === 'function'
+      const manageable = 'getSlotProviderKind' in modelRouter && typeof modelRouter.getSlotProviderKind === 'function' && 'runAgentTurn' in modelRouter
+        && typeof modelRouter.runAgentTurn === 'function'
         ? (modelRouter as import('../providers/modelRouter').ManageableModelRouter) : null;
       const activeFastKind = manageable ? ((await manageable.getSlotProviderKind('deep_reasoning')) ?? (await manageable.getSlotProviderKind('fast_extract'))) : null;
       const isAutoCli = activeFastKind === 'antigravity_acp' || activeFastKind === 'claude_cli' || activeFastKind === 'dsh_cli' || activeFastKind === 'pi_cli';
       const turnPolicy = classifyTurnWritePolicy(request.prompt, request.stage, Boolean(request.explicitAction));
       const allowNlWrites = !turnPolicy.readOnly;
-      const isDirectKgBuild = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt) && (isKnowledgeGraphBuildPrompt(promptHead) || detectStage03KgBuildIntent(request.prompt, request.stage, ws0)) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
-      const isDirectSynth = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt) && detectDeliverableIntent(request.prompt, ws0.latestArtifact, request.stage) !== null;
-      const isDirectGov = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt) && detectStage03GovernanceAdjudicationIntent(request.prompt, request.stage) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
+      const isDirectKgBuild = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt)
+        && (isKnowledgeGraphBuildPrompt(promptHead) || detectStage03KgBuildIntent(request.prompt, request.stage, ws0))
+        && !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
+      const isDirectSynth = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt)
+        && detectDeliverableIntent(request.prompt, ws0.latestArtifact, request.stage) !== null;
+      const isDirectGov = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt)
+        && detectStage03GovernanceAdjudicationIntent(request.prompt, request.stage) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead,
+        request.stage);
 
       const tryAutonomous = async (): Promise<boolean> => {
         if (!manageable) return false;
@@ -1547,7 +1869,12 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           emitStepPlan: (steps, skillChain) => safeEmit('step_plan', { steps, skillChain }),
           emitStepProgress, emitStatePatch: (workspace) => safeEmit('state_patch', { workspace }),
           emitPageUpdate: (pu) => safeEmit('page_update', pu),
-          emitTokenDelta: (delta) => { if (delta && !signal?.aborted) { streamed = true; safeEmit('token_delta', { delta }); } },
+          emitTokenDelta: (delta) => {
+            if (delta && !signal?.aborted) {
+              streamed = true;
+              safeEmit('token_delta', { delta });
+            }
+          },
         });
         if (!out.handled) return false;
         await finalize({
@@ -1573,7 +1900,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       }
 
       // 2. Preset ingestion
-      const presetId = request.explicitAction?.kind === 'ingest_preset' ? request.explicitAction.presetId : (!request.explicitAction && allowNlWrites ? matchCase04PresetPrompt(request.prompt, presetIds) : null);
+      const presetId = request.explicitAction?.kind === 'ingest_preset' ? request.explicitAction.presetId : (!request.explicitAction
+        && allowNlWrites ? matchCase04PresetPrompt(request.prompt, presetIds) : null);
       if (presetId) {
         safeEmit('step_plan', { steps: [`Activating staged field preset ${presetId}…`, 'Projecting preset anchors & slices into workspace…'], skillChain: ['multimodal-slicer'] });
         emitStepProgress(`Ingesting staged field evidence (${presetId})…`, 'multimodal-slicer');
@@ -1636,7 +1964,9 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
               stage: request.stage, text,
               actions: ready
                 ? [{ id: 'act-coldstart-induce-lenses', label: isZh ? '归纳研究透镜' : 'Induce Research Lenses', actionType: 'induce_lenses', payload: 'induce' }]
-                : [{ id: 'act-coldstart-goto-sources', label: 'Go to 01 Curate', actionType: 'goto_stage', payload: 'sources' }, { id: 'act-coldstart-add-source', label: 'Add Field Source', actionType: 'open_add_source', payload: 'modal' }],
+                : [{ id: 'act-coldstart-goto-sources', label: 'Go to 01 Curate', actionType: 'goto_stage',
+                  payload: 'sources' }, { id: 'act-coldstart-add-source', label: 'Add Field Source',
+                  actionType: 'open_add_source', payload: 'modal' }],
             });
             return;
           }
@@ -1680,7 +2010,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       // 6. Deliverable synthesis
       const nlDeliv = !request.explicitAction && allowNlWrites ? detectDeliverableIntent(request.prompt, ws0.latestArtifact, request.stage) : null;
       if (request.explicitAction?.kind === 'synthesize_artifact' || nlDeliv !== null) {
-        if (!(await modelRouter.isSlotConfigured('deep_reasoning'))) { await runOnboardingFallback('deep_reasoning'); return; }
+        if (!(await requireSlot('deep_reasoning'))) return;
         const kind: DeliverableKind = request.explicitAction?.kind === 'synthesize_artifact' ? request.explicitAction.artifactKind : nlDeliv!.kind;
         const parentArtifactId = request.explicitAction?.kind === 'synthesize_artifact' ? (request.explicitAction.parentArtifactId ?? null) : (nlDeliv?.isSectionRewrite ? (ws0.latestArtifact?.id ?? null) : null);
         const targetSectionIndex = request.explicitAction?.kind === 'synthesize_artifact' ? (request.explicitAction.targetSectionIndex ?? null) : (nlDeliv?.inferredSectionIndex ?? null);
@@ -1708,24 +2038,29 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
 
       // 7. Ontology induction & KG build chains (cold-start SK3->SK4->SK5 vs rebuild SK4->SK5)
       const reqOntInduce = !request.explicitAction && allowNlWrites && isOntologyInductionPrompt(promptHead) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
-      const reqKgBuild = !request.explicitAction && allowNlWrites && (isKnowledgeGraphBuildPrompt(promptHead) || detectStage03KgBuildIntent(request.prompt, request.stage, ws0)) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
+      const reqKgBuild = !request.explicitAction && allowNlWrites && (isKnowledgeGraphBuildPrompt(promptHead)
+        || detectStage03KgBuildIntent(request.prompt, request.stage, ws0)) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead);
       const zeroTypes = ws0.entityTypes.length === 0 && (ws0.lenses ?? []).every((l) => l.entityTypes.length === 0);
       if (request.explicitAction?.kind === 'induce_lenses' || reqOntInduce || (reqKgBuild && (ws0.ontologyColdStart || zeroTypes))) {
         safeEmit('step_plan', {
-          steps: ['Inducing 3 comparative research lenses from focused Stage 01 slices…', 'Extracting shared base entities & observed relations across union pool…', 'Auditing cross-source tensions, causal hypotheses & evidence gaps…'],
+          steps: ['Inducing 3 comparative research lenses from focused Stage 01 slices…', 'Extracting shared base entities & observed relations across union pool…',
+            'Auditing cross-source tensions, causal hypotheses & evidence gaps…'],
           skillChain: ['ontology-architect', 'kg-extractor-resolver', 'epistemic-auditor'],
         });
         if (focusedSlices.length === 0) {
           await registry.getSkill('ontology-architect').run({ mode: 'induce_lenses', prompt: llmPrompt, messageId: userMsgId }, makeSkillCtx('ontology-architect'));
           return;
         }
-        if (!(await modelRouter.isSlotConfigured('deep_reasoning'))) { await runOnboardingFallback('deep_reasoning'); return; }
-        if (!(await modelRouter.isSlotConfigured('fast_extract'))) { await runOnboardingFallback('fast_extract'); return; }
+        if (!(await requireSlot('deep_reasoning')) || !(await requireSlot('fast_extract'))) return;
         if (signal?.aborted) return;
         let sk3PageUpdate: PageUpdateNotice | null = null;
         const chain = await runKgBuildChain({
           branch: 'cold_start_induce', db, registry, makeCtx: makeSkillCtx, prompt: llmPrompt, messageId: userMsgId,
-          onAfterSk3: (ws, pu) => { sk3PageUpdate = pu; safeEmit('state_patch', { workspace: ws }); safeEmit('page_update', pu); },
+          onAfterSk3: (ws, pu) => {
+            sk3PageUpdate = pu;
+            safeEmit('state_patch', { workspace: ws });
+            safeEmit('page_update', pu);
+          },
           onAfterSk4: (ws) => safeEmit('state_patch', { workspace: ws }),
         });
         const sk3 = chain.sk3Out as { schemaVersion: number; lenses: OntologyLensConfig[]; replyText: string; actions: AgentActionChip[] };
@@ -1740,38 +2075,47 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
         const text = [
           sk3.replyText, '',
           `- **Induced Lenses (Schema v${sk3.schemaVersion})**: ${sk3.lenses.map((l) => `**${l.name}**`).join(', ')}.`,
-          `- **Shared Base KG**: **${sk4.canonicalNodesCreated}** canonical node(s), **${sk4.mentionsInserted}** grounded mention(s), and **${sk4.observedTriplesInserted}** observed relation(s).`,
-          `- **Epistemic Audit**: **${sk5.tensionsInferred}** cross-source tension(s), **${sk5.hypothesesInferred}** causal hypothesis lead(s), and **${sk5.evidenceGaps.length}** field evidence gap(s).`,
+          ...formatKgBullets(sk4, sk5, false),
         ].join('\n');
         await finalize({ stage: pageUpdate.stage, activeStageOverride: pageUpdate.stage, text, actions: sk3.actions, pageUpdate });
         return;
       }
 
       if (reqKgBuild && !ws0.ontologyColdStart && !zeroTypes) {
-        if (focusedSlices.length === 0) { await handleCurateFirstBlocked(new CurateFirstGateError('Curate-First gate: focus at least 1 field slice in 01 Curate before extracting the knowledge graph.')); return; }
-        if (!(await modelRouter.isSlotConfigured('fast_extract'))) { await runOnboardingFallback('fast_extract'); return; }
-        if (!(await modelRouter.isSlotConfigured('deep_reasoning'))) { await runOnboardingFallback('deep_reasoning'); return; }
+        if (focusedSlices.length === 0) {
+          await handleCurateFirstBlocked(new CurateFirstGateError('Curate-First gate: focus at least 1 field slice in 01 Curate before extracting the knowledge graph.'));
+          return;
+        }
+        if (!(await requireSlot('fast_extract')) || !(await requireSlot('deep_reasoning'))) return;
         if (signal?.aborted) return;
-        safeEmit('step_plan', { steps: ['Extracting entities & observed relations across focused slices…', 'Auditing cross-source tensions, causal hypotheses & evidence gaps…'], skillChain: ['kg-extractor-resolver', 'epistemic-auditor'] });
+        safeEmit('step_plan', { steps: ['Extracting entities & observed relations across focused slices…',
+          'Auditing cross-source tensions, causal hypotheses & evidence gaps…'], skillChain: ['kg-extractor-resolver',
+          'epistemic-auditor'] });
         const chain = await runKgBuildChain({
           branch: 'rebuild_existing', db, registry, makeCtx: makeSkillCtx, prompt: llmPrompt, messageId: userMsgId,
           existingEntityTypeIds: Array.from(new Set([...ws0.entityTypes.map((e) => e.id), ...(ws0.lenses ?? []).flatMap((l) => l.entityTypes.map((e) => e.id))])),
           existingRelationTypeIds: Array.from(new Set([...ws0.relationTypes.map((r) => r.id), ...(ws0.lenses ?? []).flatMap((l) => l.relationTypes.map((r) => r.id))])),
           onAfterSk4: (ws) => safeEmit('state_patch', { workspace: ws }),
         });
-        const sk4 = chain.sk4Out!, sk5 = chain.sk5Out!;
+        const sk4 = chain.sk4Out!;
+        const sk5 = chain.sk5Out!;
         const pageUpdate: PageUpdateNotice = { stage: 'studio', summary: `Extracted ${sk4.canonicalNodesCreated} canonical entities & ${sk4.observedTriplesInserted} observed relations into 03 Knowledge Graph.` };
         safeEmit('state_patch', { workspace: { ...(await enrichWorkspaceNonSeedSlices(db, sk5.workspace)), stage: 'studio' } });
         safeEmit('page_update', pageUpdate);
-        const text = isZh
-          ? [`已基于当前聚焦线索完成知识图谱实体抽取与证据审计，并同步至 **03 知识图谱**：`, '', `- **基础图谱实体与关系**：共对齐 **${sk4.canonicalNodesCreated}** 个规范实体节点、**${sk4.mentionsInserted}** 处切片提及与 **${sk4.observedTriplesInserted}** 条观测关系。`, `- **认知审计**：识别 **${sk5.tensionsInferred}** 条跨源张力、**${sk5.hypothesesInferred}** 条因果假设线索与 **${sk5.evidenceGaps.length}** 项证据缺口。`].join('\n')
-          : [`Extracted and audited the knowledge graph from your focused slices and updated **03 Knowledge Graph**:`, '', `- **Shared Base KG**: **${sk4.canonicalNodesCreated}** canonical node(s), **${sk4.mentionsInserted}** grounded mention(s), and **${sk4.observedTriplesInserted}** observed relation(s).`, `- **Epistemic Audit**: **${sk5.tensionsInferred}** cross-source tension(s), **${sk5.hypothesesInferred}** causal hypothesis lead(s), and **${sk5.evidenceGaps.length}** field evidence gap(s).`].join('\n');
+        const text = [
+          isZh
+            ? `已基于当前聚焦线索完成知识图谱实体抽取与证据审计，并同步至 **03 知识图谱**：`
+            : `Extracted and audited the knowledge graph from your focused slices and updated **03 Knowledge Graph**:`,
+          '',
+          ...formatKgBullets(sk4, sk5, isZh),
+        ].join('\n');
         await finalize({ stage: 'studio', activeStageOverride: 'studio', text, pageUpdate });
         return;
       }
 
       // 8. Incremental dimension evolution: SK3 -> SK4(incremental) -> SK5
-      if (request.explicitAction?.kind === 'evolve_ontology' || (!request.explicitAction && allowNlWrites && isOntologyEvolutionPrompt(promptHead) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead))) {
+      if (request.explicitAction?.kind === 'evolve_ontology' || (!request.explicitAction && allowNlWrites
+        && isOntologyEvolutionPrompt(promptHead) && !isDiagnosticOrInterrogativeGraphPrompt(promptHead))) {
         const explicitEvolution: ExplicitEvolutionHint | null = request.explicitAction?.kind === 'evolve_ontology'
           ? {
               entityName: request.explicitAction.entityName ?? null, color: request.explicitAction.color ?? null,
@@ -1789,13 +2133,16 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           await registry.getSkill('ontology-architect').run({ mode: 'evolve_dimension', prompt: llmPrompt, explicitEvolution, messageId: userMsgId }, makeSkillCtx('ontology-architect'));
           return;
         }
-        if (!(await modelRouter.isSlotConfigured('deep_reasoning'))) { await runOnboardingFallback('deep_reasoning'); return; }
-        if (focusedSlices.length > 0 && !(await modelRouter.isSlotConfigured('fast_extract'))) { await runOnboardingFallback('fast_extract'); return; }
+        if (!(await requireSlot('deep_reasoning'))) return;
+        if (focusedSlices.length > 0 && !(await requireSlot('fast_extract'))) return;
         if (signal?.aborted) return;
         const chain = await runKgBuildChain({
           branch: 'evolve_incremental', db, registry, makeCtx: makeSkillCtx, prompt: llmPrompt, messageId: userMsgId,
           explicitEvolution, runKgAndAudit: focusedSlices.length > 0,
-          onAfterSk3: (ws, pu) => { safeEmit('state_patch', { workspace: ws }); safeEmit('page_update', pu); },
+          onAfterSk3: (ws, pu) => {
+            safeEmit('state_patch', { workspace: ws });
+            safeEmit('page_update', pu);
+          },
           onAfterSk4: (ws) => safeEmit('state_patch', { workspace: ws }),
           onAfterSk5: (ws) => safeEmit('state_patch', { workspace: ws }),
         });
@@ -1810,10 +2157,15 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       // 9. Stage 03 Graph governance
       const graphNodeCount = deriveKnowledgeGraph(ws0, true).nodes.length;
       const hasExplicitTarget = /\b(?:nodes?|entities|entity|edges?|links?|relations?|triples?|REL-\d+|TR-\d+|graph)\b|节点|实体|连线|关系|图谱|实线|虚线/i.test(promptHead);
-      const allowGovOnStage = !isExplicitCurateScoperPrompt(promptHead) && (request.stage === 'studio' || request.stage === 'ontology' || (graphNodeCount > 0 && (request.stage !== 'sources' || !isCurationScoperPrompt(promptHead) || hasExplicitTarget)));
+      const allowGovOnStage = !isExplicitCurateScoperPrompt(promptHead) && (request.stage === 'studio' || request.stage === 'ontology' || (graphNodeCount > 0
+        && (request.stage !== 'sources' || !isCurationScoperPrompt(promptHead) || hasExplicitTarget)));
       if (request.explicitAction?.kind === 'curate_graph' || (!request.explicitAction && allowNlWrites && allowGovOnStage && (isGraphGovernancePrompt(request.prompt) || (request.stage === 'studio' && graphNodeCount > 0 && Boolean(selectedItemId) && isDeicticGraphGovernancePrompt(request.prompt, selectedItemId))))) {
-        if (!(await modelRouter.isSlotConfigured('fast_extract'))) { await runOnboardingFallback('fast_extract'); return; }
-        const rawOp = request.explicitAction?.kind === 'curate_graph' ? buildGovernanceHintFromAction(request.explicitAction, request.extraHints.explicitGovernanceExtras, request.prompt, selectedItemId, ws0) : null;
+        if (!(await modelRouter.isSlotConfigured('fast_extract'))) {
+          await runOnboardingFallback('fast_extract');
+          return;
+        }
+        const rawOp = request.explicitAction?.kind === 'curate_graph' ? buildGovernanceHintFromAction(request.explicitAction,
+          request.extraHints.explicitGovernanceExtras, request.prompt, selectedItemId, ws0) : null;
         const complete = isCompleteExplicitGovernanceOp(rawOp);
         const explicitOperation: ExplicitGovernanceOperation | null = complete ? { ...rawOp, reason: rawOp.reason ?? (request.prompt.length > 0 ? llmPrompt : undefined) } : rawOp;
         const targetFb = request.explicitAction?.kind === 'curate_graph' ? (request.explicitAction.targetId ?? rawOp?.targetNodeId ?? rawOp?.targetEdgeId ?? selectedItemId ?? '') : '';
@@ -1822,27 +2174,33 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
         const isSelNode = Boolean(selectedItemId) && ((ws0.canonicalNodes ?? []).some((n) => n.id === selectedItemId) || deriveKnowledgeGraph(ws0, true).nodes.some((n) => n.id === selectedItemId));
         const isSelEdge = Boolean(selectedItemId) && !isSelNode && ws0.relations.some((r) => r.id === selectedItemId);
         let effGovPrompt = rawGovPrompt;
+        const enDeicticHead = `^((?:(?:please\\s{1,4})?(?:(?:can|could|would|will|may)\\s{1,4}you\\s{1,4})?(?:please\\s{1,4})?(?:help\\s{1,4}(?:(?:me|us)\\s{1,4})?(?:to\\s{1,4})?)?)?`;
+        const zhDeicticHead = `^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\\s{0,2})?`;
+        const zhNodeDeictic = `(?:它|(?:这个|那个)(?!\\s{0,2}(?:节点|实体)))`;
+        const zhEdgeDeictic = `(?:它|(?:这条|那条|这个|那个)(?!\\s{0,2}(?:连线|关系|假设|张力|边|三元组)))`;
         if (rawGovPrompt.length <= 300 && isSelNode) {
           effGovPrompt = rawGovPrompt
-            .replace(/^((?:(?:please\s{1,4})?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4})?(?:please\s{1,4})?(?:help\s{1,4}(?:(?:me|us)\s{1,4})?(?:to\s{1,4})?)?)?(?:rename|relabel|retype|reclassify|delete|remove|drop|merge|combine|unify))\s{1,4}(?:it|that)(?=\s{0,4}(?:[.!?。！？]{1,4}$|$)|\s{1,4}(?:to|as|into|with|in|on|under|within|for|from|using|according|please)\b)/i, '$1 this node')
-            .replace(/^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\s{0,2})?(?:把|将))\s{0,2}(?:它|(?:这个|那个)(?!\s{0,2}(?:节点|实体)))\s{0,2}(?:删(?:掉|除|了)|移除|剔除)/, '$1这个节点删除')
-            .replace(/^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\s{0,2})?(?:把|将))\s{0,2}(?:它|(?:这个|那个)(?!\s{0,2}(?:节点|实体)))\s{0,2}(重命名|改名|改类|修改类型|归类|合并|归并)/, '$1这个节点$2')
-            .replace(/^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\s{0,2})?)(?:删(?:掉|除|了)|移除|剔除)\s{0,2}(?:它|(?:这个|那个)(?!\s{0,2}(?:节点|实体)))([.!?。！？]{0,4})$/, '$1删除这个节点$2');
+            .replace(new RegExp(`${enDeicticHead}(?:rename|relabel|retype|reclassify|delete|remove|drop|merge|combine|unify))\\s{1,4}(?:it|that)(?=\\s{0,4}(?:[.!?。！？]{1,4}$|$)|\\s{1,4}(?:to|as|into|with|in|on|under|within|for|from|using|according|please)\\b)`, 'i'), '$1 this node')
+            .replace(new RegExp(`${zhDeicticHead}(?:把|将))\\s{0,2}${zhNodeDeictic}\\s{0,2}(?:删(?:掉|除|了)|移除|剔除)`), '$1这个节点删除')
+            .replace(new RegExp(`${zhDeicticHead}(?:把|将))\\s{0,2}${zhNodeDeictic}\\s{0,2}(重命名|改名|改类|修改类型|归类|合并|归并)`), '$1这个节点$2')
+            .replace(new RegExp(`${zhDeicticHead})(?:删(?:掉|除|了)|移除|剔除)\\s{0,2}${zhNodeDeictic}([.!?。！？]{0,4})$`), '$1删除这个节点$2');
         } else if (rawGovPrompt.length <= 300 && isSelEdge) {
           effGovPrompt = rawGovPrompt
-            .replace(/^((?:(?:please\s{1,4})?(?:(?:can|could|would|will|may)\s{1,4}you\s{1,4})?(?:please\s{1,4})?(?:help\s{1,4}(?:(?:me|us)\s{1,4})?(?:to\s{1,4})?)?)?(?:delete|remove|drop|dismiss|reject|promote|confirm|solidify|verify|mark|set|change))\s{1,4}(?:it|that)(?=\s{0,4}(?:[.!?。！？]{1,4}$|$)|\s{1,4}(?:to|as|into|in|on|under|within|for|with|from|using|according|citing|backed|via|please)\b)/i, '$1 this edge')
-            .replace(/^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\s{0,2})?(?:把|将))\s{0,2}(?:它|(?:这条|那条|这个|那个)(?!\s{0,2}(?:连线|关系|假设|张力|边|三元组)))\s{0,2}(?:删(?:掉|除|了)|移除|剔除|忽略|驳回)/, '$1这条连线删除')
-            .replace(/^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\s{0,2})?(?:把|将))\s{0,2}(?:它|(?:这条|那条|这个|那个)(?!\s{0,2}(?:连线|关系|假设|张力|边|三元组)))\s{0,2}(转为|改为|设为|标为|标记为|升格为|采信为|确认为)/, '$1这条连线$2')
-            .replace(/^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\s{0,2})?)(?:删(?:掉|除|了)|移除|剔除|忽略|驳回)\s{0,2}(?:它|(?:这条|那条|这个|那个)(?!\s{0,2}(?:连线|关系|假设|张力|边|三元组)))([.!?。！？]{0,4})$/, '$1删除这条连线$2')
-            .replace(/^((?:(?:请)?(?:能否|可以|能不能|可不可以|麻烦|劳驾|能|能够)?(?:请)?(?:帮我|替我)?\s{0,2})?)(采信|确认|升格)(?:一下)?\s{0,2}(?:它|当前|选中|所选|(?:这条|这根|这段|那条|那根|那段|这个|那个)(?!\s{0,2}(?:连线|关系|假设|张力|边|三元组)))(?:吗)?([.!?。！？]{0,4})$/, '$1$2这条连线$3');
+            .replace(new RegExp(`${enDeicticHead}(?:delete|remove|drop|dismiss|reject|promote|confirm|solidify|verify|mark|set|change))\\s{1,4}(?:it|that)(?=\\s{0,4}(?:[.!?。！？]{1,4}$|$)|\\s{1,4}(?:to|as|into|in|on|under|within|for|with|from|using|according|citing|backed|via|please)\\b)`, 'i'), '$1 this edge')
+            .replace(new RegExp(`${zhDeicticHead}(?:把|将))\\s{0,2}${zhEdgeDeictic}\\s{0,2}(?:删(?:掉|除|了)|移除|剔除|忽略|驳回)`), '$1这条连线删除')
+            .replace(new RegExp(`${zhDeicticHead}(?:把|将))\\s{0,2}${zhEdgeDeictic}\\s{0,2}(转为|改为|设为|标为|标记为|升格为|采信为|确认为)`), '$1这条连线$2')
+            .replace(new RegExp(`${zhDeicticHead})(?:删(?:掉|除|了)|移除|剔除|忽略|驳回)\\s{0,2}${zhEdgeDeictic}([.!?。！？]{0,4})$`), '$1删除这条连线$2')
+            .replace(new RegExp(`${zhDeicticHead})(采信|确认|升格)(?:一下)?\\s{0,2}(?:它|当前|选中|所选|(?:这条|这根|这段|那条|那根|那段|这个|那个)(?!\\s{0,2}(?:连线|关系|假设|张力|边|三元组)))(?:吗)?([.!?。！？]{0,4})$`), '$1$2这条连线$3');
         }
         const curatorPrompt = complete ? undefined
           : explicitOperation && request.explicitAction?.kind === 'curate_graph' ? `${effGovPrompt} [Explicit governance target: operation=${explicitOperation.operationKind}, targetId=${targetFb}]`.trim()
             : deicticRetype ? `Reclassify this node to "${deicticRetype}". ${effGovPrompt}`
               : request.prompt.length > 0 ? effGovPrompt : undefined;
-        safeEmit('step_plan', { steps: ['Loading governed Stage 03 knowledge graph & ontology pool…', 'Compiling natural-language graph governance instruction…', 'Recording researcher graph confirmations & syncing base graph…'], skillChain: ['graph-curator'] });
+        safeEmit('step_plan', { steps: ['Loading governed Stage 03 knowledge graph & ontology pool…',
+          'Compiling natural-language graph governance instruction…', 'Recording researcher graph confirmations & syncing base graph…'],
+          skillChain: ['graph-curator'] });
         const out = await registry.getSkill('graph-curator').run({ prompt: curatorPrompt, selectedGraphItemId: rawOp?.targetNodeId ?? rawOp?.targetEdgeId ?? selectedItemId, explicitOperation, messageId: userMsgId }, makeSkillCtx('graph-curator'));
-        safeEmit('state_patch', { workspace: await enrichWorkspaceNonSeedSlices(db, out.workspace) });
+        await emitEnrichedPatch(out.workspace);
         if (out.pageUpdate !== null) safeEmit('page_update', out.pageUpdate);
         await finalize({ stage: 'studio', text: out.replyText, actions: out.actions, pageUpdate: out.pageUpdate });
         return;
@@ -1857,7 +2215,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           if (request.stage !== 'ontology') actions.push({ id: 'act-discuss-goto-ontology', label: isZh ? '前往 02 Ontology' : 'Open 02 Ontology', actionType: 'goto_stage', payload: 'ontology' });
         } else if (!ws0.ontologyColdStart) {
           if (request.stage === 'sources') actions.push({ id: 'act-discuss-goto-ontology', label: isZh ? '查看 02 本体透镜' : 'Open 02 Ontology', actionType: 'goto_stage', payload: 'ontology' });
-          if (request.stage !== 'studio' && graphNodeCount > 0) actions.push({ id: 'act-discuss-goto-studio', label: isZh ? '查看 03 知识图谱' : 'Open 03 Graph', actionType: 'goto_stage', payload: 'studio' });
+          if (request.stage !== 'studio' && graphNodeCount > 0) actions.push({ id: 'act-discuss-goto-studio',
+            label: isZh ? '查看 03 知识图谱' : 'Open 03 Graph', actionType: 'goto_stage', payload: 'studio' });
         }
         const hasDeep = await modelRouter.isSlotConfigured('deep_reasoning');
         const hasFast = !hasDeep && (await modelRouter.isSlotConfigured('fast_extract'));
@@ -1876,7 +2235,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           await finalize({ stage: request.stage, text, actions });
           return;
         }
-        safeEmit('step_plan', { steps: isZh ? ['读取当前课题文献与证据切片上下文…', '结合方法论与本体视角推演研究方案建议…'] : ['Reading current project sources, slices & ontology state…', 'Synthesizing Co-Investigator methodological & research plan response…'], skillChain: ['co-investigator'] });
+        safeEmit('step_plan', { steps: isZh ? ['读取当前课题文献与证据切片上下文…', '结合方法论与本体视角推演研究方案建议…'] : ['Reading current project sources, slices & ontology state…',
+          'Synthesizing Co-Investigator methodological & research plan response…'], skillChain: ['co-investigator'] });
         emitStepProgress(isZh ? '结合当前证据切片组织研究方案讨论…' : 'Synthesizing Co-Investigator research plan discussion…', 'co-investigator');
         const srcMap = new Map(ws0.sources.map((s) => [s.id, s]));
         const stats = { table: 0, formula: 0, figure: 0, prose: 0 };
@@ -1892,7 +2252,12 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
         const sampled: typeof pool = [];
         for (let r = 0; sampled.length < 18; r++) {
           let added = false;
-          for (const b of buckets.values()) if (r < b.length && sampled.length < 18) { sampled.push(b[r]!); added = true; }
+          for (const b of buckets.values()) {
+            if (r < b.length && sampled.length < 18) {
+              sampled.push(b[r]!);
+              added = true;
+            }
+          }
           if (!added) break;
         }
         const generated = await modelRouter.generateStructured({
@@ -1925,33 +2290,44 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       const targetsGraph = /\b(?:knowledge\s+graph|subgraph|graph)\b|图谱/i.test(promptHead);
       const shouldAudit = request.explicitAction?.kind === 'run_epistemic_audit' || (!request.explicitAction && (
         (request.stage === 'studio' && (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead))) ||
-        ((request.stage === 'ontology' || request.stage === 'synthesis') && (isEpistemicAuditPrompt(promptHead) || isDiagnosticOrInterrogativeGraphPrompt(promptHead)) && (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead))) ||
-        (request.stage === 'sources' && graphNodeCount > 0 && isEpistemicAuditPrompt(promptHead) && (targetsGraph || (!isCurationScoperPrompt(promptHead) && (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead)))))
+        ((request.stage === 'ontology' || request.stage === 'synthesis') && (isEpistemicAuditPrompt(promptHead)
+          || isDiagnosticOrInterrogativeGraphPrompt(promptHead)) && (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead))) ||
+        (request.stage === 'sources' && graphNodeCount > 0 && isEpistemicAuditPrompt(promptHead) && (targetsGraph
+          || (!isCurationScoperPrompt(promptHead) && (!allowNlWrites || !isExplicitCurateScoperPrompt(promptHead)))))
       ));
       if (shouldAudit) {
-        if (!(await modelRouter.isSlotConfigured('deep_reasoning'))) { await runOnboardingFallback('deep_reasoning'); return; }
-        safeEmit('step_plan', { steps: ['Loading governed base graph, slices & staged field presets…', 'Auditing cross-source contradictions, causal hypotheses & field blind spots…', 'Validating inferred leads against schema bounds & researcher confirmations…'], skillChain: ['epistemic-auditor'] });
+        if (!(await requireSlot('deep_reasoning'))) return;
+        safeEmit('step_plan', { steps: ['Loading governed base graph, slices & staged field presets…',
+          'Auditing cross-source contradictions, causal hypotheses & field blind spots…', 'Validating inferred leads against schema bounds & researcher confirmations…'],
+          skillChain: ['epistemic-auditor'] });
         const out = await registry.getSkill('epistemic-auditor').run({
           prompt: llmPrompt, focusItemId: selectedItemId, messageId: userMsgId,
           readOnly: !allowNlWrites || (request.explicitAction?.kind !== 'run_epistemic_audit' && !requestsGraphAudit(promptHead)),
         }, makeSkillCtx('epistemic-auditor'));
-        safeEmit('state_patch', { workspace: await enrichWorkspaceNonSeedSlices(db, out.workspace) });
+        await emitEnrichedPatch(out.workspace);
         safeEmit('page_update', out.pageUpdate);
         await finalize({ stage: out.pageUpdate.stage, text: out.replyText, actions: out.actions, pageUpdate: out.pageUpdate });
         return;
       }
 
-      if ((request.stage === 'ontology' || request.stage === 'synthesis') && (!allowNlWrites || !isCurationScoperPrompt(promptHead))) { await runCoInvestigator(); return; }
-      if (request.stage === 'sources' && !request.explicitAction && (turnPolicy.reason === 'negated_directive' || turnPolicy.reason === 'conditional_or_deferred' || turnPolicy.reason === 'report_explanation' || (!isPureRestoreAllPrompt(request.prompt) && !isExplicitCurateScoperPrompt(promptHead) && isCoInvestigatorDiscussionPrompt(promptHead)))) {
+      if ((request.stage === 'ontology' || request.stage === 'synthesis') && (!allowNlWrites || !isCurationScoperPrompt(promptHead))) {
+        await runCoInvestigator();
+        return;
+      }
+      if (request.stage === 'sources' && !request.explicitAction && (turnPolicy.reason === 'negated_directive' || turnPolicy.reason === 'conditional_or_deferred' || turnPolicy.reason === 'report_explanation' || (!isPureRestoreAllPrompt(request.prompt)
+        && !isExplicitCurateScoperPrompt(promptHead) && isCoInvestigatorDiscussionPrompt(promptHead)))) {
         await runCoInvestigator();
         return;
       }
 
       // 11. Stage 01 curation scoping
       const isRestoreAll = isPureRestoreAllPrompt(request.prompt);
-      if (!isRestoreAll && !(await modelRouter.isSlotConfigured('fast_extract'))) { await runOnboardingFallback('fast_extract'); return; }
-      safeEmit('step_plan', { steps: isRestoreAll ? ['Restoring all Stage 01 sources and slices into active scope…'] : ['Compiling natural-language Stage 01 curation scope…', 'Executing hybrid multi-dimensional + pgvector cosine slice search…'], skillChain: ['curation-scoper'] });
-      const scoperOut = await registry.getSkill('curation-scoper').run(isRestoreAll ? { prompt: null, explicitFilters: { mode: 'reset_all' }, persistMessage: false } : { prompt: llmPrompt, persistMessage: false }, makeSkillCtx('curation-scoper'));
+      if (!isRestoreAll && !(await requireSlot('fast_extract'))) return;
+      safeEmit('step_plan', { steps: isRestoreAll ? ['Restoring all Stage 01 sources and slices into active scope…'] : ['Compiling natural-language Stage 01 curation scope…',
+        'Executing hybrid multi-dimensional + pgvector cosine slice search…'], skillChain: ['curation-scoper'] });
+      const scoperOut = await registry.getSkill('curation-scoper').run(isRestoreAll ? { prompt: null,
+        explicitFilters: { mode: 'reset_all' }, persistMessage: false } : { prompt: llmPrompt, persistMessage: false },
+        makeSkillCtx('curation-scoper'));
       let rawWs = scoperOut.workspace;
       if (request.stage !== 'sources' || rawWs.stage !== 'sources') {
         await db.update(schema.projects).set({ activeStage: 'sources' }).where(eq(schema.projects.id, projectId));
@@ -1962,14 +2338,30 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       await finalize({ stage: scoperOut.pageUpdate.stage, text: scoperOut.assistantMessage.text, actions: scoperOut.assistantMessage.actions ?? null, pageUpdate: scoperOut.pageUpdate });
     } catch (err: unknown) {
       if (signal?.aborted) return;
-      if (err instanceof ModelNotConfiguredError) { await runOnboardingFallback(err.slot); return; }
-      if (err instanceof CurateFirstGateError) { await handleCurateFirstBlocked(err); return; }
-      if (err instanceof OntologyValidationError) { await finalize({ stage: 'ontology', text: err.message }); return; }
-      if (err instanceof LensNotFoundError) { await finalize({ stage: request.stage, text: err.message }); return; }
+      if (err instanceof ModelNotConfiguredError) {
+        await runOnboardingFallback(err.slot);
+        return;
+      }
+      if (err instanceof CurateFirstGateError) {
+        await handleCurateFirstBlocked(err);
+        return;
+      }
+      if (err instanceof OntologyValidationError) {
+        await finalize({ stage: 'ontology', text: err.message });
+        return;
+      }
+      if (err instanceof LensNotFoundError) {
+        await finalize({ stage: request.stage, text: err.message });
+        return;
+      }
       const errMessage = scrubSafeErrorMessage(err instanceof Error ? err.message : undefined, 'An unexpected error occurred during Sidekick execution.');
       const errCode = isPlainObject(err) && typeof err.code === 'string' ? err.code : 'SIDEKICK_EXECUTION_ERROR';
       let modelStatus: ModelOnboardingStatus | undefined;
-      try { modelStatus = await modelRouter.getOnboardingStatus(); } catch { modelStatus = undefined; }
+      try {
+        modelStatus = await modelRouter.getOnboardingStatus();
+      } catch {
+        modelStatus = undefined;
+      }
       safeEmit('error', { code: errCode, message: errMessage, ...(modelStatus ? { modelStatus } : {}) });
     }
   }
@@ -1981,7 +2373,9 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const nextTail = prevTail.then(() => gate, () => gate);
     projectTurnQueues.set(projectId, nextTail);
-    void nextTail.finally(() => { if (projectTurnQueues.get(projectId) === nextTail) projectTurnQueues.delete(projectId); });
+    void nextTail.finally(() => {
+      if (projectTurnQueues.get(projectId) === nextTail) projectTurnQueues.delete(projectId);
+    });
     try {
       if (signal?.aborted) return;
       await waitForTurnOrAbort(prevTail, signal);

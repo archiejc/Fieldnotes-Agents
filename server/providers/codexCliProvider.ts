@@ -281,8 +281,14 @@ export class CodexCliProviderAdapter {
           /(?:unknown\s+(?:config\s+)?(?:field|key)|unrecognized\s+(?:option|argument|key)|unexpected\s+argument|invalid\s+(?:config|configuration|toml|value)|failed\s+to\s+parse|unsupported\s+(?:config|option|flag))|\b(?:features\.apps|approval_policy)\b/i.test(msg)
         ) {
           let degraded = false;
-          if (/\bfeatures\.apps\b/i.test(msg) && includeDisableApps) { includeDisableApps = false; degraded = true; }
-          if (/\bapproval_policy\b/i.test(msg) && includeApprovalNever) { includeApprovalNever = false; degraded = true; }
+          if (/\bfeatures\.apps\b/i.test(msg) && includeDisableApps) {
+            includeDisableApps = false;
+            degraded = true;
+          }
+          if (/\bapproval_policy\b/i.test(msg) && includeApprovalNever) {
+            includeApprovalNever = false;
+            degraded = true;
+          }
           if (degraded) continue;
         }
         if (this.isUnsupportedReasoningEffortError(msg)) {
@@ -480,10 +486,27 @@ export class CodexCliProviderAdapter {
 
     const status = await this.getStatus();
     if (!status.installed) {
-      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [] });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: status.statusText,
+        errorKind: 'network_unreachable',
+        serviceReachable: false,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
+      });
     }
     if (!status.loggedIn) {
-      return buildTestResponse({ ...base, ok: false, message: `${status.statusText} (${status.loginHint})`, error: status.statusText, errorKind: 'cli_not_logged_in', serviceReachable: true, effectiveModel: null });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: `${status.statusText} (${status.loginHint})`,
+        error: status.statusText,
+        errorKind: 'cli_not_logged_in',
+        serviceReachable: true,
+        effectiveModel: null,
+      });
     }
 
     try {

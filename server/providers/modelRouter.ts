@@ -249,10 +249,11 @@ export function eligibleSlotsForProviderKind(kind: ProviderKind): TaskModelSlot[
 function assertSlotCompatibleWithKind(slot: TaskModelSlot, kind: ProviderKind, label: string): void {
   const eligible = eligibleSlotsForProviderKind(kind);
   if (eligible.includes(slot)) return;
-  throw new InvalidSlotBindingError(
+  throw slotErr(
     kind === 'local_deterministic'
       ? `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". Local deterministic embeddings only support the "embedding" slot.`
-      : `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". CLI providers (${kind}) support text-only reasoning slots (${eligible.join(', ')}); use Gemini or an OpenAI-compatible provider for "${slot}".`,
+      : `Provider "${label}" (${kind}) cannot be bound to slot "${slot}". `
+        + `CLI providers (${kind}) support text-only reasoning slots (${eligible.join(', ')}); use Gemini or an OpenAI-compatible provider for "${slot}".`,
   );
 }
 
@@ -474,6 +475,10 @@ async function upsertBindingSql(tx: DbTx, slot: TaskModelSlot, providerId: strin
   });
 }
 
+const slotErr = (msg: string, status = 400, code?: string) => new InvalidSlotBindingError(msg, status, code);
+const byProfileId = (id: string) => eq(schema.providerProfiles.id, id);
+const LOCAL_TMO = DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC;
+const LOCAL_EMB = LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID;
 export class ModelRouter implements ManageableModelRouter {
   private readonly db: AppDatabase;
   private readonly cryptoOptions: SecretCryptoOptions;
@@ -490,6 +495,17 @@ export class ModelRouter implements ManageableModelRouter {
   private readonly enableLocalEmbeddingFallback: boolean;
   private readonly getParserStatus?: (opts?: ParserStatusProbeOptions) => Promise<ParserServiceStatus>;
   private readonly beforeCommitHook?: (info: { op: string }) => Promise<void> | void;
+  private selectProfiles = () => this.db.select().from(schema.providerProfiles);
+  private selectBindings = () => this.db.select().from(schema.taskModelBindings);
+  private requireId(id: string): string {
+    const c = id.trim();
+    if (!c) throw slotErr('Provider ID is required.', 400);
+    return c;
+  }
+  private finishMutation() {
+    this.invalidateProbeCaches();
+    return this.getOnboardingStatus();
+  }
   private readonly singleFlights = new Map<string, { promise: Promise<unknown>; settled: boolean }>();
   private readonly inflightParserAlignments = new Map<string, Promise<{ parserService?: ParserServiceStatus; parserProbeError: string | null }>>();
   private readonly testLedger = new Map<string, TestLedgerEntry>();
@@ -564,8 +580,8 @@ export class ModelRouter implements ManageableModelRouter {
     const readEpoch = this.healthDbSnapshotEpoch;
     try {
       const [providerRows, bindingRows, slotModes] = await Promise.all([
-        this.db.select().from(schema.providerProfiles),
-        this.db.select().from(schema.taskModelBindings),
+        this.selectProfiles(),
+        this.selectBindings(),
         this.readSlotModes(),
       ]);
       if (seq === this.healthDbRefreshSeq && this.healthDbMutationsInFlight === 0 && this.healthDbSnapshotEpoch === readEpoch) {
@@ -780,7 +796,39 @@ export class ModelRouter implements ManageableModelRouter {
     }
   }
 
-  private evaluateLedger(p: { kind: ProviderKind; endpoint: string | null; credFingerprint: string; modelId: string | null; capGroup: 'text' | 'embedding' }): { failedEntry: TestLedgerEntry | null; passedEntry: TestLedgerEntry | null } {
+  private hasExplicitNonLegacyBinding(
+    bindings: ReadonlyArray<{ providerId: string }>,
+    rawMap: Map<string, ProviderRow>,
+  ): boolean {
+    return bindings.some((b) => {
+      const p = rawMap.get(b.providerId);
+      return Boolean(p && !isLegacyRemovedProviderKind(p.kind));
+    });
+  }
+
+  private targetTimeoutMs(target: ResolvedSlotTarget): number | undefined {
+    return target.extraConfig.timeoutSec
+      ? normalizeLocalTimeoutSec(target.extraConfig.timeoutSec, LOCAL_TMO) * 1000
+      : undefined;
+  }
+
+  private createOpenAiTargetAdapter(target: ResolvedSlotTarget, timeoutMs?: number) {
+    return this.openaiAdapter({
+      apiKey: target.apiKey,
+      baseUrl: target.baseUrl,
+      headers: target.extraConfig.headers,
+      ...(timeoutMs ? { timeoutMs } : {}),
+      ...(target.providerKind === 'pi_cli' && this.localFetchFn ? { fetchFn: this.localFetchFn } : {}),
+    });
+  }
+
+  private evaluateLedger(p: {
+    kind: ProviderKind;
+    endpoint: string | null;
+    credFingerprint: string;
+    modelId: string | null;
+    capGroup: 'text' | 'embedding';
+  }): { failedEntry: TestLedgerEntry | null; passedEntry: TestLedgerEntry | null } {
     const nowMs = Date.now();
     this.pruneTestLedger(nowMs);
     const get = (k: string) => {
@@ -790,12 +838,20 @@ export class ModelRouter implements ManageableModelRouter {
       return undefined;
     };
     const baseFail = get(this.ledgerKey('base', p.kind, p.endpoint ?? '', p.credFingerprint));
-    const modelEntry = get(this.ledgerKey('model', p.kind, p.endpoint ?? '', p.credFingerprint, normalizeModelToken(p.modelId), p.capGroup));
-    const baseCap = !isExplicitModelToken(p.modelId) ? get(this.ledgerKey('base_cap', p.kind, p.endpoint ?? '', p.credFingerprint, p.capGroup)) : undefined;
+    const modelEntry = get(
+      this.ledgerKey('model', p.kind, p.endpoint ?? '', p.credFingerprint, normalizeModelToken(p.modelId), p.capGroup),
+    );
+    const baseCap = !isExplicitModelToken(p.modelId)
+      ? get(this.ledgerKey('base_cap', p.kind, p.endpoint ?? '', p.credFingerprint, p.capGroup))
+      : undefined;
     if (modelEntry && !modelEntry.ok) return { failedEntry: modelEntry, passedEntry: null };
     if (baseFail && !baseFail.ok) {
-      if (modelEntry?.ok && modelEntry.checkedAtMs > baseFail.checkedAtMs) return { failedEntry: null, passedEntry: modelEntry };
-      if (baseCap?.ok && baseCap.checkedAtMs > baseFail.checkedAtMs) return { failedEntry: null, passedEntry: baseCap };
+      if (modelEntry?.ok && modelEntry.checkedAtMs > baseFail.checkedAtMs) {
+        return { failedEntry: null, passedEntry: modelEntry };
+      }
+      if (baseCap?.ok && baseCap.checkedAtMs > baseFail.checkedAtMs) {
+        return { failedEntry: null, passedEntry: baseCap };
+      }
       return { failedEntry: baseFail, passedEntry: null };
     }
     return { failedEntry: null, passedEntry: modelEntry?.ok ? modelEntry : baseCap?.ok ? baseCap : null };
@@ -803,7 +859,7 @@ export class ModelRouter implements ManageableModelRouter {
 
   private assertSameInstance(fresh: ProviderRow, initialToken: string | null, initialCreatedMs: number | null, message: string, code: string): void {
     const same = initialToken !== null ? instanceTokenOf(parseExtra(fresh.extraConfigJson)) === initialToken : fresh.createdAt.getTime() === initialCreatedMs;
-    if (!same) throw new InvalidSlotBindingError(message, 409, code);
+    if (!same) throw slotErr(message, 409, code);
   }
 
   private hasDbProof(p: { row: ProviderRow | undefined; kind: ProviderKind; baseUrl: string | null; credVer: number; modelId: string | null; capGroup: 'text' | 'embedding'; unchanged: boolean }): boolean {
@@ -888,19 +944,26 @@ export class ModelRouter implements ManageableModelRouter {
     for (const target of params.targets) {
       const ledger = this.evaluateLedger({ kind: params.kind, endpoint, credFingerprint: credFp, modelId: target.modelId, capGroup: target.capGroup });
       if (ledger.failedEntry) {
-        throw new InvalidSlotBindingError(`${params.contextLabel}: ${ledger.failedEntry.message}`, 400, 'PROVIDER_VERIFICATION_FAILED');
+        throw slotErr(`${params.contextLabel}: ${ledger.failedEntry.message}`, 400, 'PROVIDER_VERIFICATION_FAILED');
       }
-      if (this.hasDbProof({ row: params.existingRow, kind: params.kind, baseUrl: params.baseUrl, credVer: params.credVersion, modelId: target.modelId, capGroup: target.capGroup, unchanged: params.configUnchanged })) {
+      if (this.hasDbProof({ row: params.existingRow, kind: params.kind, baseUrl: params.baseUrl, credVer: params.credVersion,
+        modelId: target.modelId, capGroup: target.capGroup, unchanged: params.configUnchanged })) {
         continue;
       }
       if (ledger.passedEntry) {
         const entryGrp = ledger.passedEntry.capability === 'embedding' ? 'embedding' : 'text';
         if (entryGrp !== target.capGroup) {
-          throw new InvalidSlotBindingError(`${params.contextLabel} model "${target.modelId ?? 'default'}" to slot "${target.slot}": model capability "${ledger.passedEntry.capability}" is incompatible with "${target.slot}".`, 400, 'PROVIDER_VERIFICATION_FAILED');
+          throw slotErr(
+            `${params.contextLabel} model "${target.modelId ?? 'default'}" to slot "${target.slot}": `
+              + `model capability "${ledger.passedEntry.capability}" is incompatible with "${target.slot}".`,
+            400, 'PROVIDER_VERIFICATION_FAILED',
+          );
         }
         outcomes.push({
           requestedModel: target.modelId,
-          res: { ok: true, latencyMs: 1, message: ledger.passedEntry.message, capability: ledger.passedEntry.capability, requestedModel: target.modelId, effectiveModel: ledger.passedEntry.effectiveModel ?? target.modelId, downgradeReason: ledger.passedEntry.downgradeReason },
+          res: { ok: true, latencyMs: 1, message: ledger.passedEntry.message, capability: ledger.passedEntry.capability,
+            requestedModel: target.modelId, effectiveModel: ledger.passedEntry.effectiveModel ?? target.modelId,
+            downgradeReason: ledger.passedEntry.downgradeReason },
         });
         continue;
       }
@@ -916,11 +979,15 @@ export class ModelRouter implements ManageableModelRouter {
           this.recordTestLedgerResult({ kind: params.kind, endpoint, credFingerprint: credFp, requestedModel: target.modelId, result: probeRes });
         }
         if (!probeRes.ok) {
-          throw new InvalidSlotBindingError(`${params.contextLabel}: ${probeRes.error || probeRes.message}`, 400, 'PROVIDER_VERIFICATION_FAILED');
+          throw slotErr(`${params.contextLabel}: ${probeRes.error || probeRes.message}`, 400, 'PROVIDER_VERIFICATION_FAILED');
         }
         const actualGrp = probeRes.capability === 'embedding' ? 'embedding' : 'text';
         if (actualGrp !== target.capGroup) {
-          throw new InvalidSlotBindingError(`${params.contextLabel} model "${target.modelId ?? 'default'}" to slot "${target.slot}": model capability "${probeRes.capability ?? actualGrp}" is incompatible with "${target.slot}".`, 400, 'PROVIDER_VERIFICATION_FAILED');
+          throw slotErr(
+            `${params.contextLabel} model "${target.modelId ?? 'default'}" to slot "${target.slot}": `
+              + `model capability "${probeRes.capability ?? actualGrp}" is incompatible with "${target.slot}".`,
+            400, 'PROVIDER_VERIFICATION_FAILED',
+          );
         }
         outcomes.push({ requestedModel: target.modelId, res: probeRes });
       }
@@ -948,7 +1015,7 @@ export class ModelRouter implements ManageableModelRouter {
 
   private toProviderProfileDTO(row: ProviderRow): ProviderProfileDTO {
     const extra = parseExtra(row.extraConfigJson);
-    const timeoutSec = extra.timeoutSec !== undefined ? normalizeLocalTimeoutSec(extra.timeoutSec) : row.kind === 'pi_cli' ? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC : undefined;
+    const timeoutSec = extra.timeoutSec !== undefined ? normalizeLocalTimeoutSec(extra.timeoutSec) : row.kind === 'pi_cli' ? LOCAL_TMO : undefined;
     const credOrigin = row.apiKeyEncrypted || hasAuthHeaders(extra.headers) ? this.credOriginOf(row) : (extra.credentialOrigin ?? null);
     const d = extra.unverifiedDraft ?? null;
     const unverifiedDraft: ProviderUnverifiedDraftSummary | null = d ? {
@@ -963,7 +1030,8 @@ export class ModelRouter implements ManageableModelRouter {
       id: row.id, kind: row.kind, label: row.label, baseUrl: row.baseUrl ?? null,
       hasApiKey: Boolean(row.apiKeyEncrypted), maskedApiKey: row.apiKeyHint ?? null, defaultModel: row.defaultModel ?? null,
       ...(timeoutSec !== undefined ? { timeoutSec } : {}),
-      extraConfig: { ...(extra.project ? { project: extra.project } : {}), ...(extra.location ? { location: extra.location } : {}), ...(timeoutSec !== undefined ? { timeoutSec } : {}), hasCredentialsJson: Boolean(extra.credentialsJsonEncrypted) },
+      extraConfig: { ...(extra.project ? { project: extra.project } : {}), ...(extra.location ? { location: extra.location } : {}),
+        ...(timeoutSec !== undefined ? { timeoutSec } : {}), hasCredentialsJson: Boolean(extra.credentialsJsonEncrypted) },
       enabled: row.enabled, eligibleSlots: eligibleSlotsForProviderKind(row.kind),
       lastTestedAt: row.lastTestedAt ? row.lastTestedAt.toISOString() : null, lastTestOk: row.lastTestOk ?? null,
       credentialOrigin: credOrigin, configVersion: this.configVerOf(row), credentialVersion: this.credVerOf(row),
@@ -981,11 +1049,19 @@ export class ModelRouter implements ManageableModelRouter {
   private resolveEnvFallbackTarget(slot: TaskModelSlot): ResolvedSlotTarget | null {
     if (!this.enableEnvFallback) return null;
     const env = this.getEnvDetection();
-    const mk = (kind: 'gemini_api' | 'vertex_adc' | 'openai_compatible', label: string, baseUrl: string | null, apiKey: string | null, extraConfig: ResolvedSlotTarget['extraConfig'] = {}): ResolvedSlotTarget => ({
+    const mk = (kind: 'gemini_api' | 'vertex_adc' | 'openai_compatible', label: string, baseUrl: string | null,
+      apiKey: string | null, extraConfig: ResolvedSlotTarget['extraConfig'] = {}): ResolvedSlotTarget => ({
       providerId: `env:${kind}`, providerKind: kind, providerLabel: label, modelId: defaultEnvModelForSlot(kind, slot), baseUrl, apiKey, extraConfig,
     });
-    if (env.geminiApiKey) return mk('gemini_api', 'Environment GEMINI_API_KEY', this.envSource.GEMINI_BASE_URL?.trim() || null, (isRealEnvApiKey(this.envSource.GEMINI_API_KEY) ? this.envSource.GEMINI_API_KEY : this.envSource.GOOGLE_API_KEY)?.trim() ?? '');
-    if (env.vertexAdc) return mk('vertex_adc', 'Environment Vertex AI ADC', null, null, { project: this.envSource.GOOGLE_CLOUD_PROJECT?.trim() || this.envSource.GCLOUD_PROJECT?.trim(), location: this.envSource.GOOGLE_CLOUD_LOCATION?.trim() || 'us-central1' });
+    if (env.geminiApiKey) {
+      const key = (isRealEnvApiKey(this.envSource.GEMINI_API_KEY) ? this.envSource.GEMINI_API_KEY : this.envSource.GOOGLE_API_KEY)?.trim() ?? '';
+      return mk('gemini_api', 'Environment GEMINI_API_KEY', this.envSource.GEMINI_BASE_URL?.trim() || null, key);
+    }
+    if (env.vertexAdc) {
+      const project = this.envSource.GOOGLE_CLOUD_PROJECT?.trim() || this.envSource.GCLOUD_PROJECT?.trim();
+      const location = this.envSource.GOOGLE_CLOUD_LOCATION?.trim() || 'us-central1';
+      return mk('vertex_adc', 'Environment Vertex AI ADC', null, null, { project, location });
+    }
     if (env.openaiApiKey) return mk('openai_compatible', 'Environment OPENAI_API_KEY', this.envSource.OPENAI_BASE_URL?.trim() || null, this.envSource.OPENAI_API_KEY!.trim());
     return null;
   }
@@ -1041,8 +1117,8 @@ export class ModelRouter implements ManageableModelRouter {
 
   private async resolveSlotTarget(slot: TaskModelSlot): Promise<ResolvedSlotTarget | null> {
     const [bindingRows, providerRows, slotModes] = await Promise.all([
-      this.db.select().from(schema.taskModelBindings).where(eq(schema.taskModelBindings.slot, slot)),
-      this.db.select().from(schema.providerProfiles),
+      this.selectBindings().where(eq(schema.taskModelBindings.slot, slot)),
+      this.selectProfiles(),
       this.readSlotModes(),
     ]);
     if (slotModes[slot] === 'disabled') return null;
@@ -1055,7 +1131,7 @@ export class ModelRouter implements ManageableModelRouter {
       const provider = active.find((p) => p.id === binding.providerId);
       if (!provider || !provider.enabled || !binding.modelId.trim() || !eligibleSlotsForProviderKind(provider.kind).includes(slot)) return null;
       const rawExtra = parseExtra(provider.extraConfigJson);
-      const timeoutSec = rawExtra.timeoutSec !== undefined ? normalizeLocalTimeoutSec(rawExtra.timeoutSec) : provider.kind === 'pi_cli' ? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC : undefined;
+      const timeoutSec = rawExtra.timeoutSec !== undefined ? normalizeLocalTimeoutSec(rawExtra.timeoutSec) : provider.kind === 'pi_cli' ? LOCAL_TMO : undefined;
 
       if (provider.kind === 'codex_cli') {
         const s = await this.getCodexCliStatus();
@@ -1071,14 +1147,16 @@ export class ModelRouter implements ManageableModelRouter {
         const h = await detectCliHarness('pi', this.getCliOptions({ localBaseUrl: effectiveUrl, localApiKey: localKey }));
         if (!h.installed || !h.loggedIn || !h.ready) return null;
         const modelId = binding.modelId.trim() !== 'default' ? binding.modelId.trim() : provider.defaultModel?.trim() || h.availableModels?.[0] || autoConfig.defaultModel || 'default';
-        return { providerId: provider.id, providerKind: 'pi_cli', providerLabel: provider.label, modelId, baseUrl: effectiveUrl, apiKey: localKey, extraConfig: { headers: localHeaders, timeoutSec: timeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC } };
+        return { providerId: provider.id, providerKind: 'pi_cli', providerLabel: provider.label, modelId, baseUrl: effectiveUrl,
+          apiKey: localKey, extraConfig: { headers: localHeaders, timeoutSec: timeoutSec ?? LOCAL_TMO } };
       } else if (isCliProviderKind(provider.kind)) {
         const h = await detectCliHarness(harnessIdForProviderKind(provider.kind), this.getCliOptions());
         if (!h.installed || !h.loggedIn || !h.ready) return null;
       }
 
       if (provider.kind === 'local_deterministic') {
-        return { providerId: provider.id, providerKind: 'local_deterministic', providerLabel: provider.label, modelId: binding.modelId.trim() || LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID, baseUrl: null, apiKey: null, extraConfig: {} };
+        return { providerId: provider.id, providerKind: 'local_deterministic', providerLabel: provider.label, modelId: binding.modelId.trim()
+          || LOCAL_EMB, baseUrl: null, apiKey: null, extraConfig: {} };
       }
       const storedKey = this.resolveStoredApiKey(provider, provider.kind, provider.baseUrl);
       const apiKey = storedKey ?? (provider.kind === 'gemini_api' && !provider.baseUrl?.trim() ? this.getEnvGeminiApiKey() : null);
@@ -1095,8 +1173,8 @@ export class ModelRouter implements ManageableModelRouter {
       };
     }
 
-    const allBindings = await this.db.select().from(schema.taskModelBindings);
-    const hasExplicit = allBindings.some((b) => { const p = rawMap.get(b.providerId); return p && !isLegacyRemovedProviderKind(p.kind); });
+    const allBindings = await this.selectBindings();
+    const hasExplicit = this.hasExplicitNonLegacyBinding(allBindings, rawMap);
     if (!active.some((p) => p.enabled) && !hasExplicit) {
       const envTarget = this.resolveEnvFallbackTarget(slot);
       if (envTarget) return envTarget;
@@ -1123,7 +1201,7 @@ export class ModelRouter implements ManageableModelRouter {
               providerId: `cli:${pref.id}`, providerKind: pref.providerKind, providerLabel: pref.displayName,
               modelId: pref.availableModels?.[0] || auto.defaultModel || 'default',
               baseUrl: auto.baseUrl ?? (this.piPath ? null : DEFAULT_LOCAL_DEPLOY_BASE_URL), apiKey: null,
-              extraConfig: { timeoutSec: DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC },
+              extraConfig: { timeoutSec: LOCAL_TMO },
             };
           }
           return { providerId: `cli:${pref.id}`, providerKind: pref.providerKind, providerLabel: pref.displayName, modelId: 'default', baseUrl: null, apiKey: null, extraConfig: {} };
@@ -1132,7 +1210,8 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     if (slot === 'embedding' && this.enableLocalEmbeddingFallback) {
-      return { providerId: 'local:deterministic', providerKind: 'local_deterministic', providerLabel: 'Local Deterministic Hash (768-d)', modelId: LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID, baseUrl: null, apiKey: null, extraConfig: {} };
+      return { providerId: 'local:deterministic', providerKind: 'local_deterministic', providerLabel: 'Local Deterministic Hash (768-d)',
+        modelId: LOCAL_EMB, baseUrl: null, apiKey: null, extraConfig: {} };
     }
     return null;
   }
@@ -1142,8 +1221,8 @@ export class ModelRouter implements ManageableModelRouter {
     if (!snap) {
       const readEpoch = this.healthDbSnapshotEpoch;
       const [providerRows, bindingRows, slotModes] = await Promise.all([
-        this.db.select().from(schema.providerProfiles),
-        this.db.select().from(schema.taskModelBindings),
+        this.selectProfiles(),
+        this.selectBindings(),
         this.readSlotModes(),
       ]);
       snap = { providerRows, bindingRows, slotModes };
@@ -1154,7 +1233,7 @@ export class ModelRouter implements ManageableModelRouter {
     const rawMap = new Map(snap.providerRows.map((p) => [p.id, p]));
     const bindingMap = new Map(snap.bindingRows.map((b) => [b.slot, b]));
     const hasEnabled = active.some((p) => p.enabled);
-    const hasExplicit = snap.bindingRows.some((b) => { const p = rawMap.get(b.providerId); return p && !isLegacyRemovedProviderKind(p.kind); });
+    const hasExplicit = this.hasExplicitNonLegacyBinding(snap.bindingRows, rawMap);
     const cachedH = this.cachedProbeState?.cliHarnesses;
     const cachedAgy = this.cachedProbeState?.antigravityAcp;
     const cachedCodex = this.cachedProbeState?.codexCli;
@@ -1182,7 +1261,11 @@ export class ModelRouter implements ManageableModelRouter {
   }
 
   async isSlotConfigured(slot: TaskModelSlot): Promise<boolean> {
-    try { return (await this.resolveSlotTarget(slot)) !== null; } catch { return false; }
+    try {
+      return (await this.resolveSlotTarget(slot)) !== null;
+    } catch {
+      return false;
+    }
   }
 
   getCodexCliStatus(): Promise<CodexCliStatus> {
@@ -1250,8 +1333,16 @@ export class ModelRouter implements ManageableModelRouter {
   }
 
   private async runLiveProbes(params: {
-    cacheKey: string; savedLocalRow: ProviderRow | undefined; savedLocalBaseUrl: string | null; savedLocalApiKey: string | null; savedLocalTimeoutSec: number;
-    startEpoch?: number; startResetGen?: number; startLocalConfigVersion?: number | null; startLocalEnabled?: boolean | null; startLocalCredVersion?: number | null;
+    cacheKey: string;
+    savedLocalRow: ProviderRow | undefined;
+    savedLocalBaseUrl: string | null;
+    savedLocalApiKey: string | null;
+    savedLocalTimeoutSec: number;
+    startEpoch?: number;
+    startResetGen?: number;
+    startLocalConfigVersion?: number | null;
+    startLocalEnabled?: boolean | null;
+    startLocalCredVersion?: number | null;
   }): Promise<ProbeStateSnapshot> {
     const probeSeq = ++this.probeRunSeq;
     const capturedEpoch = params.startEpoch ?? this.probeCacheEpoch;
@@ -1299,7 +1390,7 @@ export class ModelRouter implements ManageableModelRouter {
     if (shouldCommit) {
       const [curResetGen, latestPi] = await Promise.all([
         this.readResetGeneration(),
-        this.db.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.kind, 'pi_cli')),
+        this.selectProfiles().where(eq(schema.providerProfiles.kind, 'pi_cli')),
       ]);
       if ((params.startResetGen !== undefined && curResetGen !== params.startResetGen) || this.probeCacheEpoch !== capturedEpoch) {
         shouldCommit = false;
@@ -1346,11 +1437,14 @@ export class ModelRouter implements ManageableModelRouter {
       return { ...(probeState.parserService ? { parserService: probeState.parserService } : {}), parserProbeError: probeState.parserProbeError ?? null };
     }
     const r = probeState.parserInputs;
-    if (r && r.preferredCliHarnessId === inputs.preferredCliHarnessId && r.multimodalConfigured === inputs.multimodalConfigured && r.multimodalProviderLabel === inputs.multimodalProviderLabel && r.multimodalIsRemote === inputs.multimodalIsRemote) {
+    if (r && r.preferredCliHarnessId === inputs.preferredCliHarnessId && r.multimodalConfigured === inputs.multimodalConfigured
+      && r.multimodalProviderLabel === inputs.multimodalProviderLabel && r.multimodalIsRemote === inputs.multimodalIsRemote) {
       return { ...(probeState.parserService ? { parserService: probeState.parserService } : {}), parserProbeError: probeState.parserProbeError ?? null };
     }
     const sameRound = version.reuseSameRoundHarnesses && this.probeCacheEpoch === version.epoch && (probeState.probeSeq ?? Number.MAX_SAFE_INTEGER) >= this.latestCommittedProbeSeq;
-    const coalesceKey = [version.epoch, probeState.probeSeq ?? 0, probeState.checkedAtMs, inputs.preferredCliHarnessId ?? '', inputs.multimodalConfigured ? 1 : 0, inputs.multimodalProviderLabel ?? '', inputs.multimodalIsRemote ? 1 : 0, sameRound ? 1 : 0].join('|');
+    const coalesceKey = [version.epoch, probeState.probeSeq ?? 0, probeState.checkedAtMs, inputs.preferredCliHarnessId ?? '',
+      inputs.multimodalConfigured ? 1 : 0, inputs.multimodalProviderLabel ?? '', inputs.multimodalIsRemote ? 1 : 0,
+      sameRound ? 1 : 0].join('|');
     const existing = this.inflightParserAlignments.get(coalesceKey);
     if (existing) return existing;
 
@@ -1385,23 +1479,31 @@ export class ModelRouter implements ManageableModelRouter {
     const startEpoch = this.probeCacheEpoch;
     const startHostGen = getHostCliVisionCacheGeneration();
     const [providerRows, bindingRows, slotModes, startResetGen] = await Promise.all([
-      this.db.select().from(schema.providerProfiles).orderBy(asc(schema.providerProfiles.createdAt), asc(schema.providerProfiles.id)),
-      this.db.select().from(schema.taskModelBindings),
+      this.selectProfiles().orderBy(asc(schema.providerProfiles.createdAt), asc(schema.providerProfiles.id)),
+      this.selectBindings(),
       this.readSlotModes(),
       this.readResetGeneration(),
     ]);
 
     const active = providerRows.filter((r) => !isLegacyRemovedProviderKind(r.kind));
     const savedLocal = active.find((r) => r.kind === 'pi_cli');
-    const savedLocalTimeoutSec = normalizeLocalTimeoutSec(parseExtra(savedLocal?.extraConfigJson).timeoutSec, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC);
+    const savedLocalTimeoutSec = normalizeLocalTimeoutSec(parseExtra(savedLocal?.extraConfigJson).timeoutSec, LOCAL_TMO);
     const savedLocalBaseUrl = savedLocal?.baseUrl?.trim() || null;
     const savedLocalEnabled = savedLocal ? Boolean(savedLocal.enabled) : null;
     const savedLocalCfgVer = savedLocal ? this.configVerOf(savedLocal) : null;
     const savedLocalCredVer = savedLocal ? this.credVerOf(savedLocal) : null;
     const savedLocalApiKey = savedLocal && savedLocalBaseUrl ? this.resolveStoredApiKey(savedLocal, 'pi_cli', savedLocalBaseUrl) : null;
 
-    const cacheKey = JSON.stringify([startResetGen, savedLocal?.id ?? null, savedLocal?.kind ?? null, savedLocalEnabled, normalizeEndpointUrl(savedLocalBaseUrl), savedLocalBaseUrl, savedLocalCfgVer, savedLocalCredVer, Boolean(savedLocalApiKey), savedLocal?.defaultModel ?? null, savedLocalTimeoutSec, Boolean(this.getParserStatus)]);
-    const probeParams = { cacheKey, savedLocalRow: savedLocal, savedLocalBaseUrl, savedLocalApiKey, savedLocalTimeoutSec, startEpoch, startResetGen, startLocalConfigVersion: savedLocalCfgVer, startLocalEnabled: savedLocalEnabled, startLocalCredVersion: savedLocalCredVer };
+    const cacheKey = JSON.stringify([
+      startResetGen, savedLocal?.id ?? null, savedLocal?.kind ?? null, savedLocalEnabled,
+      normalizeEndpointUrl(savedLocalBaseUrl), savedLocalBaseUrl, savedLocalCfgVer, savedLocalCredVer,
+      Boolean(savedLocalApiKey), savedLocal?.defaultModel ?? null, savedLocalTimeoutSec, Boolean(this.getParserStatus),
+    ]);
+    const probeParams = {
+      cacheKey, savedLocalRow: savedLocal, savedLocalBaseUrl, savedLocalApiKey, savedLocalTimeoutSec,
+      startEpoch, startResetGen, startLocalConfigVersion: savedLocalCfgVer,
+      startLocalEnabled: savedLocalEnabled, startLocalCredVersion: savedLocalCredVer,
+    };
 
     let probeState: ProbeStateSnapshot;
     let isStale = false;
@@ -1415,16 +1517,26 @@ export class ModelRouter implements ManageableModelRouter {
       const expired = 'Verification result discarded: configuration changed during probe; re-verification required.';
       probeState = {
         ...opts.carryProbeState,
-        cliHarnesses: opts.carryProbeState.cliHarnesses.map((h) => h.providerKind === 'pi_cli' ? { ...h, loggedIn: false, ready: false, baseUrl: savedLocalBaseUrl ?? h.baseUrl, availableModels: [], statusText: expired, probeError: null } : h),
-        localProbe: { ...opts.carryProbeState.localProbe, baseUrl: savedLocalBaseUrl ?? opts.carryProbeState.localProbe.baseUrl, isCustomBaseUrl: Boolean(savedLocalBaseUrl), defaultModel: savedLocal?.defaultModel ?? opts.carryProbeState.localProbe.defaultModel ?? null, availableModels: [], reachable: false, healthy: false, probeKind: 'none', probeState: 'offline', latencyMs: 0, error: null, statusText: expired },
+        cliHarnesses: opts.carryProbeState.cliHarnesses.map((h) => h.providerKind === 'pi_cli'
+          ? { ...h, loggedIn: false, ready: false, baseUrl: savedLocalBaseUrl ?? h.baseUrl, availableModels: [], statusText: expired, probeError: null }
+          : h),
+        localProbe: {
+          ...opts.carryProbeState.localProbe,
+          baseUrl: savedLocalBaseUrl ?? opts.carryProbeState.localProbe.baseUrl,
+          isCustomBaseUrl: Boolean(savedLocalBaseUrl),
+          defaultModel: savedLocal?.defaultModel ?? opts.carryProbeState.localProbe.defaultModel ?? null,
+          availableModels: [], reachable: false, healthy: false, probeKind: 'none', probeState: 'offline',
+          latencyMs: 0, error: null, statusText: expired,
+        },
       };
       isStale = true;
     } else {
       probeState = await this.runLiveProbes(probeParams);
       let drifted = this.probeCacheEpoch !== startEpoch;
       if (!drifted) {
-        const [curResetGen, curPi] = await Promise.all([this.readResetGeneration(), this.db.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.kind, 'pi_cli'))]);
-        drifted = curResetGen !== startResetGen || this.hasLocalRowDrifted(savedLocal, curPi, { enabled: savedLocalEnabled, baseUrl: savedLocalBaseUrl, configVer: savedLocalCfgVer, credVer: savedLocalCredVer });
+        const [curResetGen, curPi] = await Promise.all([this.readResetGeneration(), this.selectProfiles().where(eq(schema.providerProfiles.kind, 'pi_cli'))]);
+        drifted = curResetGen !== startResetGen || this.hasLocalRowDrifted(savedLocal, curPi, { enabled: savedLocalEnabled,
+          baseUrl: savedLocalBaseUrl, configVer: savedLocalCfgVer, credVer: savedLocalCredVer });
       }
       if (drifted) {
         return attempt < 3
@@ -1450,36 +1562,75 @@ export class ModelRouter implements ManageableModelRouter {
     const rawMap = new Map(providerRows.map((p) => [p.id, p]));
     const bindingMap = new Map(bindingRows.map((b) => [b.slot, b]));
     const hasEnabled = active.some((p) => p.enabled);
-    const hasExplicit = bindingRows.some((b) => { const p = rawMap.get(b.providerId); return p && !isLegacyRemovedProviderKind(p.kind); });
+    const hasExplicit = this.hasExplicitNonLegacyBinding(bindingRows, rawMap);
 
     const emptySlot = (slot: TaskModelSlot, bindingMode: SlotBindingMode = 'auto'): TaskModelBindingDTO => ({
-      slot, providerId: null, providerKind: null, providerLabel: null, modelId: null, configured: false, bindingMode, isVirtualFallback: false,
+      slot,
+      providerId: null,
+      providerKind: null,
+      providerLabel: null,
+      modelId: null,
+      configured: false,
+      bindingMode,
+      isVirtualFallback: false,
     });
     const slots = {} as Record<TaskModelSlot, TaskModelBindingDTO>;
     for (const slot of ALL_TASK_MODEL_SLOTS) {
-      if (slotModes[slot] === 'disabled') { slots[slot] = emptySlot(slot, 'disabled'); continue; }
+      if (slotModes[slot] === 'disabled') {
+        slots[slot] = emptySlot(slot, 'disabled');
+        continue;
+      }
       const b = bindingMap.get(slot);
       const rawP = b ? rawMap.get(b.providerId) : undefined;
       if (b && !(rawP && isLegacyRemovedProviderKind(rawP.kind))) {
         const p = providerMap.get(b.providerId);
         const hasCreds = !p || this.isBoundProviderCredReady(p, harnessByKind, antigravityAcp, codexCli, 'onboarding');
         slots[slot] = {
-          slot, providerId: p?.id ?? null, providerKind: p?.kind ?? null, providerLabel: p?.label ?? null, modelId: b.modelId.trim() || null,
-          configured: Boolean(p?.enabled && eligibleSlotsForProviderKind(p.kind).includes(slot) && hasCreds && b.modelId.trim().length > 0),
-          bindingMode: 'explicit', isVirtualFallback: false,
+          slot,
+          providerId: p?.id ?? null,
+          providerKind: p?.kind ?? null,
+          providerLabel: p?.label ?? null,
+          modelId: b.modelId.trim() || null,
+          configured: Boolean(
+            p?.enabled && eligibleSlotsForProviderKind(p.kind).includes(slot) && hasCreds && b.modelId.trim().length > 0,
+          ),
+          bindingMode: 'explicit',
+          isVirtualFallback: false,
         };
         continue;
       }
       if (!hasEnabled && !hasExplicit) {
         const envT = this.resolveEnvFallbackTarget(slot);
-        if (envT) { slots[slot] = { slot, providerId: envT.providerId, providerKind: envT.providerKind, providerLabel: envT.providerLabel, modelId: envT.modelId, configured: true, bindingMode: 'auto', isVirtualFallback: true }; continue; }
+        if (envT) {
+          slots[slot] = {
+            slot,
+            providerId: envT.providerId,
+            providerKind: envT.providerKind,
+            providerLabel: envT.providerLabel,
+            modelId: envT.modelId,
+            configured: true,
+            bindingMode: 'auto',
+            isVirtualFallback: true,
+          };
+          continue;
+        }
         if (this.enableCliAutoDetect && preferredReady && (slot === 'fast_extract' || slot === 'deep_reasoning')) {
-          slots[slot] = { slot, providerId: `cli:${preferredReady.id}`, providerKind: preferredReady.providerKind, providerLabel: preferredReady.displayName, modelId: preferredReady.id === 'pi' ? (preferredReady.availableModels?.[0] ?? 'default') : 'default', configured: true, bindingMode: 'auto', isVirtualFallback: true };
+          slots[slot] = {
+            slot,
+            providerId: `cli:${preferredReady.id}`,
+            providerKind: preferredReady.providerKind,
+            providerLabel: preferredReady.displayName,
+            modelId: preferredReady.id === 'pi' ? (preferredReady.availableModels?.[0] ?? 'default') : 'default',
+            configured: true,
+            bindingMode: 'auto',
+            isVirtualFallback: true,
+          };
           continue;
         }
       }
       slots[slot] = slot === 'embedding' && this.enableLocalEmbeddingFallback
-        ? { slot, providerId: 'local:deterministic', providerKind: 'local_deterministic', providerLabel: 'Local Deterministic Hash (768-d)', modelId: LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID, configured: true, bindingMode: 'auto', isVirtualFallback: true }
+        ? { slot, providerId: 'local:deterministic', providerKind: 'local_deterministic', providerLabel: 'Local Deterministic Hash (768-d)',
+          modelId: LOCAL_EMB, configured: true, bindingMode: 'auto', isVirtualFallback: true }
         : emptySlot(slot);
     }
 
@@ -1490,7 +1641,8 @@ export class ModelRouter implements ManageableModelRouter {
           ? harnessIdForProviderKind(slots.fast_extract.providerKind) : null;
 
     const convSlot: 'deep_reasoning' | 'fast_extract' | null = slots.deep_reasoning.configured ? 'deep_reasoning' : slots.fast_extract.configured ? 'fast_extract' : null;
-    let activeConversationEngine: ActiveConversationEngineDTO = { configured: false, sourceSlot: null, providerId: null, providerKind: null, serviceLabel: 'Not Configured', modelId: null, lastVerifiedAt: null, lastTestOk: null };
+    let activeConversationEngine: ActiveConversationEngineDTO = { configured: false, sourceSlot: null, providerId: null,
+      providerKind: null, serviceLabel: 'Not Configured', modelId: null, lastVerifiedAt: null, lastTestOk: null };
     if (convSlot) {
       const cb = slots[convSlot];
       const savedRow = cb.providerId && !isVirtualProviderId(cb.providerId) ? providerMap.get(cb.providerId) : undefined;
@@ -1505,10 +1657,21 @@ export class ModelRouter implements ManageableModelRouter {
         const scoped = isUrlScopedKind(savedRow.kind, savedRow.baseUrl, se);
         const modelToken = cb.modelId?.trim() || null;
         const modelOk = !isExplicitModelToken(modelToken) || isModelVerifiedInExtra(se, modelToken!, 'text');
-        const verified = Boolean(savedRow.lastTestOk === true && savedRow.lastTestedAt && (!scoped || (so && se.verifiedOrigin === so && sep && se.verifiedEndpoint === sep)) && se.verifiedKind === savedRow.kind && se.verifiedCredentialVersion === scv && modelOk);
-        if (verified) { lastTestOk = true; lastVerifiedAt = savedRow.lastTestedAt!.toISOString(); }
-        else if (savedRow.kind === 'pi_cli' && savedRow.lastTestOk !== false && normalizeLocalBaseUrl(savedRow.baseUrl) && localProbe.healthy && normalizeEndpointUrl(localProbe.baseUrl) === sep) {
-          lastTestOk = true; lastVerifiedAt = localDeploy.checkedAt ?? probeState.checkedAt ?? null;
+        const verified = Boolean(savedRow.lastTestOk === true && savedRow.lastTestedAt && (!scoped || (so && se.verifiedOrigin === so
+          && sep && se.verifiedEndpoint === sep)) && se.verifiedKind === savedRow.kind && se.verifiedCredentialVersion === scv
+          && modelOk);
+        if (verified) {
+          lastTestOk = true;
+          lastVerifiedAt = savedRow.lastTestedAt!.toISOString();
+        } else if (
+          savedRow.kind === 'pi_cli'
+          && savedRow.lastTestOk !== false
+          && normalizeLocalBaseUrl(savedRow.baseUrl)
+          && localProbe.healthy
+          && normalizeEndpointUrl(localProbe.baseUrl) === sep
+        ) {
+          lastTestOk = true;
+          lastVerifiedAt = localDeploy.checkedAt ?? probeState.checkedAt ?? null;
         } else {
           lastTestOk = this.isRowLastTestFailed(savedRow, se, scv, scoped) ? false : null;
         }
@@ -1519,7 +1682,10 @@ export class ModelRouter implements ManageableModelRouter {
       }
       activeConversationEngine = {
         configured: true, sourceSlot: convSlot, providerId: cb.providerId, providerKind: cb.providerKind,
-        serviceLabel: cb.providerKind === 'pi_cli' ? (localDeploy.serviceName ? `Local Deploy (${localDeploy.serviceName})` : cb.providerLabel || 'Local Deploy') : cb.providerLabel || cb.providerKind || 'AI Engine',
+        serviceLabel:
+          cb.providerKind === 'pi_cli'
+            ? localDeploy.serviceName ? `Local Deploy (${localDeploy.serviceName})` : cb.providerLabel || 'Local Deploy'
+            : cb.providerLabel || cb.providerKind || 'AI Engine',
         modelId: cb.modelId, lastVerifiedAt, lastTestOk,
         requestedModel: harness?.requestedModel ?? cb.modelId, effectiveModel: harness?.effectiveModel ?? cb.modelId, downgradeReason: harness?.downgradeReason ?? null,
       };
@@ -1528,10 +1694,16 @@ export class ModelRouter implements ManageableModelRouter {
     const embSlot = slots.embedding;
     const embeddingStatus: EmbeddingStatusDTO =
       embSlot.configured && embSlot.providerKind && embSlot.providerKind !== 'local_deterministic' && embSlot.providerId !== 'local:deterministic'
-        ? { mode: 'external', providerId: embSlot.providerId, providerLabel: embSlot.providerLabel ?? embSlot.providerKind, modelId: embSlot.modelId ?? 'text-embedding-3-small', spaceId: embSlot.modelId ?? 'external-embedding', dimensions: EMBEDDING_DIMENSIONS, fallbackReason: null }
+        ? {
+          mode: 'external', providerId: embSlot.providerId,
+          providerLabel: embSlot.providerLabel ?? embSlot.providerKind,
+          modelId: embSlot.modelId ?? 'text-embedding-3-small',
+          spaceId: embSlot.modelId ?? 'external-embedding',
+          dimensions: EMBEDDING_DIMENSIONS, fallbackReason: null,
+        }
         : {
             mode: 'builtin_keyword_hash', providerId: this.enableLocalEmbeddingFallback ? 'local:deterministic' : null, providerLabel: 'Built-in Local Hash Embedding',
-            modelId: LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID, spaceId: LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID, dimensions: EMBEDDING_DIMENSIONS,
+            modelId: LOCAL_EMB, spaceId: LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID, dimensions: EMBEDDING_DIMENSIONS,
             fallbackReason: bindingMap.get('embedding')
               ? 'Bound external embedding provider is disabled or missing credentials; using built-in offline keyword hash similarity (768-d).'
               : 'No external embedding model bound; using built-in offline keyword hash similarity (768-d).',
@@ -1544,7 +1716,16 @@ export class ModelRouter implements ManageableModelRouter {
       parserService = probeState.parserService;
       parserProbeError = probeState.parserProbeError;
     } else {
-      const aligned = await this.alignParserServiceSnapshot(probeState, { preferredCliHarnessId: activeCliHarnessId, multimodalConfigured: multimodalPlan.configured, multimodalProviderLabel: multimodalPlan.providerLabel, multimodalIsRemote: multimodalPlan.isRemote }, { epoch: startEpoch, generation: startHostGen, reuseSameRoundHarnesses: !isStale });
+      const aligned = await this.alignParserServiceSnapshot(
+        probeState,
+        {
+          preferredCliHarnessId: activeCliHarnessId,
+          multimodalConfigured: multimodalPlan.configured,
+          multimodalProviderLabel: multimodalPlan.providerLabel,
+          multimodalIsRemote: multimodalPlan.isRemote,
+        },
+        { epoch: startEpoch, generation: startHostGen, reuseSameRoundHarnesses: !isStale },
+      );
       if (this.probeCacheEpoch !== startEpoch) {
         if (attempt < 3) return this.getOnboardingStatus({ refresh: false }, attempt + 1);
         aligned.parserService = undefined;
@@ -1574,7 +1755,7 @@ export class ModelRouter implements ManageableModelRouter {
       slots, providers: active.map((r) => this.toProviderProfileDTO(r)),
       codexCli, antigravityAcp, cliHarnesses, localDeploy, activeCliHarnessId,
       ...(parserService ? { parserService } : {}),
-      localEmbeddingFallback: { enabled: this.enableLocalEmbeddingFallback, modelId: LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID, dimensions: EMBEDDING_DIMENSIONS, spaceId: LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID },
+      localEmbeddingFallback: { enabled: this.enableLocalEmbeddingFallback, modelId: LOCAL_EMB, dimensions: EMBEDDING_DIMENSIONS, spaceId: LOCAL_DETERMINISTIC_EMBEDDING_SPACE_ID },
       envDetected: this.getEnvDetection(), complianceNotice: buildGoogleComplianceNotice(),
       activeConversationEngine, embeddingStatus, probeDiagnostics,
     };
@@ -1584,7 +1765,7 @@ export class ModelRouter implements ManageableModelRouter {
     if (!isCliProviderKind(kind) || (kind === 'pi_cli' && normalizeLocalBaseUrl(baseUrl))) return;
     const status = await detectCliHarness(harnessIdForProviderKind(kind), this.getCliOptions({ localBaseUrl: baseUrl }));
     if (!status.installed || !status.loggedIn || !status.ready) {
-      throw new InvalidSlotBindingError(`Cannot bind slots to "${label}" (${kind}): ${status.statusText} Sign in first or save as draft (saveAsDraft: true).`, 400, 'CLI_NOT_READY');
+      throw slotErr(`Cannot bind slots to "${label}" (${kind}): ${status.statusText} Sign in first or save as draft (saveAsDraft: true).`, 400, 'CLI_NOT_READY');
     }
   }
 
@@ -1599,19 +1780,19 @@ export class ModelRouter implements ManageableModelRouter {
     snap: { initialResetGen: number; configVersion: number; credVersion: number; instanceToken: string | null; createdAtMs: number | null; bindingsSig?: string; errorCode: string; label: string },
   ): Promise<ProviderRow> {
     if ((await this.lockResetGenerationInTx(tx)) !== snap.initialResetGen) {
-      throw new InvalidSlotBindingError(`Model configuration was reset concurrently while ${snap.label}.`, 409, snap.errorCode);
+      throw slotErr(`Model configuration was reset concurrently while ${snap.label}.`, 409, snap.errorCode);
     }
     await tx.execute(sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`);
-    const [fresh] = await tx.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.id, providerId));
-    if (!fresh) throw new InvalidSlotBindingError(`Provider profile "${providerId}" was deleted concurrently while ${snap.label}.`, 409, snap.errorCode);
+    const [fresh] = await tx.select().from(schema.providerProfiles).where(byProfileId(providerId));
+    if (!fresh) throw slotErr(`Provider profile "${providerId}" was deleted concurrently while ${snap.label}.`, 409, snap.errorCode);
     if (this.configVerOf(fresh) !== snap.configVersion || this.credVerOf(fresh) !== snap.credVersion) {
-      throw new InvalidSlotBindingError(`Provider profile "${providerId}" was modified concurrently while ${snap.label}.`, 409, snap.errorCode);
+      throw slotErr(`Provider profile "${providerId}" was modified concurrently while ${snap.label}.`, 409, snap.errorCode);
     }
     this.assertSameInstance(fresh, snap.instanceToken, snap.createdAtMs, `Provider profile "${providerId}" was deleted and recreated concurrently while ${snap.label}.`, snap.errorCode);
     if (snap.bindingsSig !== undefined) {
       const [fb, fm] = await Promise.all([tx.select().from(schema.taskModelBindings).where(eq(schema.taskModelBindings.providerId, providerId)), this.readSlotModes(tx)]);
       if (canonicalBindingsSig(fb, fm) !== snap.bindingsSig) {
-        throw new InvalidSlotBindingError(`Slot bindings for "${providerId}" changed concurrently while ${snap.label}.`, 409, snap.errorCode);
+        throw slotErr(`Slot bindings for "${providerId}" changed concurrently while ${snap.label}.`, 409, snap.errorCode);
       }
     }
     return fresh;
@@ -1620,27 +1801,25 @@ export class ModelRouter implements ManageableModelRouter {
   private async checkSlotsUnchangedInTx(tx: DbTx, slots: Iterable<TaskModelSlot>, initialState: Record<string, string>, label: string): Promise<void> {
     const fresh = slotStateSignature(await this.readSlotModes(tx), await tx.select().from(schema.taskModelBindings));
     for (const slot of slots) {
-      if (fresh[slot] !== initialState[slot]) throw new InvalidSlotBindingError(`Slot "${slot}" changed concurrently while ${label}.`, 409, 'STATE_CONFLICT');
+      if (fresh[slot] !== initialState[slot]) throw slotErr(`Slot "${slot}" changed concurrently while ${label}.`, 409, 'STATE_CONFLICT');
     }
   }
 
   private async mutateAndRefresh(opts: { ensureSlotModes?: boolean; fn: (tx: DbTx) => Promise<void> }): Promise<ModelOnboardingStatus> {
     await this.runDbMutation(opts);
-    this.invalidateProbeCaches();
-    return this.getOnboardingStatus();
+    return this.finishMutation();
   }
 
   private async lockExistingProfile(tx: DbTx, cleanId: string): Promise<ProviderRow> {
     await this.lockResetGenerationInTx(tx);
     await tx.execute(sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`);
-    const [existing] = await tx.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.id, cleanId));
-    if (!existing) throw new InvalidSlotBindingError(`Provider profile "${cleanId}" does not exist.`, 404, 'PROVIDER_NOT_FOUND');
+    const [existing] = await tx.select().from(schema.providerProfiles).where(byProfileId(cleanId));
+    if (!existing) throw slotErr(`Provider profile "${cleanId}" does not exist.`, 404, 'PROVIDER_NOT_FOUND');
     return existing;
   }
 
   async clearProviderCredential(providerId: string): Promise<ModelOnboardingStatus> {
-    const cleanId = providerId.trim();
-    if (!cleanId) throw new InvalidSlotBindingError('Provider ID is required.', 400);
+    const cleanId = this.requireId(providerId);
     return this.mutateAndRefresh({
       fn: async (tx) => {
         const existing = await this.lockExistingProfile(tx, cleanId);
@@ -1655,17 +1834,35 @@ export class ModelRouter implements ManageableModelRouter {
         nextExtra.configVersion = this.configVerOf(existing) + 1;
         nextExtra.credentialVersion = this.credVerOf(existing) + 1;
         clearVerificationState(nextExtra);
-        await tx.update(schema.providerProfiles).set({ apiKeyEncrypted: null, apiKeyHint: null, lastTestedAt: null, lastTestOk: null, extraConfigJson: nextExtra, updatedAt: new Date() }).where(eq(schema.providerProfiles.id, cleanId));
+        await tx.update(schema.providerProfiles).set({ apiKeyEncrypted: null, apiKeyHint: null, lastTestedAt: null,
+          lastTestOk: null, extraConfigJson: nextExtra, updatedAt: new Date() }).where(byProfileId(cleanId));
       },
     });
   }
 
-  private syncExtraFields(nextExtra: InternalExtra, src: { project?: string | null; location?: string | null; timeoutSec?: number; headers?: Record<string, string>; credentialsJsonEncrypted?: string | null }): void {
-    if (src.project) nextExtra.project = src.project; else delete nextExtra.project;
-    if (src.location) nextExtra.location = src.location; else delete nextExtra.location;
+  private syncExtraFields(
+    nextExtra: InternalExtra,
+    src: {
+      project?: string | null;
+      location?: string | null;
+      timeoutSec?: number;
+      headers?: Record<string, string>;
+      credentialsJsonEncrypted?: string | null;
+    },
+  ): void {
+    const assignOrDelete = <K extends 'project' | 'location' | 'credentialsJsonEncrypted'>(
+      key: K,
+      val: InternalExtra[K] | null | undefined,
+    ) => {
+      if (val) nextExtra[key] = val;
+      else delete nextExtra[key];
+    };
+    assignOrDelete('project', src.project);
+    assignOrDelete('location', src.location);
     if (src.timeoutSec !== undefined) nextExtra.timeoutSec = src.timeoutSec;
-    if (src.headers && Object.keys(src.headers).length) nextExtra.headers = src.headers; else delete nextExtra.headers;
-    if (src.credentialsJsonEncrypted) nextExtra.credentialsJsonEncrypted = src.credentialsJsonEncrypted; else delete nextExtra.credentialsJsonEncrypted;
+    if (src.headers && Object.keys(src.headers).length) nextExtra.headers = src.headers;
+    else delete nextExtra.headers;
+    assignOrDelete('credentialsJsonEncrypted', src.credentialsJsonEncrypted);
   }
 
   private isRowLastTestFailed(row: ProviderRow, extra: InternalExtra, credVer: number, scoped: boolean): boolean {
@@ -1682,20 +1879,20 @@ export class ModelRouter implements ManageableModelRouter {
   async upsertProviderProfile(req: UpsertProviderRequest, opts?: { requireVerification?: boolean }): Promise<ModelOnboardingStatus> {
     const initialResetGen = await this.readResetGeneration();
     const existing = req.id?.trim()
-      ? (await this.db.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.id, req.id.trim())))[0]
+      ? (await this.selectProfiles().where(byProfileId(req.id.trim())))[0]
       : !req.createNew ? await this.findDedupCandidate(req.kind, req.baseUrl) : undefined;
 
     if (req.clearApiKeyOnly) {
-      if (!existing) throw new InvalidSlotBindingError('Cannot clear credential: provider profile does not exist.', 404, 'PROVIDER_NOT_FOUND');
+      if (!existing) throw slotErr('Cannot clear credential: provider profile does not exist.', 404, 'PROVIDER_NOT_FOUND');
       return this.clearProviderCredential(existing.id);
     }
 
     const cleanLabel = (req.label ?? '').trim();
-    if (!cleanLabel) throw new InvalidSlotBindingError('Provider profile label must not be empty.');
+    if (!cleanLabel) throw slotErr('Provider profile label must not be empty.');
     if (req.bindSlots && !req.saveAsDraft) {
       for (const [rawSlot, rawModel] of Object.entries(req.bindSlots)) {
         const slot = rawSlot as TaskModelSlot;
-        if (!ALL_TASK_MODEL_SLOTS.includes(slot)) throw new InvalidSlotBindingError(`Unknown task model slot "${rawSlot}".`);
+        if (!ALL_TASK_MODEL_SLOTS.includes(slot)) throw slotErr(`Unknown task model slot "${rawSlot}".`);
         if (typeof rawModel === 'string' && rawModel.trim()) assertSlotCompatibleWithKind(slot, req.kind, cleanLabel);
       }
     }
@@ -1705,9 +1902,9 @@ export class ModelRouter implements ManageableModelRouter {
     const initialCfgVer = existing ? this.configVerOf(existing) : 0;
     const initialCredVer = existing ? this.credVerOf(existing) : 0;
     const [existingBindings, initialSlotModes, allBindings] = await Promise.all([
-      existing ? this.db.select().from(schema.taskModelBindings).where(eq(schema.taskModelBindings.providerId, existing.id)) : Promise.resolve([]),
+      existing ? this.selectBindings().where(eq(schema.taskModelBindings.providerId, existing.id)) : Promise.resolve([]),
       this.readSlotModes(),
-      this.db.select().from(schema.taskModelBindings),
+      this.selectBindings(),
     ]);
     const initialBindingsSig = canonicalBindingsSig(existingBindings, initialSlotModes);
     const initialInstToken = existing ? instanceTokenOf(parseExtra(existing.extraConfigJson)) : null;
@@ -1739,20 +1936,22 @@ export class ModelRouter implements ManageableModelRouter {
     const endpointChanged = Boolean(existing && normalizeEndpointUrl(existing.baseUrl) !== normalizeEndpointUrl(baseUrl));
     const urlBased = isUrlScopedKind(req.kind, baseUrl, prevExtra);
     const existingHasCreds = Boolean(existing && (existing.apiKeyEncrypted || prevExtra.credentialsJsonEncrypted || hasAuthHeaders(prevExtra.headers)));
-    const canReuse = Boolean(existing && existingHasCreds && !kindChanged && !originChanged && canAttachStoredCredentials(existing, req.kind, baseUrl, 'saved') && this.areAuthHeadersBound(existing, req.kind, baseUrl, 'saved'));
-    const authMode = resolveEffectiveAuthMode({ authMode: req.authMode, apiKey: req.apiKey, extraConfig: req.extraConfig, hasExplicitProfileId: Boolean(req.id?.trim() && existing), canReuseStoredCredentials: canReuse });
+    const canReuse = Boolean(existing && existingHasCreds && !kindChanged && !originChanged && canAttachStoredCredentials(existing, req.kind, baseUrl, 'saved')
+      && this.areAuthHeadersBound(existing, req.kind, baseUrl, 'saved'));
+    const authMode = resolveEffectiveAuthMode({ authMode: req.authMode, apiKey: req.apiKey, extraConfig: req.extraConfig,
+      hasExplicitProfileId: Boolean(req.id?.trim() && existing), canReuseStoredCredentials: canReuse });
     const hasNewKey = typeof req.apiKey === 'string' && req.apiKey.trim().length > 0;
     const resolvedTimeoutSec = req.timeoutSec !== undefined || req.extraConfig?.timeoutSec !== undefined
       ? normalizeLocalTimeoutSec(req.timeoutSec ?? req.extraConfig?.timeoutSec)
       : prevExtra.timeoutSec !== undefined ? normalizeLocalTimeoutSec(prevExtra.timeoutSec)
-      : req.kind === 'pi_cli' ? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC : undefined;
+      : req.kind === 'pi_cli' ? LOCAL_TMO : undefined;
     const reqHeaders = req.extraConfig?.headers !== undefined ? cleanHeaderRecord(req.extraConfig.headers) : undefined;
     const nextHeaders = resolveNextHeaders(reqHeaders, prevExtra.headers, { authMode, originChanged, kindChanged, nullApiKey: req.apiKey === null });
 
     const resolveApiKeyUpdate = (preserveOnKeep: boolean) => {
       if (hasNewKey && authMode !== 'anonymous') {
         const k = req.apiKey!.trim();
-        if (!isRealEnvApiKey(k)) throw new InvalidSlotBindingError(`API key "${k}" is a placeholder value. Provide a valid API key instead.`);
+        if (!isRealEnvApiKey(k)) throw slotErr(`API key "${k}" is a placeholder value. Provide a valid API key instead.`);
         return { encrypted: encryptSecret(k, this.cryptoOptions), hint: maskApiKey(k), plain: k, changed: this.safeDecrypt(existing?.apiKeyEncrypted) !== k };
       }
       if (req.apiKey === null || authMode === 'anonymous' || authMode === 'replace' || originChanged || kindChanged) {
@@ -1789,17 +1988,20 @@ export class ModelRouter implements ManageableModelRouter {
       };
       await this.runDbMutation({
         fn: async (tx) => {
-          const fresh = await this.checkRowConcurrencyInTx(tx, providerId, { initialResetGen, configVersion: initialCfgVer, credVersion: initialCredVer, instanceToken: initialInstToken, createdAtMs: initialCreatedMs, bindingsSig: initialBindingsSig, errorCode: 'STATE_CONFLICT', label: 'saving draft' });
+          const fresh = await this.checkRowConcurrencyInTx(tx, providerId, {
+            initialResetGen, configVersion: initialCfgVer, credVersion: initialCredVer,
+            instanceToken: initialInstToken, createdAtMs: initialCreatedMs,
+            bindingsSig: initialBindingsSig, errorCode: 'STATE_CONFLICT', label: 'saving draft',
+          });
           const fe = parseExtra(fresh.extraConfigJson);
           const dv = Math.max(fe.lastDraftVersion ?? 0, fe.unverifiedDraft?.draftVersion ?? 0) + 1;
           fe.configVersion = this.configVerOf(fresh) + 1;
           fe.lastDraftVersion = dv;
           fe.unverifiedDraft = { ...draftEntry, draftVersion: dv };
-          await tx.update(schema.providerProfiles).set({ extraConfigJson: fe, updatedAt: new Date() }).where(eq(schema.providerProfiles.id, providerId));
+          await tx.update(schema.providerProfiles).set({ extraConfigJson: fe, updatedAt: new Date() }).where(byProfileId(providerId));
         },
       });
-      this.invalidateProbeCaches();
-      return this.getOnboardingStatus();
+      return this.finishMutation();
     }
 
     let vertexFailedMsg: string | null = null;
@@ -1810,11 +2012,11 @@ export class ModelRouter implements ManageableModelRouter {
         const v = validateVertexCredentialsJson(raw);
         if (!v.ok) {
           if (req.saveAsDraft) vertexFailedMsg = v.message;
-          else throw new InvalidSlotBindingError(v.message, 400, 'INVALID_CREDENTIALS_JSON');
+          else throw slotErr(v.message, 400, 'INVALID_CREDENTIALS_JSON');
         } else validCredsToEncrypt = raw;
       } else if (!req.saveAsDraft && req.bindSlots && Object.values(req.bindSlots).some((v) => typeof v === 'string' && v.trim()) && prevExtra.credentialsJsonEncrypted && !kindChanged) {
         const v = validateVertexCredentialsJson(decryptSecret(prevExtra.credentialsJsonEncrypted, this.cryptoOptions));
-        if (!v.ok) throw new InvalidSlotBindingError(v.message, 400, 'INVALID_CREDENTIALS_JSON');
+        if (!v.ok) throw slotErr(v.message, 400, 'INVALID_CREDENTIALS_JSON');
       }
     }
 
@@ -1823,7 +2025,8 @@ export class ModelRouter implements ManageableModelRouter {
     const effectiveEnabled = req.saveAsDraft ? false : req.enabled !== undefined ? Boolean(req.enabled) : existing ? Boolean(existing.enabled) : true;
     const bindMap = new Map<TaskModelSlot, string>();
     if (!req.saveAsDraft) {
-      for (const b of existingBindings) if (!disallowedSlots.includes(b.slot) && req.slotModes?.[b.slot] !== 'disabled' && req.slotModes?.[b.slot] !== 'auto' && b.modelId.trim()) bindMap.set(b.slot, b.modelId.trim());
+      for (const b of existingBindings) if (!disallowedSlots.includes(b.slot) && req.slotModes?.[b.slot] !== 'disabled' && req.slotModes?.[b.slot] !== 'auto' && b.modelId.trim()) bindMap.set(b.slot,
+        b.modelId.trim());
       for (const [rs, rm] of Object.entries(req.bindSlots ?? {})) {
         const s = rs as TaskModelSlot;
         const m = typeof rm === 'string' ? rm.trim() : '';
@@ -1868,23 +2071,29 @@ export class ModelRouter implements ManageableModelRouter {
     const configUnchanged = Boolean(existing && !originChanged && !endpointChanged && !kindChanged && !credChanged);
     let lastTestOkUpdate: boolean | null | undefined;
     let lastTestedAtUpdate: Date | null | undefined;
-    if (vertexFailedMsg) { lastTestOkUpdate = false; lastTestedAtUpdate = new Date(); }
-    else if (existing && !configUnchanged) { clearVerificationState(nextExtra); lastTestOkUpdate = null; lastTestedAtUpdate = null; }
+    if (vertexFailedMsg) {
+      lastTestOkUpdate = false;
+      lastTestedAtUpdate = new Date();
+    } else if (existing && !configUnchanged) {
+      clearVerificationState(nextExtra);
+      lastTestOkUpdate = null;
+      lastTestedAtUpdate = null;
+    }
 
     if (!req.saveAsDraft && req.kind === 'vertex_adc' && (effectiveEnabled || effectiveBindings.length) && !this.hasValidVertexAuth(nextExtra)) {
-      throw new InvalidSlotBindingError('Vertex AI ADC is not configured: provide valid credentialsJson or configure GOOGLE_CLOUD_PROJECT + Application Default Credentials.', 400, 'VERTEX_ADC_NOT_CONFIGURED');
+      throw slotErr('Vertex AI ADC is not configured: provide valid credentialsJson or configure GOOGLE_CLOUD_PROJECT + Application Default Credentials.', 400, 'VERTEX_ADC_NOT_CONFIGURED');
     }
 
     let outcomes: VerificationOutcome[] = [];
     if (!req.saveAsDraft && req.kind !== 'local_deterministic' && (effectiveEnabled || effectiveBindings.length)) {
       if (configUnchanged && existing?.lastTestOk === false) {
-        throw new InvalidSlotBindingError(`Cannot activate or bind "${cleanLabel}" (${req.kind}): last connection check failed. Run and pass a connectivity test first.`, 400, 'PROVIDER_VERIFICATION_FAILED');
+        throw slotErr(`Cannot activate or bind "${cleanLabel}" (${req.kind}): last connection check failed. Run and pass a connectivity test first.`, 400, 'PROVIDER_VERIFICATION_FAILED');
       }
       outcomes = await this.verifyTargets({
         contextLabel: `Cannot activate or bind "${cleanLabel}" (${req.kind})`,
         kind: req.kind, baseUrl, apiKey: keyUpd.plain ?? (req.kind === 'gemini_api' && !baseUrl ? this.getEnvGeminiApiKey() : null),
         credentialsJson: candCredJson, headers: nextHeaders, project: nextExtra.project, location: nextExtra.location,
-        timeoutSec: resolvedTimeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+        timeoutSec: resolvedTimeoutSec ?? LOCAL_TMO,
         targets: this.buildProbeTargets(effectiveBindings, defaultModel, allowedSlots),
         existingRow: existing, credVersion: nextCredVer, configUnchanged, initialResetGen, requireVerification: opts?.requireVerification,
       });
@@ -1907,23 +2116,25 @@ export class ModelRouter implements ManageableModelRouter {
     await this.runDbMutation({
       ensureSlotModes: hasModeOrBind,
       fn: async (tx) => {
-        if ((await this.lockResetGenerationInTx(tx)) !== initialResetGen) throw new InvalidSlotBindingError('Model configuration was reset concurrently while saving provider profile.', 409, 'STATE_CONFLICT');
+        if ((await this.lockResetGenerationInTx(tx)) !== initialResetGen) throw slotErr('Model configuration was reset concurrently while saving provider profile.', 409, 'STATE_CONFLICT');
         await this.checkSlotsUnchangedInTx(tx, writtenSlots, initialSlotState, 'saving provider profile');
         if (existedBefore) {
-          await this.checkRowConcurrencyInTx(tx, providerId, { initialResetGen, configVersion: initialCfgVer, credVersion: initialCredVer, instanceToken: initialInstToken, createdAtMs: initialCreatedMs, bindingsSig: initialBindingsSig, errorCode: 'STATE_CONFLICT', label: 'saving provider profile' });
-          await tx.update(schema.providerProfiles).set(commonRowFields).where(eq(schema.providerProfiles.id, providerId));
+          await this.checkRowConcurrencyInTx(tx, providerId, { initialResetGen, configVersion: initialCfgVer, credVersion: initialCredVer,
+            instanceToken: initialInstToken, createdAtMs: initialCreatedMs, bindingsSig: initialBindingsSig, errorCode: 'STATE_CONFLICT',
+            label: 'saving provider profile' });
+          await tx.update(schema.providerProfiles).set(commonRowFields).where(byProfileId(providerId));
           if (disallowedSlots.length && !req.saveAsDraft) {
             await tx.delete(schema.taskModelBindings).where(and(eq(schema.taskModelBindings.providerId, providerId), inArray(schema.taskModelBindings.slot, disallowedSlots)));
           }
         } else {
           await tx.execute(sql`SELECT id FROM provider_profiles WHERE id = ${providerId} FOR UPDATE`);
-          if ((await tx.select({ id: schema.providerProfiles.id }).from(schema.providerProfiles).where(eq(schema.providerProfiles.id, providerId)))[0]) {
-            throw new InvalidSlotBindingError(`Provider profile "${providerId}" was created concurrently.`, 409, 'STATE_CONFLICT');
+          if ((await tx.select({ id: schema.providerProfiles.id }).from(schema.providerProfiles).where(byProfileId(providerId)))[0]) {
+            throw slotErr(`Provider profile "${providerId}" was created concurrently.`, 409, 'STATE_CONFLICT');
           }
           if (!req.id?.trim() && !req.createNew) {
             await tx.execute(sql`SELECT id FROM provider_profiles FOR UPDATE`);
             const dup = await this.findDedupCandidate(req.kind, baseUrl, tx);
-            if (dup) throw new InvalidSlotBindingError(`A matching provider profile ("${dup.id}") was created concurrently.`, 409, 'STATE_CONFLICT');
+            if (dup) throw slotErr(`A matching provider profile ("${dup.id}") was created concurrently.`, 409, 'STATE_CONFLICT');
           }
           nextExtra.instanceToken = crypto.randomUUID();
           await tx.insert(schema.providerProfiles).values({ id: providerId, ...commonRowFields, createdAt: now });
@@ -1944,24 +2155,22 @@ export class ModelRouter implements ManageableModelRouter {
         if (this.beforeCommitHook) await this.beforeCommitHook({ op: 'upsertProviderProfile' });
       },
     });
-    this.invalidateProbeCaches();
-    return this.getOnboardingStatus();
+    return this.finishMutation();
   }
 
   async promoteUnverifiedDraft(providerId: string, opts?: { requireVerification?: boolean }): Promise<ModelOnboardingStatus> {
-    const cleanId = providerId.trim();
-    if (!cleanId) throw new InvalidSlotBindingError('Provider ID is required.', 400);
+    const cleanId = this.requireId(providerId);
     const initialResetGen = await this.readResetGeneration();
-    const [existing] = await this.db.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.id, cleanId));
-    if (!existing) throw new InvalidSlotBindingError(`Provider profile "${cleanId}" does not exist.`, 404, 'PROVIDER_NOT_FOUND');
+    const [existing] = await this.selectProfiles().where(byProfileId(cleanId));
+    if (!existing) throw slotErr(`Provider profile "${cleanId}" does not exist.`, 404, 'PROVIDER_NOT_FOUND');
     const prevExtra = parseExtra(existing.extraConfigJson);
     const draft = prevExtra.unverifiedDraft;
-    if (!draft) throw new InvalidSlotBindingError(`Provider profile "${cleanId}" has no unverified draft to promote.`, 400, 'NO_UNVERIFIED_DRAFT');
+    if (!draft) throw slotErr(`Provider profile "${cleanId}" has no unverified draft to promote.`, 400, 'NO_UNVERIFIED_DRAFT');
 
     const initialCfgVer = this.configVerOf(existing);
     const initialCredVer = this.credVerOf(existing);
     const [existingBindings, initialSlotModes] = await Promise.all([
-      this.db.select().from(schema.taskModelBindings).where(eq(schema.taskModelBindings.providerId, cleanId)),
+      this.selectBindings().where(eq(schema.taskModelBindings.providerId, cleanId)),
       this.readSlotModes(),
     ]);
     const initialBindingsSig = canonicalBindingsSig(existingBindings, initialSlotModes);
@@ -1971,7 +2180,7 @@ export class ModelRouter implements ManageableModelRouter {
     if (draft.kind === 'vertex_adc') {
       if (draft.credentialsJsonEncrypted) await this.checkVertexCredsOrThrow(draft.credentialsJsonEncrypted);
       else if (!this.getEnvDetection().vertexAdc) {
-        throw new InvalidSlotBindingError('Vertex AI ADC is not configured: provide valid credentialsJson or configure GOOGLE_CLOUD_PROJECT + Application Default Credentials.', 400, 'VERTEX_ADC_NOT_CONFIGURED');
+        throw slotErr('Vertex AI ADC is not configured: provide valid credentialsJson or configure GOOGLE_CLOUD_PROJECT + Application Default Credentials.', 400, 'VERTEX_ADC_NOT_CONFIGURED');
       }
     }
 
@@ -1991,12 +2200,13 @@ export class ModelRouter implements ManageableModelRouter {
       contextLabel: `Cannot promote draft for "${draft.label}" (${draft.kind})`,
       kind: draft.kind, baseUrl: draft.baseUrl ?? null, apiKey: draftKey ?? (draft.kind === 'gemini_api' && !draft.baseUrl ? this.getEnvGeminiApiKey() : null),
       credentialsJson: draftCredJson, headers: draft.headers, project: draft.project, location: draft.location,
-      timeoutSec: draft.timeoutSec ?? DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC,
+      timeoutSec: draft.timeoutSec ?? LOCAL_TMO,
       targets: this.buildProbeTargets(retained.map((b) => ({ slot: b.slot, modelId: b.modelId.trim() })), draft.defaultModel?.trim() || null, allowedSlots),
       credVersion: initialCredVer, configUnchanged: false, initialResetGen, requireVerification: opts?.requireVerification,
     });
 
-    const credChanged = originChanged || kindChanged || (existing.apiKeyEncrypted ?? null) !== (draft.apiKeyEncrypted ?? null) || (prevExtra.credentialsJsonEncrypted ?? null) !== (draft.credentialsJsonEncrypted ?? null) || canonicalHeadersSig(prevExtra.headers) !== canonicalHeadersSig(draft.headers);
+    const credChanged = originChanged || kindChanged || (existing.apiKeyEncrypted ?? null) !== (draft.apiKeyEncrypted ?? null)
+      || (prevExtra.credentialsJsonEncrypted ?? null) !== (draft.credentialsJsonEncrypted ?? null) || canonicalHeadersSig(prevExtra.headers) !== canonicalHeadersSig(draft.headers);
     const nextCredVer = credChanged ? initialCredVer + 1 : initialCredVer;
     const nextExtra: InternalExtra = { ...prevExtra };
     delete nextExtra.unverifiedDraft;
@@ -2009,49 +2219,52 @@ export class ModelRouter implements ManageableModelRouter {
       headers: draft.headers,
       credentialsJsonEncrypted: draft.credentialsJsonEncrypted,
     });
-    applyCredMeta(nextExtra, { kind: draft.kind, origin: draftOrigin, isUrlBased: urlBased, credVersion: nextCredVer, hasCred: Boolean(draft.apiKeyEncrypted || draft.credentialsJsonEncrypted || hasAuthHeaders(draft.headers)), headers: draft.headers });
+    applyCredMeta(nextExtra, { kind: draft.kind, origin: draftOrigin, isUrlBased: urlBased, credVersion: nextCredVer,
+      hasCred: Boolean(draft.apiKeyEncrypted || draft.credentialsJsonEncrypted || hasAuthHeaders(draft.headers)),
+      headers: draft.headers });
     if (outcomes.length) this.applyVerifiedOutcomes({ extra: nextExtra, kind: draft.kind, baseUrl: draft.baseUrl ?? null, credVersion: nextCredVer, outcomes, resetExisting: true });
     else if (credChanged || endpointChanged) clearVerificationState(nextExtra);
 
     const now = new Date();
     await this.runDbMutation({
       fn: async (tx) => {
-        const fresh = await this.checkRowConcurrencyInTx(tx, cleanId, { initialResetGen, configVersion: initialCfgVer, credVersion: initialCredVer, instanceToken: initialInstToken, createdAtMs: initialCreatedMs, bindingsSig: initialBindingsSig, errorCode: 'DRAFT_CONFLICT', label: 'promoting draft' });
+        const fresh = await this.checkRowConcurrencyInTx(tx, cleanId, { initialResetGen, configVersion: initialCfgVer,
+          credVersion: initialCredVer, instanceToken: initialInstToken, createdAtMs: initialCreatedMs, bindingsSig: initialBindingsSig,
+          errorCode: 'DRAFT_CONFLICT', label: 'promoting draft' });
         const fd = parseExtra(fresh.extraConfigJson).unverifiedDraft;
         if (!fd || (fd.draftId ?? null) !== (draft.draftId ?? null) || (fd.draftVersion ?? null) !== (draft.draftVersion ?? null) || fd.savedAt !== draft.savedAt) {
-          throw new InvalidSlotBindingError(`Unverified draft for "${cleanId}" was modified or discarded concurrently while promoting.`, 409, 'DRAFT_CONFLICT');
+          throw slotErr(`Unverified draft for "${cleanId}" was modified or discarded concurrently while promoting.`, 409, 'DRAFT_CONFLICT');
         }
         await tx.update(schema.providerProfiles).set({
-          kind: draft.kind, label: draft.label, baseUrl: draft.baseUrl ?? null, apiKeyEncrypted: draft.apiKeyEncrypted ?? null, apiKeyHint: draft.apiKeyHint ?? null, defaultModel: draft.defaultModel ?? null,
+          kind: draft.kind, label: draft.label, baseUrl: draft.baseUrl ?? null, apiKeyEncrypted: draft.apiKeyEncrypted ?? null,
+            apiKeyHint: draft.apiKeyHint ?? null, defaultModel: draft.defaultModel ?? null,
           extraConfigJson: nextExtra, enabled: true,
           ...(outcomes.length ? { lastTestOk: true, lastTestedAt: now } : credChanged || endpointChanged ? { lastTestOk: null, lastTestedAt: null } : {}),
           updatedAt: now,
-        }).where(eq(schema.providerProfiles.id, cleanId));
+        }).where(byProfileId(cleanId));
         if (disallowedSlots.length) await tx.delete(schema.taskModelBindings).where(and(eq(schema.taskModelBindings.providerId, cleanId), inArray(schema.taskModelBindings.slot, disallowedSlots)));
       },
     });
-    this.invalidateProbeCaches();
-    return this.getOnboardingStatus();
+    return this.finishMutation();
   }
 
   async discardUnverifiedDraft(providerId: string): Promise<ModelOnboardingStatus> {
-    const cleanId = providerId.trim();
-    if (!cleanId) throw new InvalidSlotBindingError('Provider ID is required.', 400);
+    const cleanId = this.requireId(providerId);
     return this.mutateAndRefresh({
       fn: async (tx) => {
         const existing = await this.lockExistingProfile(tx, cleanId);
         const nextExtra = parseExtra(existing.extraConfigJson);
         delete nextExtra.unverifiedDraft;
         nextExtra.configVersion = this.configVerOf(existing) + 1;
-        await tx.update(schema.providerProfiles).set({ extraConfigJson: nextExtra, updatedAt: new Date() }).where(eq(schema.providerProfiles.id, cleanId));
+        await tx.update(schema.providerProfiles).set({ extraConfigJson: nextExtra, updatedAt: new Date() }).where(byProfileId(cleanId));
       },
     });
   }
 
   async updateSlotBindings(req: UpdateBindingsRequest, opts?: { requireVerification?: boolean }): Promise<ModelOnboardingStatus> {
     const initialResetGen = await this.readResetGeneration();
-    const initialSlotState = slotStateSignature(await this.readSlotModes(), await this.db.select().from(schema.taskModelBindings));
-    const providerMap = new Map((await this.db.select().from(schema.providerProfiles)).map((p) => [p.id, p]));
+    const initialSlotState = slotStateSignature(await this.readSlotModes(), await this.selectBindings());
+    const providerMap = new Map((await this.selectProfiles()).map((p) => [p.id, p]));
     const snaps = new Map<string, { configVersion: number; credVersion: number; kind: ProviderKind; endpoint: string | null; instanceToken: string | null; createdAtMs: number }>();
     const toDelete: TaskModelSlot[] = [];
     const toUpsert: Array<{ slot: TaskModelSlot; providerId: string; modelId: string }> = [];
@@ -2061,10 +2274,10 @@ export class ModelRouter implements ManageableModelRouter {
     const affectedSlots = new Set<TaskModelSlot>();
 
     for (const entry of req.bindings ?? []) {
-      if (!ALL_TASK_MODEL_SLOTS.includes(entry.slot)) throw new InvalidSlotBindingError(`Unknown task model slot "${String(entry.slot)}".`);
+      if (!ALL_TASK_MODEL_SLOTS.includes(entry.slot)) throw slotErr(`Unknown task model slot "${String(entry.slot)}".`);
       affectedSlots.add(entry.slot);
       const mode = entry.mode;
-      if (mode !== undefined && mode !== 'auto' && mode !== 'explicit' && mode !== 'disabled') throw new InvalidSlotBindingError(`Invalid slot binding mode "${String(mode)}".`);
+      if (mode !== undefined && mode !== 'auto' && mode !== 'explicit' && mode !== 'disabled') throw slotErr(`Invalid slot binding mode "${String(mode)}".`);
       const pid = entry.providerId?.trim() || '';
       const mid = entry.modelId?.trim() || '';
       if (mode === 'disabled' || mode === 'auto' || isVirtualProviderId(pid) || !pid || !mid) {
@@ -2073,16 +2286,22 @@ export class ModelRouter implements ManageableModelRouter {
         continue;
       }
       const p = providerMap.get(pid);
-      if (!p || isLegacyRemovedProviderKind(p.kind)) throw new InvalidSlotBindingError(`Provider profile "${pid}" does not exist.`);
-      if (!p.enabled) throw new InvalidSlotBindingError(`Provider profile "${p.label}" is disabled/draft and cannot be bound to slot "${entry.slot}".`);
+      if (!p || isLegacyRemovedProviderKind(p.kind)) throw slotErr(`Provider profile "${pid}" does not exist.`);
+      if (!p.enabled) throw slotErr(`Provider profile "${p.label}" is disabled/draft and cannot be bound to slot "${entry.slot}".`);
       if (!snaps.has(p.id)) {
-        snaps.set(p.id, { configVersion: this.configVerOf(p), credVersion: this.credVerOf(p), kind: p.kind, endpoint: normalizeEndpointUrl(p.baseUrl), instanceToken: instanceTokenOf(parseExtra(p.extraConfigJson)), createdAtMs: p.createdAt.getTime() });
+        snaps.set(p.id, { configVersion: this.configVerOf(p), credVersion: this.credVerOf(p), kind: p.kind, endpoint: normalizeEndpointUrl(p.baseUrl),
+          instanceToken: instanceTokenOf(parseExtra(p.extraConfigJson)), createdAtMs: p.createdAt.getTime() });
       }
       assertSlotCompatibleWithKind(entry.slot, p.kind, p.label);
       const pe = parseExtra(p.extraConfigJson);
       if (p.kind === 'vertex_adc') {
         await this.checkVertexCredsOrThrow(pe.credentialsJsonEncrypted);
-        if (!this.hasValidVertexAuth(pe)) throw new InvalidSlotBindingError('Vertex AI ADC is not configured: provide valid credentialsJson or configure GOOGLE_CLOUD_PROJECT + Application Default Credentials.', 400, 'VERTEX_ADC_NOT_CONFIGURED');
+        if (!this.hasValidVertexAuth(pe)) {
+        throw slotErr(
+          'Vertex AI ADC is not configured: provide valid credentialsJson or configure GOOGLE_CLOUD_PROJECT + Application Default Credentials.',
+          400, 'VERTEX_ADC_NOT_CONFIGURED',
+        );
+      }
       }
       await this.verifyCliReadyForBinding(p.kind, p.baseUrl ?? null, p.label);
 
@@ -2090,7 +2309,7 @@ export class ModelRouter implements ManageableModelRouter {
         const capGroup: 'text' | 'embedding' = entry.slot === 'embedding' ? 'embedding' : 'text';
         const pCredVer = this.credVerOf(p);
         if (this.isRowLastTestFailed(p, pe, pCredVer, isOriginScopedProviderKind(p.kind, p.baseUrl, pe))) {
-          throw new InvalidSlotBindingError(`Cannot bind "${p.label}" (${p.kind}) to slot "${entry.slot}": last connection check failed. Run and pass a connectivity test first.`, 400, 'PROVIDER_VERIFICATION_FAILED');
+          throw slotErr(`Cannot bind "${p.label}" (${p.kind}) to slot "${entry.slot}": last connection check failed. Run and pass a connectivity test first.`, 400, 'PROVIDER_VERIFICATION_FAILED');
         }
         const comboKey = `${p.id}:${capGroup}:${normalizeModelToken(mid)}`;
         if (!verifiedCombos.has(comboKey)) {
@@ -2099,7 +2318,7 @@ export class ModelRouter implements ManageableModelRouter {
             contextLabel: `Cannot bind "${p.label}" (${p.kind}) to slot "${entry.slot}"`,
             kind: p.kind, baseUrl: p.baseUrl ?? null, apiKey, credentialsJson: this.safeDecrypt(pe.credentialsJsonEncrypted) ?? undefined,
             headers: this.resolveBoundHeaders(p, p.kind, p.baseUrl),
-            project: pe.project, location: pe.location, timeoutSec: normalizeLocalTimeoutSec(pe.timeoutSec, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC),
+            project: pe.project, location: pe.location, timeoutSec: normalizeLocalTimeoutSec(pe.timeoutSec, LOCAL_TMO),
             targets: [{ slot: entry.slot, capGroup, modelId: mid }], existingRow: p, credVersion: pCredVer, configUnchanged: true, initialResetGen, requireVerification: opts?.requireVerification,
           });
           if (outcomes.length) {
@@ -2117,13 +2336,15 @@ export class ModelRouter implements ManageableModelRouter {
     await this.runDbMutation({
       ensureSlotModes: toDelete.length > 0 || toUpsert.length > 0,
       fn: async (tx) => {
-        if ((await this.lockResetGenerationInTx(tx)) !== initialResetGen) throw new InvalidSlotBindingError('Model configuration was reset concurrently while updating slot bindings.', 409, 'STATE_CONFLICT');
+        if ((await this.lockResetGenerationInTx(tx)) !== initialResetGen) throw slotErr('Model configuration was reset concurrently while updating slot bindings.', 409, 'STATE_CONFLICT');
         const locked = new Map<string, ProviderRow>();
         for (const pid of refIds) {
           const snap = snaps.get(pid)!;
-          const cur = await this.checkRowConcurrencyInTx(tx, pid, { initialResetGen, configVersion: snap.configVersion, credVersion: snap.credVersion, instanceToken: snap.instanceToken, createdAtMs: snap.createdAtMs, errorCode: 'STATE_CONFLICT', label: 'updating slot bindings' });
+          const cur = await this.checkRowConcurrencyInTx(tx, pid, { initialResetGen, configVersion: snap.configVersion,
+            credVersion: snap.credVersion, instanceToken: snap.instanceToken, createdAtMs: snap.createdAtMs, errorCode: 'STATE_CONFLICT',
+            label: 'updating slot bindings' });
           if (!cur.enabled || cur.kind !== snap.kind || normalizeEndpointUrl(cur.baseUrl) !== snap.endpoint) {
-            throw new InvalidSlotBindingError(`Provider profile "${pid}" changed or was deleted concurrently while updating slot bindings.`, 409, 'STATE_CONFLICT');
+            throw slotErr(`Provider profile "${pid}" changed or was deleted concurrently while updating slot bindings.`, 409, 'STATE_CONFLICT');
           }
           locked.set(pid, cur);
         }
@@ -2132,7 +2353,7 @@ export class ModelRouter implements ManageableModelRouter {
           const cur = locked.get(pid)!;
           const extra = parseExtra(cur.extraConfigJson);
           this.applyVerifiedOutcomes({ extra, kind: cur.kind, baseUrl: cur.baseUrl ?? null, credVersion: this.credVerOf(cur), outcomes });
-          await tx.update(schema.providerProfiles).set({ lastTestOk: true, lastTestedAt: now, extraConfigJson: extra, updatedAt: now }).where(eq(schema.providerProfiles.id, pid));
+          await tx.update(schema.providerProfiles).set({ lastTestOk: true, lastTestedAt: now, extraConfigJson: extra, updatedAt: now }).where(byProfileId(pid));
         }
         for (const slot of toDelete) {
           await tx.delete(schema.taskModelBindings).where(eq(schema.taskModelBindings.slot, slot));
@@ -2141,21 +2362,19 @@ export class ModelRouter implements ManageableModelRouter {
         for (const item of toUpsert) await upsertBindingSql(tx, item.slot, item.providerId, item.modelId, now);
       },
     });
-    this.invalidateProbeCaches();
-    return this.getOnboardingStatus();
+    return this.finishMutation();
   }
 
   async deleteProviderProfileWithImpact(providerId: string): Promise<DeleteProviderResponse> {
-    const cleanId = providerId.trim();
-    if (!cleanId) throw new InvalidSlotBindingError('Provider ID is required.', 400);
+    const cleanId = this.requireId(providerId);
     let affectedSlots: TaskModelSlot[] = [];
     await this.runDbMutation({
       fn: async (tx) => {
         await this.lockResetGenerationInTx(tx);
         await tx.execute(sql`SELECT id FROM provider_profiles WHERE id = ${cleanId} FOR UPDATE`);
         affectedSlots = (await tx.delete(schema.taskModelBindings).where(eq(schema.taskModelBindings.providerId, cleanId)).returning({ slot: schema.taskModelBindings.slot })).map((r) => r.slot);
-        if (!(await tx.delete(schema.providerProfiles).where(eq(schema.providerProfiles.id, cleanId)).returning({ id: schema.providerProfiles.id })).length) {
-          throw new InvalidSlotBindingError(`Provider profile "${cleanId}" does not exist.`, 404, 'PROVIDER_NOT_FOUND');
+        if (!(await tx.delete(schema.providerProfiles).where(byProfileId(cleanId)).returning({ id: schema.providerProfiles.id })).length) {
+          throw slotErr(`Provider profile "${cleanId}" does not exist.`, 404, 'PROVIDER_NOT_FOUND');
         }
       },
     });
@@ -2170,7 +2389,7 @@ export class ModelRouter implements ManageableModelRouter {
   async resetModels(req: ResetModelsRequest): Promise<ResetModelsResponse> {
     const mode = req.mode;
     if (mode !== 'routing_only' && mode !== 'full_local_reset') {
-      throw new InvalidSlotBindingError(`Invalid reset mode "${String(mode)}". Expected "routing_only" or "full_local_reset".`, 400);
+      throw slotErr(`Invalid reset mode "${String(mode)}". Expected "routing_only" or "full_local_reset".`, 400);
     }
     let clearedSlots: TaskModelSlot[] = [];
     let clearedProviderIds: string[] = [];
@@ -2192,7 +2411,7 @@ export class ModelRouter implements ManageableModelRouter {
   private async checkVertexCredsOrThrow(enc: string | null | undefined): Promise<void> {
     if (!enc) return;
     const v = validateVertexCredentialsJson(decryptSecret(enc, this.cryptoOptions));
-    if (!v.ok) throw new InvalidSlotBindingError(v.message, 400, 'INVALID_CREDENTIALS_JSON');
+    if (!v.ok) throw slotErr(v.message, 400, 'INVALID_CREDENTIALS_JSON');
   }
 
   private hasLocalRowDrifted(
@@ -2220,7 +2439,8 @@ export class ModelRouter implements ManageableModelRouter {
     return new CodexCliProviderAdapter({ codexPath: this.codexPath, scratchDir: this.scratchDir, env: this.envSource as NodeJS.ProcessEnv });
   }
 
-  private geminiAdapter(p: { kind: 'gemini_api' | 'vertex_adc'; apiKey?: string | null; baseUrl?: string | null; project?: string; location?: string; credentialsJson?: string; headers?: Record<string, string> }) {
+  private geminiAdapter(p: { kind: 'gemini_api' | 'vertex_adc'; apiKey?: string | null; baseUrl?: string | null; project?: string; location?: string; credentialsJson?: string; headers?: Record<string,
+    string> }) {
     return new GeminiProviderAdapter({ ...p, env: this.envSource });
   }
 
@@ -2229,17 +2449,29 @@ export class ModelRouter implements ManageableModelRouter {
   }
 
   private async executeProviderProbe(params: {
-    kind: ProviderKind; baseUrl: string | null; apiKey: string | null; authMode: ProviderAuthMode;
-    project?: string; location?: string; credentialsJson?: string; headers?: Record<string, string>;
-    timeoutSec: number; modelId: string | null; slot?: TaskModelSlot; exactModelRequired: boolean;
+    kind: ProviderKind;
+    baseUrl: string | null;
+    apiKey: string | null;
+    authMode: ProviderAuthMode;
+    project?: string;
+    location?: string;
+    credentialsJson?: string;
+    headers?: Record<string, string>;
+    timeoutSec: number;
+    modelId: string | null;
+    slot?: TaskModelSlot;
+    exactModelRequired: boolean;
   }): Promise<TestProviderResponse> {
     const isAnon = params.authMode === 'anonymous';
     const headers = isAnon ? stripAuthHeaders(params.headers) : params.headers;
     if (params.kind === 'gemini_api' || params.kind === 'vertex_adc') {
-      return this.geminiAdapter({ kind: params.kind, apiKey: isAnon ? null : params.apiKey, baseUrl: params.baseUrl, project: params.project, location: params.location, credentialsJson: isAnon ? undefined : params.credentialsJson, headers }).testConnection({ modelId: params.modelId, slot: params.slot, exactModelRequired: params.exactModelRequired });
+      return this.geminiAdapter({ kind: params.kind, apiKey: isAnon ? null : params.apiKey, baseUrl: params.baseUrl,
+        project: params.project, location: params.location, credentialsJson: isAnon ? undefined : params.credentialsJson,
+        headers }).testConnection({ modelId: params.modelId, slot: params.slot, exactModelRequired: params.exactModelRequired });
     }
     if (params.kind === 'openai_compatible') {
-      return this.openaiAdapter({ apiKey: isAnon ? null : params.apiKey, baseUrl: params.baseUrl, headers, anonymous: isAnon, timeoutMs: params.timeoutSec * 1000 }).testConnection({ modelId: params.modelId, slot: params.slot, exactModelRequired: params.exactModelRequired });
+      return this.openaiAdapter({ apiKey: isAnon ? null : params.apiKey, baseUrl: params.baseUrl, headers, anonymous: isAnon,
+        timeoutMs: params.timeoutSec * 1000 }).testConnection({ modelId: params.modelId, slot: params.slot, exactModelRequired: params.exactModelRequired });
     }
     if (params.kind === 'antigravity_acp') {
       return this.agyAdapter().testConnection({ slot: params.slot, modelId: params.modelId, exactModelRequired: params.exactModelRequired });
@@ -2249,7 +2481,9 @@ export class ModelRouter implements ManageableModelRouter {
     }
     if (params.kind === 'pi_cli') {
       const key = isAnon ? '' : params.apiKey;
-      return new GenericCliHarnessAdapter('pi_cli', this.getCliOptions({ localBaseUrl: params.baseUrl, localApiKey: key, ...(!this.piPath ? { localFetchFn: createOriginSafeFetch(this.localFetchFn ?? globalThis.fetch) } : {}) })).testConnection({ modelId: params.modelId, slot: params.slot, baseUrl: params.baseUrl, apiKey: key, timeoutSec: params.timeoutSec, exactModelRequired: params.exactModelRequired });
+      return new GenericCliHarnessAdapter('pi_cli', this.getCliOptions({ localBaseUrl: params.baseUrl, localApiKey: key,
+        ...(!this.piPath ? { localFetchFn: createOriginSafeFetch(this.localFetchFn ?? globalThis.fetch) } : {}) })).testConnection({ modelId: params.modelId,
+        slot: params.slot, baseUrl: params.baseUrl, apiKey: key, timeoutSec: params.timeoutSec, exactModelRequired: params.exactModelRequired });
     }
     if (isCliProviderKind(params.kind)) {
       return new GenericCliHarnessAdapter(params.kind, this.getCliOptions()).testConnection({ modelId: params.modelId, slot: params.slot, exactModelRequired: params.exactModelRequired });
@@ -2257,9 +2491,9 @@ export class ModelRouter implements ManageableModelRouter {
     const ok = embedTextsLocally(['connectivity check']).vectors[0]?.length === EMBEDDING_DIMENSIONS;
     return buildTestResponse({
       startedAt: Date.now(), checkedAt: new Date().toISOString(), ok, capability: 'embedding',
-      message: ok ? `Local deterministic 768-d hash embedding ready (${LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID}).` : 'Local deterministic embedding probe failed.',
+      message: ok ? `Local deterministic 768-d hash embedding ready (${LOCAL_EMB}).` : 'Local deterministic embedding probe failed.',
       serviceReachable: true, modelInCatalog: true, embeddingVerified: ok, requestedModel: params.modelId,
-      effectiveModel: ok ? LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID : null, downgradeReason: null, catalogModels: [LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID],
+      effectiveModel: ok ? LOCAL_EMB : null, downgradeReason: null, catalogModels: [LOCAL_EMB],
     });
   }
 
@@ -2269,26 +2503,37 @@ export class ModelRouter implements ManageableModelRouter {
     const initialResetGen = await this.readResetGeneration();
     let stored: ProviderRow | undefined;
     if (req.providerId?.trim()) {
-      stored = (await this.db.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.id, req.providerId.trim())))[0];
-      if (!stored) throw new InvalidSlotBindingError(`Provider profile "${req.providerId.trim()}" does not exist.`, 400, 'PROVIDER_NOT_FOUND');
-      if (req.kind !== undefined && req.kind !== stored.kind) throw new InvalidSlotBindingError(`Provider profile "${stored.id}" has kind "${stored.kind}", not "${req.kind}".`, 400, 'PROVIDER_KIND_MISMATCH');
+      stored = (await this.selectProfiles().where(byProfileId(req.providerId.trim())))[0];
+      if (!stored) throw slotErr(`Provider profile "${req.providerId.trim()}" does not exist.`, 400, 'PROVIDER_NOT_FOUND');
+      if (req.kind !== undefined && req.kind !== stored.kind) throw slotErr(`Provider profile "${stored.id}" has kind "${stored.kind}", not "${req.kind}".`, 400, 'PROVIDER_KIND_MISMATCH');
     } else if (req.authMode === 'saved' && req.kind) {
       stored = await this.findDedupCandidate(req.kind, req.baseUrl);
     }
 
     const kind = req.kind ?? stored?.kind;
-    if (!kind) throw new InvalidSlotBindingError('Provider kind is required for connectivity testing.', 400, 'INVALID_PROVIDER_KIND');
+    if (!kind) throw slotErr('Provider kind is required for connectivity testing.', 400, 'INVALID_PROVIDER_KIND');
     if (req.slot && !eligibleSlotsForProviderKind(kind).includes(req.slot)) {
-      return buildTestResponse({ startedAt, checkedAt, ok: false, errorKind: 'unknown', serviceReachable: false, detectedModels: [], message: `Provider kind "${kind}" cannot serve slot "${req.slot}".` });
+      return buildTestResponse({
+        startedAt,
+        checkedAt,
+        ok: false,
+        errorKind: 'unknown',
+        serviceReachable: false,
+        effectiveModel: null,
+        detectedModels: [],
+        message: `Provider kind "${kind}" cannot serve slot "${req.slot}".`,
+      });
     }
 
     const explicitKey = typeof req.apiKey === 'string' && req.apiKey.trim() ? req.apiKey.trim() : null;
-    if (explicitKey && !isRealEnvApiKey(explicitKey)) throw new InvalidSlotBindingError(`API key "${explicitKey}" is a placeholder value. Provide a valid API key instead.`);
+    if (explicitKey && !isRealEnvApiKey(explicitKey)) throw slotErr(`API key "${explicitKey}" is a placeholder value. Provide a valid API key instead.`);
 
     const inlineHeaders = cleanHeaderRecord(req.extraConfig?.headers);
     const effectiveBaseUrl = req.baseUrl !== undefined ? (req.baseUrl?.trim() || null) : (stored?.baseUrl ?? null);
     const storedExtra = parseExtra(stored?.extraConfigJson);
-    const snapshot = stored ? { id: stored.id, kind: stored.kind, origin: normalizeOrigin(stored.baseUrl), endpoint: normalizeEndpointUrl(stored.baseUrl), configVersion: this.configVerOf(stored), credVersion: this.credVerOf(stored), instanceToken: instanceTokenOf(storedExtra), createdAtMs: stored.createdAt.getTime(), headers: cleanHeaderRecord(storedExtra.headers) } : null;
+    const snapshot = stored ? { id: stored.id, kind: stored.kind, origin: normalizeOrigin(stored.baseUrl), endpoint: normalizeEndpointUrl(stored.baseUrl),
+      configVersion: this.configVerOf(stored), credVersion: this.credVerOf(stored), instanceToken: instanceTokenOf(storedExtra),
+      createdAtMs: stored.createdAt.getTime(), headers: cleanHeaderRecord(storedExtra.headers) } : null;
 
     const requestedModel = req.modelId?.trim() || null;
     const modelId = requestedModel || stored?.defaultModel || null;
@@ -2300,13 +2545,18 @@ export class ModelRouter implements ManageableModelRouter {
     const kindChanged = Boolean(stored && stored.kind !== kind);
     const storedHasCreds = Boolean(stored && (stored.apiKeyEncrypted || storedExtra.credentialsJsonEncrypted || hasAuthHeaders(storedExtra.headers)));
     const canReuse = Boolean(stored && storedHasCreds && canAttachStoredCredentials(stored, kind, effectiveBaseUrl, 'saved') && this.areAuthHeadersBound(stored, kind, effectiveBaseUrl, 'saved'));
-    const authMode = resolveEffectiveAuthMode({ authMode: req.authMode, apiKey: req.apiKey, extraConfig: inlineHeaders ? { headers: inlineHeaders } : undefined, hasExplicitProfileId: Boolean(req.providerId?.trim()), canReuseStoredCredentials: canReuse });
+    const authMode = resolveEffectiveAuthMode({ authMode: req.authMode, apiKey: req.apiKey, extraConfig: inlineHeaders ? { headers: inlineHeaders } : undefined,
+      hasExplicitProfileId: Boolean(req.providerId?.trim()), canReuseStoredCredentials: canReuse });
     const canUseStored = !stored || !storedHasCreds || (canAttachStoredCredentials(stored, kind, effectiveBaseUrl, authMode) && this.areAuthHeadersBound(stored, kind, effectiveBaseUrl, authMode));
 
     if (authMode === 'saved' && stored && storedHasCreds && !canUseStored) {
       return buildTestResponse({
-        startedAt, checkedAt, ok: false, errorKind: 'origin_mismatch', serviceReachable: false, capability: req.slot === 'embedding' ? 'embedding' : 'chat', requestedModel, effectiveModel: null, detectedModels: [],
-        message: `Target origin (${targetOrigin ?? 'none'}) or kind (${kind}) does not match saved credential origin (${storedOrigin ?? 'none'}) / kind (${stored.kind}). Provide a new API key or switch to anonymous mode.`,
+        startedAt, checkedAt, ok: false, errorKind: 'origin_mismatch', serviceReachable: false,
+          capability: req.slot === 'embedding' ? 'embedding' : 'chat', requestedModel, effectiveModel: null,
+          detectedModels: [],
+        message:
+          `Target origin (${targetOrigin ?? 'none'}) or kind (${kind}) does not match saved credential origin `
+          + `(${storedOrigin ?? 'none'}) / kind (${stored.kind}). Provide a new API key or switch to anonymous mode.`,
       });
     }
 
@@ -2314,10 +2564,11 @@ export class ModelRouter implements ManageableModelRouter {
       : authMode === 'replace' ? explicitKey
       : stored?.apiKeyEncrypted && canAttachStoredCredentials(stored, kind, effectiveBaseUrl, 'saved') ? decryptSecret(stored.apiKeyEncrypted, this.cryptoOptions)
       : kind === 'gemini_api' && !effectiveBaseUrl ? this.getEnvGeminiApiKey() : null;
-    const timeoutSec = normalizeLocalTimeoutSec(req.timeoutSec ?? req.extraConfig?.timeoutSec ?? storedExtra.timeoutSec, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC);
+    const timeoutSec = normalizeLocalTimeoutSec(req.timeoutSec ?? req.extraConfig?.timeoutSec ?? storedExtra.timeoutSec, LOCAL_TMO);
     const credentialsJson = typeof req.extraConfig?.credentialsJson === 'string' && req.extraConfig.credentialsJson.trim()
       ? req.extraConfig.credentialsJson.trim()
-      : authMode === 'saved' && storedExtra.credentialsJsonEncrypted && canAttachStoredCredentials(stored, kind, effectiveBaseUrl, 'saved') ? decryptSecret(storedExtra.credentialsJsonEncrypted, this.cryptoOptions) : undefined;
+      : authMode === 'saved' && storedExtra.credentialsJsonEncrypted && canAttachStoredCredentials(stored, kind,
+        effectiveBaseUrl, 'saved') ? decryptSecret(storedExtra.credentialsJsonEncrypted, this.cryptoOptions) : undefined;
 
     const boundStoredHeaders = stored && this.areAuthHeadersBound(stored, kind, effectiveBaseUrl, 'saved') ? storedExtra.headers : undefined;
     const effectiveHeaders =
@@ -2338,15 +2589,17 @@ export class ModelRouter implements ManageableModelRouter {
     }
 
     const hasInlineOverride = Boolean(explicitKey || hasAuthHeaders(inlineHeaders) || (typeof req.extraConfig?.credentialsJson === 'string' && req.extraConfig.credentialsJson.trim()));
-    if (snapshot && authMode === 'saved' && !hasInlineOverride && headerRecordsEqual(effectiveHeaders, snapshot.headers) && kind === snapshot.kind && targetOrigin === snapshot.origin && targetEndpoint === snapshot.endpoint) {
+    if (snapshot && authMode === 'saved' && !hasInlineOverride && headerRecordsEqual(effectiveHeaders, snapshot.headers)
+      && kind === snapshot.kind && targetOrigin === snapshot.origin && targetEndpoint === snapshot.endpoint) {
       await this.runDbMutation({
         fn: async (tx) => {
           if ((await this.lockResetGenerationInTx(tx)) !== initialResetGen) return;
           await tx.execute(sql`SELECT id FROM provider_profiles WHERE id = ${snapshot.id} FOR UPDATE`);
-          const [cur] = await tx.select().from(schema.providerProfiles).where(eq(schema.providerProfiles.id, snapshot.id));
+          const [cur] = await tx.select().from(schema.providerProfiles).where(byProfileId(snapshot.id));
           if (!cur) return;
           const sameInst = snapshot.instanceToken !== null ? instanceTokenOf(parseExtra(cur.extraConfigJson)) === snapshot.instanceToken : cur.createdAt.getTime() === snapshot.createdAtMs;
-          if (!sameInst || this.configVerOf(cur) !== snapshot.configVersion || this.credVerOf(cur) !== snapshot.credVersion || cur.kind !== snapshot.kind || normalizeOrigin(cur.baseUrl) !== snapshot.origin || normalizeEndpointUrl(cur.baseUrl) !== snapshot.endpoint) return;
+          if (!sameInst || this.configVerOf(cur) !== snapshot.configVersion || this.credVerOf(cur) !== snapshot.credVersion
+            || cur.kind !== snapshot.kind || normalizeOrigin(cur.baseUrl) !== snapshot.origin || normalizeEndpointUrl(cur.baseUrl) !== snapshot.endpoint) return;
           const ce = parseExtra(cur.extraConfigJson);
           const nextExtra: InternalExtra = { ...ce };
           const errText = result.ok ? null : (result.error ?? result.message ?? 'Connection check failed');
@@ -2357,11 +2610,12 @@ export class ModelRouter implements ManageableModelRouter {
           nextExtra.lastTestEndpoint = targetEndpoint;
           nextExtra.lastTestCredentialVersion = snapshot.credVersion;
           if (result.ok) {
-            this.applyVerifiedOutcomes({ extra: nextExtra, kind, baseUrl: effectiveBaseUrl, credVersion: snapshot.credVersion, outcomes: [{ res: result, requestedModel: result.requestedModel ?? modelId }] });
+            this.applyVerifiedOutcomes({ extra: nextExtra, kind, baseUrl: effectiveBaseUrl, credVersion: snapshot.credVersion,
+              outcomes: [{ res: result, requestedModel: result.requestedModel ?? modelId }] });
           } else {
             applyTestFailureToExtra(ce, nextExtra, result);
           }
-          await tx.update(schema.providerProfiles).set({ lastTestedAt: new Date(), lastTestOk: result.ok, extraConfigJson: nextExtra, updatedAt: new Date() }).where(eq(schema.providerProfiles.id, snapshot.id));
+          await tx.update(schema.providerProfiles).set({ lastTestedAt: new Date(), lastTestOk: result.ok, extraConfigJson: nextExtra, updatedAt: new Date() }).where(byProfileId(snapshot.id));
         },
       });
       if (snapshot.kind === 'pi_cli') this.invalidateProbeCaches();
@@ -2379,12 +2633,12 @@ export class ModelRouter implements ManageableModelRouter {
     if (!target) throw new ModelNotConfiguredError(input.slot);
 
     const k = target.providerKind;
-    const timeoutMs = target.extraConfig.timeoutSec ? normalizeLocalTimeoutSec(target.extraConfig.timeoutSec, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC) * 1000 : undefined;
+    const timeoutMs = this.targetTimeoutMs(target);
     let data: T;
     if (k === 'gemini_api' || k === 'vertex_adc') {
       data = await this.geminiAdapter({ kind: k, apiKey: target.apiKey, baseUrl: target.baseUrl, ...target.extraConfig }).generateStructured(target.modelId, eff);
     } else if (k === 'openai_compatible' || (k === 'pi_cli' && normalizeLocalBaseUrl(target.baseUrl))) {
-      data = await this.openaiAdapter({ apiKey: target.apiKey, baseUrl: target.baseUrl, headers: target.extraConfig.headers, ...(timeoutMs ? { timeoutMs } : {}), ...(k === 'pi_cli' && this.localFetchFn ? { fetchFn: this.localFetchFn } : {}) }).generateStructured(target.modelId, eff);
+      data = await this.createOpenAiTargetAdapter(target, timeoutMs).generateStructured(target.modelId, eff);
     } else if (k === 'antigravity_acp') {
       data = await this.agyAdapter().generateStructured(target.modelId, eff);
     } else if (k === 'codex_cli') {
@@ -2408,29 +2662,84 @@ export class ModelRouter implements ManageableModelRouter {
 
     const k = target.providerKind;
     const baseResult = { providerKind: k, providerId: target.providerId, modelId: target.modelId };
-    const timeoutMs = target.extraConfig.timeoutSec ? normalizeLocalTimeoutSec(target.extraConfig.timeoutSec, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC) * 1000 : undefined;
+    const timeoutMs = this.targetTimeoutMs(target);
 
     if (k === 'antigravity_acp') {
       const mcpServers: AcpMcpServerLaunchSpec[] = input.mcpServer
-        ? [{ name: input.mcpServer.name, command: input.mcpServer.command, args: input.mcpServer.args, env: input.mcpServer.env ? Object.entries(input.mcpServer.env).map(([name, value]) => ({ name, value })) : undefined }]
+        ? [{
+            name: input.mcpServer.name,
+            command: input.mcpServer.command,
+            args: input.mcpServer.args,
+            env: input.mcpServer.env ? Object.entries(input.mcpServer.env).map(([name, value]) => ({ name, value })) : undefined,
+          }]
         : [];
-      const res = await this.agyAdapter().runAgentTurn({ systemInstruction: input.systemInstruction, userPrompt: input.userPrompt, cwd: input.cwd, modelId: target.modelId, mcpServers, signal: input.signal, onTextDelta: input.onTextDelta, onToolUpdate: input.onExternalToolUpdate, onPlanUpdate: input.onExternalPlanUpdate });
+      const res = await this.agyAdapter().runAgentTurn({
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        cwd: input.cwd,
+        modelId: target.modelId,
+        mcpServers,
+        signal: input.signal,
+        onTextDelta: input.onTextDelta,
+        onToolUpdate: input.onExternalToolUpdate,
+        onPlanUpdate: input.onExternalPlanUpdate,
+      });
       return { ...baseResult, handled: true, replyText: res.replyText, toolCallCount: 0 };
     }
     if (k === 'codex_cli') {
-      const res = await this.codexAdapter().runAgentTurn({ systemInstruction: input.systemInstruction, userPrompt: input.userPrompt, cwd: input.cwd, modelId: target.modelId, mcpServers: input.mcpServer ? [input.mcpServer] : [], signal: input.signal, hasExternalSideEffects: input.hasExternalSideEffects, onTextDelta: input.onTextDelta });
+      const res = await this.codexAdapter().runAgentTurn({
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        cwd: input.cwd,
+        modelId: target.modelId,
+        mcpServers: input.mcpServer ? [input.mcpServer] : [],
+        signal: input.signal,
+        hasExternalSideEffects: input.hasExternalSideEffects,
+        onTextDelta: input.onTextDelta,
+      });
       return { ...baseResult, handled: true, replyText: res.replyText, toolCallCount: 0 };
     }
     if (k === 'openai_compatible' || (k === 'pi_cli' && normalizeLocalBaseUrl(target.baseUrl))) {
-      const res = await this.openaiAdapter({ apiKey: target.apiKey, baseUrl: target.baseUrl, headers: target.extraConfig.headers, ...(timeoutMs ? { timeoutMs } : {}), ...(k === 'pi_cli' && this.localFetchFn ? { fetchFn: this.localFetchFn } : {}) }).generateAgentToolLoop({ modelId: target.modelId, systemInstruction: input.systemInstruction, userPrompt: input.userPrompt, tools: input.tools, maxSteps: input.maxSteps, signal: input.signal, onToolCall: input.onToolCall, onTextDelta: input.onTextDelta });
-      return { ...baseResult, handled: !res.unsupportedFallback, unsupportedFallback: res.unsupportedFallback, replyText: res.replyText, toolCallCount: res.toolCallCount };
+      const res = await this.createOpenAiTargetAdapter(target, timeoutMs).generateAgentToolLoop({
+        modelId: target.modelId,
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        tools: input.tools,
+        maxSteps: input.maxSteps,
+        signal: input.signal,
+        onToolCall: input.onToolCall,
+        onTextDelta: input.onTextDelta,
+      });
+      return {
+        ...baseResult,
+        handled: !res.unsupportedFallback,
+        unsupportedFallback: res.unsupportedFallback,
+        replyText: res.replyText,
+        toolCallCount: res.toolCallCount,
+      };
     }
     if (isCliProviderKind(k)) {
-      const res = await new GenericCliHarnessAdapter(k, this.getCliOptions(timeoutMs ? { execTimeoutMs: timeoutMs } : undefined)).runAgentTurn({ systemInstruction: input.systemInstruction, userPrompt: input.userPrompt, cwd: input.cwd, modelId: target.modelId, signal: input.signal, onTextDelta: input.onTextDelta });
+      const res = await new GenericCliHarnessAdapter(k, this.getCliOptions(timeoutMs ? { execTimeoutMs: timeoutMs } : undefined)).runAgentTurn({
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        cwd: input.cwd,
+        modelId: target.modelId,
+        signal: input.signal,
+        onTextDelta: input.onTextDelta,
+      });
       return { ...baseResult, handled: true, replyText: res.replyText, toolCallCount: 0 };
     }
     if (k === 'gemini_api' || k === 'vertex_adc') {
-      const res = await this.geminiAdapter({ kind: k, apiKey: target.apiKey, baseUrl: target.baseUrl, ...target.extraConfig }).generateAgentToolLoop({ modelId: target.modelId, systemInstruction: input.systemInstruction, userPrompt: input.userPrompt, tools: input.tools, maxSteps: input.maxSteps, signal: input.signal, onToolCall: input.onToolCall, onTextDelta: input.onTextDelta });
+      const res = await this.geminiAdapter({ kind: k, apiKey: target.apiKey, baseUrl: target.baseUrl, ...target.extraConfig }).generateAgentToolLoop({
+        modelId: target.modelId,
+        systemInstruction: input.systemInstruction,
+        userPrompt: input.userPrompt,
+        tools: input.tools,
+        maxSteps: input.maxSteps,
+        signal: input.signal,
+        onToolCall: input.onToolCall,
+        onTextDelta: input.onTextDelta,
+      });
       return { ...baseResult, handled: true, replyText: res.replyText, toolCallCount: res.toolCallCount };
     }
     throw new ModelNotConfiguredError(candidateSlots[0] ?? 'deep_reasoning', `Provider kind "${k}" does not support agent turns.`);
@@ -2453,10 +2762,12 @@ export class ModelRouter implements ManageableModelRouter {
     if (!texts.length) return { vectors: [], modelId: target.modelId, embeddingSpaceId };
 
     if (target.providerKind === 'gemini_api' || target.providerKind === 'vertex_adc') {
-      return { vectors: await this.geminiAdapter({ kind: target.providerKind, apiKey: target.apiKey, baseUrl: target.baseUrl, ...target.extraConfig }).embedTexts(target.modelId, texts, opts), modelId: target.modelId, embeddingSpaceId };
+      return { vectors: await this.geminiAdapter({ kind: target.providerKind, apiKey: target.apiKey, baseUrl: target.baseUrl,
+        ...target.extraConfig }).embedTexts(target.modelId, texts, opts), modelId: target.modelId, embeddingSpaceId };
     }
     if (target.providerKind === 'openai_compatible') {
-      return { vectors: await this.openaiAdapter({ apiKey: target.apiKey, baseUrl: target.baseUrl, headers: target.extraConfig.headers }).embedTexts(target.modelId, texts), modelId: target.modelId, embeddingSpaceId };
+      return { vectors: await this.openaiAdapter({ apiKey: target.apiKey, baseUrl: target.baseUrl, headers: target.extraConfig.headers }).embedTexts(target.modelId,
+        texts), modelId: target.modelId, embeddingSpaceId };
     }
     if (this.enableLocalEmbeddingFallback) return embedTextsLocally(texts);
     throw new ModelNotConfiguredError('embedding', `Provider kind "${target.providerKind}" does not support embedding vectors.`);

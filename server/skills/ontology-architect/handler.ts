@@ -5,12 +5,7 @@ import { hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceH
 import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import { buildSourceCoverageManifest, sampleSlicesBalancedAcrossSources } from '../balancedSampler';
 import { deterministicSlug, recordSkillRun, shortHash, type DbOrTx } from '../shared';
-import {
-  loadSkillMarkdown,
-  ModelNotConfiguredError,
-  type SkillExecutionContext,
-  type SkillModule,
-} from '../types';
+import { loadSkillMarkdown, ModelNotConfiguredError, type SkillExecutionContext, type SkillModule } from '../types';
 import {
   OntologyArchitectInputSchema,
   OntologyArchitectOutputSchema,
@@ -151,16 +146,19 @@ function collectPreserved(
   refEntIds: Set<string>,
 ) {
   const preservedRelIds = new Set(relations.filter((rt) => rt.origin === 'user' || refRelIds.has(rt.id)).map((rt) => rt.id));
-  for (const rt of relations) if (preservedRelIds.has(rt.id)) { refEntIds.add(rt.fromTypeId); refEntIds.add(rt.toTypeId); }
+  for (const rt of relations) {
+    if (preservedRelIds.has(rt.id)) {
+      refEntIds.add(rt.fromTypeId);
+      refEntIds.add(rt.toTypeId);
+    }
+  }
   const preservedEntIds = new Set(entities.filter((et) => et.origin === 'user' || refEntIds.has(et.id)).map((et) => et.id));
   return { preservedRelIds, preservedEntIds };
 }
 
 function remintCollisions<T extends { id: string; name: string; isNew: boolean }>(
   items: T[],
-  preservedIds: Set<string>,
-  prefix: string,
-  fallback: string,
+  preservedIds: Set<string>, prefix: string, fallback: string,
   onRemap: (oldId: string, newId: string) => void,
 ) {
   const used = new Set([...preservedIds, ...items.map((i) => i.id)]);
@@ -182,34 +180,44 @@ async function insertMembership(
   await tx.insert(schema.lensTypeMemberships).values({
     id: opts.id, projectId: opts.projectId, lensId: opts.lensId, memberKind: opts.kind,
     entityTypeId: opts.kind === 'entity' ? opts.targetId : null,
-    relationTypeId: opts.kind === 'relation' ? opts.targetId : null,
-    overrideName: opts.overrideName ?? null, overrideLabel: opts.overrideLabel ?? null,
-    overrideDescription: opts.overrideDescription ?? null, overrideExamples: opts.overrideExamples ?? null,
-    sortOrder: opts.sortOrder,
+    relationTypeId: opts.kind === 'relation' ? opts.targetId : null, overrideName: opts.overrideName ?? null, overrideLabel: opts.overrideLabel ?? null,
+    overrideDescription: opts.overrideDescription ?? null, overrideExamples: opts.overrideExamples ?? null, sortOrder: opts.sortOrder,
   });
 }
 
 async function persistEntityRow(tx: DbOrTx, pid: string, et: ResolvedEntity, now: Date, upsert: boolean) {
-  const vals = { id: et.id, projectId: pid, name: et.name, color: et.color, description: et.description, examples: et.examples, origin: et.origin, sortOrder: et.sortOrder, createdAt: now, updatedAt: now };
+  const vals = {
+    id: et.id, projectId: pid, name: et.name, color: et.color, description: et.description, examples: et.examples, origin: et.origin, sortOrder: et.sortOrder, createdAt: now, updatedAt: now,
+  };
   const q = tx.insert(schema.ontologyEntityTypes).values(vals);
-  if (!upsert) { await q; return; }
+  if (!upsert) {
+    await q;
+    return;
+  }
   const baseSet = { sortOrder: et.sortOrder, updatedAt: now };
-  await q.onConflictDoUpdate({ target: schema.ontologyEntityTypes.id, set: et.origin === 'user' ? baseSet : { name: et.name, color: et.color, description: et.description, examples: et.examples, ...baseSet } });
+  const set = et.origin === 'user' ? baseSet : { name: et.name, color: et.color, description: et.description, examples: et.examples, ...baseSet };
+  await q.onConflictDoUpdate({ target: schema.ontologyEntityTypes.id, set });
 }
 
 async function persistRelationRow(tx: DbOrTx, pid: string, rt: ResolvedRelation, now: Date, upsert: boolean) {
-  const vals = { id: rt.id, projectId: pid, name: rt.name, label: rt.label, fromTypeId: rt.fromTypeId, toTypeId: rt.toTypeId, description: rt.description, isSymmetric: rt.isSymmetric, origin: rt.origin, sortOrder: rt.sortOrder, createdAt: now, updatedAt: now };
+  const vals = {
+    id: rt.id, projectId: pid, name: rt.name, label: rt.label, fromTypeId: rt.fromTypeId, toTypeId: rt.toTypeId,
+    description: rt.description, isSymmetric: rt.isSymmetric, origin: rt.origin, sortOrder: rt.sortOrder, createdAt: now, updatedAt: now,
+  };
   const q = tx.insert(schema.ontologyRelationTypes).values(vals);
-  if (!upsert) { await q; return; }
+  if (!upsert) {
+    await q;
+    return;
+  }
   const baseSet = { sortOrder: rt.sortOrder, updatedAt: now };
-  await q.onConflictDoUpdate({ target: schema.ontologyRelationTypes.id, set: rt.origin === 'user' ? baseSet : { name: rt.name, label: rt.label, fromTypeId: rt.fromTypeId, toTypeId: rt.toTypeId, description: rt.description, isSymmetric: rt.isSymmetric, ...baseSet } });
+  const set = rt.origin === 'user'
+    ? baseSet
+    : { name: rt.name, label: rt.label, fromTypeId: rt.fromTypeId, toTypeId: rt.toTypeId, description: rt.description, isSymmetric: rt.isSymmetric, ...baseSet };
+  await q.onConflictDoUpdate({ target: schema.ontologyRelationTypes.id, set });
 }
 
 function buildLensProjections(
-  projHash: string,
-  rawLenses: LlmInducedLens[],
-  entities: ResolvedEntity[],
-  relations: ResolvedRelation[],
+  projHash: string, rawLenses: LlmInducedLens[], entities: ResolvedEntity[], relations: ResolvedRelation[],
   keyToEntity: Map<string, ResolvedEntity>,
   keyToRelation: Map<string, ResolvedRelation>,
 ): ResolvedLens[] {
@@ -235,14 +243,20 @@ function buildLensProjections(
     for (const em of raw.entityMemberships) {
       const m = keyToEntity.get(normKey(em.entityKey)) ?? resolveEntityLookup(em.entityKey, entities);
       if (!m || entMap.has(m.id)) continue;
-      entMap.set(m.id, { entityTypeId: m.id, overrideName: cleanOverride(em.overrideName, m.name), overrideDescription: cleanOverride(em.overrideDescription, m.description), overrideExamples: cleanOverride(em.overrideExamples, m.examples) });
+      entMap.set(m.id, {
+        entityTypeId: m.id, overrideName: cleanOverride(em.overrideName, m.name),
+        overrideDescription: cleanOverride(em.overrideDescription, m.description), overrideExamples: cleanOverride(em.overrideExamples, m.examples),
+      });
     }
     const relMap = new Map<string, RelMember>();
     for (const rm of raw.relationMemberships) {
       const rk = normKey(rm.relationKey);
       const m = keyToRelation.get(rk) ?? relations.find((r) => r.id === rm.relationKey || normKey(r.key) === rk || normKey(r.name) === rk || normKey(r.label) === rk);
       if (!m || relMap.has(m.id)) continue;
-      relMap.set(m.id, { relationTypeId: m.id, overrideName: cleanOverride(rm.overrideName ? normalizeRelationName(rm.overrideName) : null, m.name), overrideLabel: cleanOverride(rm.overrideLabel, m.label), overrideDescription: cleanOverride(rm.overrideDescription, m.description) });
+      relMap.set(m.id, {
+        relationTypeId: m.id, overrideName: cleanOverride(rm.overrideName ? normalizeRelationName(rm.overrideName) : null, m.name),
+        overrideLabel: cleanOverride(rm.overrideLabel, m.label), overrideDescription: cleanOverride(rm.overrideDescription, m.description),
+      });
     }
 
     if (entMap.size === 0) for (const et of entities) entMap.set(et.id, emptyEnt(et.id));
@@ -261,8 +275,7 @@ function buildLensProjections(
       name: raw.name.trim() || `Lens ${idx + 1}`,
       shortLabel: (raw.shortLabel.trim() || raw.name.trim() || `Lens ${idx + 1}`).slice(0, 24),
       tagline: raw.tagline.trim() || `Comparative research perspective ${idx + 1} grounded in Stage 01 slices.`,
-      description: raw.description.trim() || raw.tagline.trim() || `Analytical lens ${idx + 1}.`,
-      entityMemberships: Array.from(entMap.values()),
+      description: raw.description.trim() || raw.tagline.trim() || `Analytical lens ${idx + 1}.`, entityMemberships: Array.from(entMap.values()),
       relationMemberships: Array.from(relMap.values()),
     });
   }
@@ -275,8 +288,10 @@ function buildLensProjections(
   for (const et of entities) if (!coveredEnt.has(et.id)) ensureEnt(et.id);
   for (const rt of relations) {
     if (!coveredRel.has(rt.id) && !pRels.has(rt.id)) {
-      ensureEnt(rt.fromTypeId); ensureEnt(rt.toTypeId);
-      primary.relationMemberships.push(emptyRel(rt.id)); pRels.add(rt.id);
+      ensureEnt(rt.fromTypeId);
+      ensureEnt(rt.toTypeId);
+      primary.relationMemberships.push(emptyRel(rt.id));
+      pRels.add(rt.id);
     }
   }
   return lenses;
@@ -312,11 +327,13 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
       existingNodes, existingMentions, existingTriples, existingOverrides,
     ] = await Promise.all([
       ctx.db.select().from(schema.sources).where(eq(schema.sources.projectId, pid)).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
-      ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson }).from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)),
+      ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson })
+        .from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)),
       ctx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, pid)).orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
       ctx.db.select().from(schema.projectThemes).where(eq(schema.projectThemes.projectId, pid)).orderBy(asc(schema.projectThemes.sortOrder), asc(schema.projectThemes.id)),
       ctx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, pid)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
-      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid)).orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
+      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid))
+        .orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
       ctx.db.select().from(schema.ontologyLenses).where(eq(schema.ontologyLenses.projectId, pid)).orderBy(asc(schema.ontologyLenses.sortOrder), asc(schema.ontologyLenses.id)),
       ctx.db.select().from(schema.lensTypeMemberships).where(eq(schema.lensTypeMemberships.projectId, pid)).orderBy(asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
       ctx.db.select({ id: schema.canonicalNodes.id, primaryTypeId: schema.canonicalNodes.primaryTypeId }).from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, pid)),
@@ -383,8 +400,11 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
         'Induce a project-shared pool of entity types (colors restricted to teal|lapis|amber|crimson|plum|forest) and directed Domain -> Range relation types covering ALL active sources in the manifest, and project EXACTLY 3 complementary research lenses over that shared pool.',
       ].filter((l): l is string => l !== null).join('\n');
 
-      const llmRes = await ctx.modelRouter.generateStructured({ slot: 'deep_reasoning', schemaName: 'ontology_induction', outputSchema: OntologyInductionLlmSchema, systemInstruction: skillDoc.body, userPrompt });
-      rawProviderId = llmRes.providerId; usedModelId = llmRes.modelId;
+      const llmRes = await ctx.modelRouter.generateStructured({
+        slot: 'deep_reasoning', schemaName: 'ontology_induction', outputSchema: OntologyInductionLlmSchema, systemInstruction: skillDoc.body, userPrompt,
+      });
+      rawProviderId = llmRes.providerId;
+      usedModelId = llmRes.modelId;
       const data = llmRes.data;
 
       ctx.emitStep?.('Validating Domain -> Range closure & persisting shared lens pool…');
@@ -403,7 +423,10 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
         if (!cleanName) continue;
         const normName = normKey(cleanName);
         const dup = seenEntNames.get(normName);
-        if (dup) { if (rawEt.key.trim()) keyToEntity.set(normKey(rawEt.key), dup); continue; }
+        if (dup) {
+          if (rawEt.key.trim()) keyToEntity.set(normKey(rawEt.key), dup);
+          continue;
+        }
         const match = existingByNorm.get(normName);
         const reuse = Boolean(match && !claimedEntIds.has(match.id));
         const id = reuse && match ? (usedEntIds.add(match.id), match.id) : mintUniqueId(`et-${projHash}-${slugify(cleanName, 'entity')}`, usedEntIds);
@@ -413,8 +436,7 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
           id, key: rawEt.key.trim() || cleanName, name: keep && match ? match.name : cleanName,
           color: keep && match ? match.color : sanitizeEntityColor(rawEt.color, resolvedEntities.length),
           description: keep && match ? match.description : rawEt.description.trim() || `${cleanName} entity grounded in field slices.`,
-          examples: keep && match ? match.examples : rawEt.examples.trim(),
-          origin: keep ? 'user' : 'agent', sortOrder: resolvedEntities.length, isNew: !reuse,
+          examples: keep && match ? match.examples : rawEt.examples.trim(), origin: keep ? 'user' : 'agent', sortOrder: resolvedEntities.length, isNew: !reuse,
         };
         resolvedEntities.push(item); seenEntNames.set(normName, item);
         for (const k of [item.key, cleanName, item.id]) keyToEntity.set(normKey(k), item);
@@ -431,7 +453,10 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
       const registerRel = (key: string, name: string, label: string, fromEt: ResolvedEntity, toEt: ResolvedEntity, description: string, isSymmetric: boolean, baseSlug: string) => {
         const tripleKey = `${normKey(name)}|${fromEt.id}|${toEt.id}`;
         const dup = seenRelKeys.get(tripleKey);
-        if (dup) { if (key.trim()) keyToRelation.set(normKey(key), dup); return; }
+        if (dup) {
+          if (key.trim()) keyToRelation.set(normKey(key), dup);
+          return;
+        }
         const match = existingRelByKey.get(tripleKey);
         const reuse = Boolean(match && !claimedRelIds.has(match.id));
         const id = reuse && match ? (usedRelIds.add(match.id), match.id) : mintUniqueId(`rt-${projHash}-${baseSlug}`, usedRelIds);
@@ -440,8 +465,7 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
         const item: ResolvedRelation = {
           id, key: key.trim() || name, name: keep && match ? match.name : name, label: keep && match ? match.label : label,
           fromTypeId: fromEt.id, toTypeId: toEt.id, description: keep && match ? match.description : description,
-          isSymmetric: keep && match ? Boolean(match.isSymmetric) : isSymmetric,
-          origin: keep ? 'user' : 'agent', sortOrder: resolvedRelations.length, isNew: !reuse,
+          isSymmetric: keep && match ? Boolean(match.isSymmetric) : isSymmetric, origin: keep ? 'user' : 'agent', sortOrder: resolvedRelations.length, isNew: !reuse,
         };
         resolvedRelations.push(item); seenRelKeys.set(tripleKey, item);
         for (const k of [item.key, item.name, item.id]) keyToRelation.set(normKey(k), item);
@@ -507,22 +531,45 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
 
         for (let lIdx = 0; lIdx < finalLenses.length; lIdx++) {
           const lens = finalLenses[lIdx]!;
-          await tx.insert(schema.ontologyLenses).values({ id: lens.id, projectId: pid, slug: lens.slug, name: lens.name, shortLabel: lens.shortLabel, tagline: lens.tagline, description: lens.description, origin: 'agent', sortOrder: lIdx, createdAt: now, updatedAt: now });
+          await tx.insert(schema.ontologyLenses).values({
+            id: lens.id, projectId: pid, slug: lens.slug, name: lens.name, shortLabel: lens.shortLabel,
+            tagline: lens.tagline, description: lens.description, origin: 'agent', sortOrder: lIdx, createdAt: now, updatedAt: now,
+          });
           for (let i = 0; i < lens.entityMemberships.length; i++) {
             const em = lens.entityMemberships[i]!;
-            await insertMembership(tx, { id: `ltm-${projHash}-${lens.slug}-ent-${i}-${shortHash(em.entityTypeId, 4)}`, projectId: pid, lensId: lens.id, kind: 'entity', targetId: em.entityTypeId, sortOrder: i, overrideName: em.overrideName, overrideDescription: em.overrideDescription, overrideExamples: em.overrideExamples });
+            await insertMembership(tx, {
+              id: `ltm-${projHash}-${lens.slug}-ent-${i}-${shortHash(em.entityTypeId, 4)}`, projectId: pid, lensId: lens.id, kind: 'entity', targetId: em.entityTypeId, sortOrder: i,
+              overrideName: em.overrideName, overrideDescription: em.overrideDescription, overrideExamples: em.overrideExamples,
+            });
           }
           for (let i = 0; i < lens.relationMemberships.length; i++) {
             const rm = lens.relationMemberships[i]!;
-            await insertMembership(tx, { id: `ltm-${projHash}-${lens.slug}-rel-${i}-${shortHash(rm.relationTypeId, 4)}`, projectId: pid, lensId: lens.id, kind: 'relation', targetId: rm.relationTypeId, sortOrder: i, overrideName: rm.overrideName, overrideLabel: rm.overrideLabel, overrideDescription: rm.overrideDescription });
+            await insertMembership(tx, {
+              id: `ltm-${projHash}-${lens.slug}-rel-${i}-${shortHash(rm.relationTypeId, 4)}`, projectId: pid, lensId: lens.id, kind: 'relation', targetId: rm.relationTypeId, sortOrder: i,
+              overrideName: rm.overrideName, overrideLabel: rm.overrideLabel, overrideDescription: rm.overrideDescription,
+            });
           }
         }
-        await updateProject(tx, { activeStage: project.activeStage === 'sources' ? 'ontology' : project.activeStage, ontologyColdStart: false, activeLensId: activeLensSlug, schemaVersion: nextSchemaVersion }, `Induced 3 research lenses over ${resolvedEntities.length} entity types & ${resolvedRelations.length} relation types (Schema v${nextSchemaVersion}).`, now);
+        await updateProject(
+          tx,
+          {
+            activeStage: project.activeStage === 'sources' ? 'ontology' : project.activeStage, ontologyColdStart: false, activeLensId: activeLensSlug, schemaVersion: nextSchemaVersion,
+          },
+          `Induced 3 research lenses over ${resolvedEntities.length} entity types & ${resolvedRelations.length} relation types (Schema v${nextSchemaVersion}).`,
+          now,
+        );
       });
 
       const unionEntityTypeIds = resolvedEntities.map((e) => e.id);
       const unionRelationTypeIds = resolvedRelations.map((r) => r.id);
-      await logRun('succeeded', { mode: input.mode, focusedSliceCount: focusedSlices.length, prompt: input.prompt ?? null }, { schemaVersion: nextSchemaVersion, activeLensId: activeLensSlug, lensSlugs: finalLenses.map((l) => l.slug), unionEntityTypeCount: unionEntityTypeIds.length, unionRelationTypeCount: unionRelationTypeIds.length });
+      await logRun(
+        'succeeded',
+        { mode: input.mode, focusedSliceCount: focusedSlices.length, prompt: input.prompt ?? null },
+        {
+          schemaVersion: nextSchemaVersion, activeLensId: activeLensSlug,
+          lensSlugs: finalLenses.map((l) => l.slug), unionEntityTypeCount: unionEntityTypeIds.length, unionRelationTypeCount: unionRelationTypeIds.length,
+        },
+      );
 
       const workspace = await hydrateWorkspaceState(ctx.db, pid);
       const actions: AgentActionChip[] = [
@@ -555,8 +602,11 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
       'Propose ONLY minimal new entity types and/or directed Domain -> Range relation types requested by the researcher. Reuse existing entity type IDs/names for existing concepts.',
     ].filter((l): l is string => l !== null).join('\n');
 
-    const llmEvo = await ctx.modelRouter.generateStructured({ slot: 'deep_reasoning', schemaName: 'ontology_evolution', outputSchema: OntologyEvolutionLlmSchema, systemInstruction: skillDoc.body, userPrompt: evolutionPrompt });
-    rawProviderId = llmEvo.providerId; usedModelId = llmEvo.modelId;
+    const llmEvo = await ctx.modelRouter.generateStructured({
+      slot: 'deep_reasoning', schemaName: 'ontology_evolution', outputSchema: OntologyEvolutionLlmSchema, systemInstruction: skillDoc.body, userPrompt: evolutionPrompt,
+    });
+    rawProviderId = llmEvo.providerId;
+    usedModelId = llmEvo.modelId;
     const evoData = llmEvo.data;
     ctx.emitStep?.('Validating incremental Domain -> Range types & updating custom lens…');
 
@@ -569,11 +619,16 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
     if (hint?.relationName?.trim() && hint.fromTypeId?.trim() && hint.toTypeId?.trim()) {
       const targetNorm = normalizeRelationName(hint.relationName, hint.relationLabel ?? '');
       if (!candRelations.some((r) => normalizeRelationName(r.name, r.label) === targetNorm)) {
-        candRelations.unshift({ name: hint.relationName.trim(), label: hint.relationLabel?.trim() || normalizeRelationLabel('', hint.relationName), fromRef: hint.fromTypeId.trim(), toRef: hint.toTypeId.trim(), description: hint.description?.trim() || `Custom relation ${hint.relationName.trim()}.`, isSymmetric: Boolean(hint.isSymmetric) });
+        candRelations.unshift({
+          name: hint.relationName.trim(), label: hint.relationLabel?.trim() || normalizeRelationLabel('', hint.relationName), fromRef: hint.fromTypeId.trim(), toRef: hint.toTypeId.trim(),
+          description: hint.description?.trim() || `Custom relation ${hint.relationName.trim()}.`, isSymmetric: Boolean(hint.isSymmetric),
+        });
       }
     }
 
-    const poolEntities: ResolvedEntity[] = existingEntityTypes.map((et, i) => ({ id: et.id, key: et.id, name: et.name, color: et.color, description: et.description, examples: et.examples, origin: et.origin, sortOrder: et.sortOrder ?? i, isNew: false }));
+    const poolEntities: ResolvedEntity[] = existingEntityTypes.map((et, i) => ({
+      id: et.id, key: et.id, name: et.name, color: et.color, description: et.description, examples: et.examples, origin: et.origin, sortOrder: et.sortOrder ?? i, isNew: false,
+    }));
     const usedEntIds = new Set(poolEntities.map((e) => e.id));
     const entByNorm = new Map(poolEntities.map((e) => [normKey(e.name), e]));
     const keyLookup = new Map<string, ResolvedEntity>();
@@ -587,7 +642,11 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
       if (!name) continue;
       const n = normKey(name);
       const match = entByNorm.get(n) ?? keyLookup.get(n);
-      if (match) { if (rawEt.key.trim()) keyLookup.set(normKey(rawEt.key), match); touchedEntIds.add(match.id); continue; }
+      if (match) {
+        if (rawEt.key.trim()) keyLookup.set(normKey(rawEt.key), match);
+        touchedEntIds.add(match.id);
+        continue;
+      }
       const created: ResolvedEntity = {
         id: mintUniqueId(`et-${projHash}-${slugify(name, 'custom-et')}`, usedEntIds), key: rawEt.key.trim() || name, name,
         color: sanitizeEntityColor(rawEt.color, poolEntities.length), description: rawEt.description.trim() || `Custom entity type ${name}.`,
@@ -597,7 +656,10 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
       for (const k of [name, created.id, created.key]) keyLookup.set(normKey(k), created);
     }
 
-    const poolRelations: ResolvedRelation[] = existingRelationTypes.map((rt, i) => ({ id: rt.id, key: rt.id, name: rt.name, label: rt.label, fromTypeId: rt.fromTypeId, toTypeId: rt.toTypeId, description: rt.description, isSymmetric: rt.isSymmetric, origin: rt.origin, sortOrder: rt.sortOrder ?? i, isNew: false }));
+    const poolRelations: ResolvedRelation[] = existingRelationTypes.map((rt, i) => ({
+      id: rt.id, key: rt.id, name: rt.name, label: rt.label, fromTypeId: rt.fromTypeId, toTypeId: rt.toTypeId,
+      description: rt.description, isSymmetric: rt.isSymmetric, origin: rt.origin, sortOrder: rt.sortOrder ?? i, isNew: false,
+    }));
     const usedRelIds = new Set(poolRelations.map((r) => r.id));
     const relByKey = new Map(poolRelations.map((r) => [`${normKey(r.name)}|${r.fromTypeId}|${r.toTypeId}`, r]));
     const newRelations: ResolvedRelation[] = [];
@@ -614,7 +676,12 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
       const label = normalizeRelationLabel(rawRt.label, name);
       const tk = `${normKey(name)}|${fromEt.id}|${toEt.id}`;
       const match = relByKey.get(tk);
-      if (match) { touchedRelIds.add(match.id); touchedEntIds.add(match.fromTypeId); touchedEntIds.add(match.toTypeId); continue; }
+      if (match) {
+        touchedRelIds.add(match.id);
+        touchedEntIds.add(match.fromTypeId);
+        touchedEntIds.add(match.toTypeId);
+        continue;
+      }
       const created: ResolvedRelation = {
         id: mintUniqueId(`rt-${projHash}-${slugify(name, 'custom-rt')}`, usedRelIds), key: name, name, label,
         fromTypeId: fromEt.id, toTypeId: toEt.id, description: rawRt.description.trim() || `${fromEt.name} ${label} ${toEt.name}.`,
@@ -650,18 +717,15 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
         set.add(id);
         const sortOrder = kind === 'entity' ? entSort++ : relSort++;
         await insertMembership(tx, {
-          id: `ltm-${projHash}-${targetSlug}-${kind === 'entity' ? 'ent' : 'rel'}-${sortOrder}-${shortHash(seed, 4)}`,
-          projectId: pid, lensId: targetDbId, kind, targetId: id, sortOrder,
+          id: `ltm-${projHash}-${targetSlug}-${kind === 'entity' ? 'ent' : 'rel'}-${sortOrder}-${shortHash(seed, 4)}`, projectId: pid, lensId: targetDbId, kind, targetId: id, sortOrder,
           overrideName: ov?.name, overrideLabel: ov?.label, overrideDescription: ov?.desc, overrideExamples: ov?.ex,
         });
       };
 
       if (!targetLensRow) {
         await tx.insert(schema.ontologyLenses).values({
-          id: targetDbId, projectId: pid, slug: targetSlug, name: 'Custom Ontology', shortLabel: 'Custom',
-          tagline: 'Researcher-evolved schema preserving induced candidate lenses.',
-          description: 'Active lens extended with custom researcher entity and relation dimensions.',
-          origin: 'user', sortOrder: existingLenses.length, createdAt: now, updatedAt: now,
+          id: targetDbId, projectId: pid, slug: targetSlug, name: 'Custom Ontology', shortLabel: 'Custom', tagline: 'Researcher-evolved schema preserving induced candidate lenses.',
+          description: 'Active lens extended with custom researcher entity and relation dimensions.', origin: 'user', sortOrder: existingLenses.length, createdAt: now, updatedAt: now,
         });
         if (activeLensRow) {
           for (const bm of existingMemberships.filter((m) => m.lensId === activeLensRow.id)) {
@@ -674,18 +738,31 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
         }
       } else {
         for (const m of existingMemberships.filter((m) => m.lensId === targetDbId)) {
-          if (m.memberKind === 'entity' && m.entityTypeId) { curEntIds.add(m.entityTypeId); entSort = Math.max(entSort, (m.sortOrder ?? 0) + 1); }
-          else if (m.memberKind === 'relation' && m.relationTypeId) { curRelIds.add(m.relationTypeId); relSort = Math.max(relSort, (m.sortOrder ?? 0) + 1); }
+          if (m.memberKind === 'entity' && m.entityTypeId) {
+            curEntIds.add(m.entityTypeId);
+            entSort = Math.max(entSort, (m.sortOrder ?? 0) + 1);
+          } else if (m.memberKind === 'relation' && m.relationTypeId) {
+            curRelIds.add(m.relationTypeId);
+            relSort = Math.max(relSort, (m.sortOrder ?? 0) + 1);
+          }
         }
       }
 
       for (const eid of touchedEntIds) await attach('entity', eid, `${eid}-${nextSchemaVersion}`);
       for (const rid of touchedRelIds) {
         const rel = poolRelations.find((r) => r.id === rid);
-        if (rel) { await attach('entity', rel.fromTypeId, `${rel.fromTypeId}-${nextSchemaVersion}`); await attach('entity', rel.toTypeId, `${rel.toTypeId}-${nextSchemaVersion}`); }
+        if (rel) {
+          await attach('entity', rel.fromTypeId, `${rel.fromTypeId}-${nextSchemaVersion}`);
+          await attach('entity', rel.toTypeId, `${rel.toTypeId}-${nextSchemaVersion}`);
+        }
         await attach('relation', rid, `${rid}-${nextSchemaVersion}`);
       }
-      await updateProject(tx, { ontologyColdStart: false, activeLensId: targetSlug, schemaVersion: nextSchemaVersion }, `Evolved ontology to Schema v${nextSchemaVersion} (+${newEntities.length} entity types, +${newRelations.length} relation types).`, now);
+      await updateProject(
+        tx,
+        { ontologyColdStart: false, activeLensId: targetSlug, schemaVersion: nextSchemaVersion },
+        `Evolved ontology to Schema v${nextSchemaVersion} (+${newEntities.length} entity types, +${newRelations.length} relation types).`,
+        now,
+      );
     });
 
     const addedEntityTypeIds = newEntities.map((e) => e.id);
@@ -694,8 +771,7 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
 
     const workspace = await hydrateWorkspaceState(ctx.db, pid);
     return {
-      mode: 'evolve_dimension', schemaVersion: nextSchemaVersion, activeLensId: targetSlug,
-      lenses: workspace.lenses ?? [], workspace,
+      mode: 'evolve_dimension', schemaVersion: nextSchemaVersion, activeLensId: targetSlug, lenses: workspace.lenses ?? [], workspace,
       unionEntityTypeIds: poolEntities.map((e) => e.id), unionRelationTypeIds: poolRelations.map((r) => r.id),
       targetEntityTypeIds: addedEntityTypeIds, targetRelationTypeIds: addedRelationTypeIds,
       addedEntityTypeIds, addedRelationTypeIds,

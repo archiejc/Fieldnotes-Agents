@@ -1,8 +1,5 @@
 import { asc, desc, eq } from 'drizzle-orm';
-import type {
-  AgentActionChip, ArtifactKind as LegacyUiArtifactKind, ArtifactSection,
-  DataSlice, DeliverableKind, EvidenceGapAction, GeneratedArtifact,
-} from '../../../src/domain/data';
+import type { AgentActionChip, ArtifactKind as LegacyUiArtifactKind, ArtifactSection, DataSlice, DeliverableKind, EvidenceGapAction, GeneratedArtifact } from '../../../src/domain/data';
 import { deriveKnowledgeGraph, type DerivedKnowledgeGraph, type StudioState } from '../../../src/domain/workspace';
 import * as schema from '../../db/schema';
 import { hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceHydrator';
@@ -52,9 +49,18 @@ interface SynthRenderTier {
   locatorChars: number; clusterItems: number; nodeCount: number; obsCount: number; tenCount: number; hypCount: number; sliceCount: number;
 }
 const SYNTH_TIER_PRESETS: ReadonlyArray<Omit<SynthRenderTier, 'nodeCount' | 'obsCount' | 'tenCount' | 'hypCount' | 'sliceCount'>> = [
-  { maxSliceIds: 3, maxNodeSources: 3, nodeNameChars: 64, evidenceNoteChars: 110, auditReasonChars: 70, sliceHeadlineChars: 100, sliceSummaryChars: 140, srcTitleChars: 48, locatorChars: 32, clusterItems: 6 },
-  { maxSliceIds: 1, maxNodeSources: 1, nodeNameChars: 48, evidenceNoteChars: 85, auditReasonChars: 50, sliceHeadlineChars: 85, sliceSummaryChars: 110, srcTitleChars: 36, locatorChars: 24, clusterItems: 4 },
-  { maxSliceIds: 0, maxNodeSources: 1, nodeNameChars: 36, evidenceNoteChars: 48, auditReasonChars: 28, sliceHeadlineChars: 60, sliceSummaryChars: 76, srcTitleChars: 28, locatorChars: 18, clusterItems: 3 },
+  {
+    maxSliceIds: 3, maxNodeSources: 3, nodeNameChars: 64, evidenceNoteChars: 110, auditReasonChars: 70,
+    sliceHeadlineChars: 100, sliceSummaryChars: 140, srcTitleChars: 48, locatorChars: 32, clusterItems: 6,
+  },
+  {
+    maxSliceIds: 1, maxNodeSources: 1, nodeNameChars: 48, evidenceNoteChars: 85, auditReasonChars: 50,
+    sliceHeadlineChars: 85, sliceSummaryChars: 110, srcTitleChars: 36, locatorChars: 24, clusterItems: 4,
+  },
+  {
+    maxSliceIds: 0, maxNodeSources: 1, nodeNameChars: 36, evidenceNoteChars: 48, auditReasonChars: 28,
+    sliceHeadlineChars: 60, sliceSummaryChars: 76, srcTitleChars: 28, locatorChars: 18, clusterItems: 3,
+  },
 ];
 
 async function withProjectSynthesisLock<T>(projectId: string, task: () => Promise<T>): Promise<T> {
@@ -123,12 +129,21 @@ export function resolveTargetSectionIndices(params: {
   const prompt = (params.prompt ?? '').trim();
   if (!prompt || hasNegatedDirective(prompt) || isReportExplanationOrReadOnlyInquiry(prompt)) return [];
   const cjk = prompt.match(/第\s*([1-9]\d*|[一二两三四五六七八九十]+)\s*(?:节|部分|章|段|条)/);
-  if (cjk) { const ord = parseCjkNumber(cjk[1]!); if (ord !== null && inRange(ord - 1)) return [ord - 1]; }
+  if (cjk) {
+    const ord = parseCjkNumber(cjk[1]!);
+    if (ord !== null && inRange(ord - 1)) return [ord - 1];
+  }
   if (/\b(rewrite|revise|refine|update|edit|expand|tighten|reframe|focus|change|make)\b|(改|重写|修改|调整|扩写|聚焦|优化)/i.test(prompt)) {
     const eng = prompt.match(/\b(?:section|part)\s*(?:#?\s*([1-9]\d*)|([a-zA-Z])\b)/i);
-    if (eng) { const idx = eng[1] ? Number.parseInt(eng[1], 10) - 1 : eng[2]!.toUpperCase().charCodeAt(0) - 65; if (inRange(idx)) return [idx]; }
+    if (eng) {
+      const idx = eng[1] ? Number.parseInt(eng[1], 10) - 1 : eng[2]!.toUpperCase().charCodeAt(0) - 65;
+      if (inRange(idx)) return [idx];
+    }
     const word = prompt.match(/\b(first|second|third|fourth|fifth)\s+(?:section|part)\b/i);
-    if (word) { const idx = ENG_ORDINALS[word[1]!.toLowerCase()]; if (idx !== undefined && inRange(idx)) return [idx]; }
+    if (word) {
+      const idx = ENG_ORDINALS[word[1]!.toLowerCase()];
+      if (idx !== undefined && inRange(idx)) return [idx];
+    }
     const lp = prompt.toLowerCase();
     const bySub = params.parentSections.findIndex((s) => {
       const clean = s.heading.replace(/^[A-Z0-9]+\s*[·.:-]\s*/i, '').trim().toLowerCase();
@@ -171,7 +186,13 @@ function buildBoundedSubgraphContext(p: {
 
   const edgeBlock = (label: string, subset: typeof obsAll, total: number, tier: SynthRenderTier, audit: boolean) => [
     `${label} (source-interleaved; count=${subset.length}${subset.length < total ? ` of ${total}` : ''}):`,
-    ...(subset.length ? subset.map((e) => `- [${e.id}] ${e.fromNodeId} -[${e.relationName}]-> ${e.toNodeId}${tier.maxSliceIds > 0 ? ` · slices=[${e.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]` : ''} · ${capPromptText(e.evidenceNote, tier.evidenceNoteChars)}${audit && e.judgmentReason ? ` | Audit: ${capPromptText(e.judgmentReason, tier.auditReasonChars)}` : ''}`) : ['- (none)']),
+    ...(subset.length
+      ? subset.map((e) => {
+        const sIds = tier.maxSliceIds > 0 ? ` · slices=[${e.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]` : '';
+        const auditTxt = audit && e.judgmentReason ? ` | Audit: ${capPromptText(e.judgmentReason, tier.auditReasonChars)}` : '';
+        return `- [${e.id}] ${e.fromNodeId} -[${e.relationName}]-> ${e.toNodeId}${sIds} · ${capPromptText(e.evidenceNote, tier.evidenceNoteChars)}${auditTxt}`;
+      })
+      : ['- (none)']),
     '',
   ];
   const render = (tier: SynthRenderTier): string => {
@@ -187,7 +208,12 @@ function buildBoundedSubgraphContext(p: {
     return [
       `Project: ${p.projectTitle} (Schema v${p.schemaVersion}, Lens=${p.activeLens})`, '',
       `ACTIVE SUBGRAPH ENTITIES (ONLY cite IDs from this list; source-interleaved across ${activeSources.length} source(s); count=${nodes.length}${nodes.length < activeGraph.nodes.length ? ` of ${activeGraph.nodes.length}` : ''}):`,
-      ...(nodes.length ? nodes.map((n) => `- [${n.id}] "${capPromptText(n.name, tier.nodeNameChars)}" (${n.entityTypeName}) · src=[${n.sourceIds.slice(0, tier.maxNodeSources).join(',')}]${tier.maxSliceIds > 0 ? ` · slices=[${n.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]` : ''}`) : ['- (none)']), '',
+      ...(nodes.length
+        ? nodes.map((n) => {
+          const sIds = tier.maxSliceIds > 0 ? ` · slices=[${n.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]` : '';
+          return `- [${n.id}] "${capPromptText(n.name, tier.nodeNameChars)}" (${n.entityTypeName}) · src=[${n.sourceIds.slice(0, tier.maxNodeSources).join(',')}]${sIds}`;
+        })
+        : ['- (none)']), '',
       ...edgeBlock('[SOLID OBSERVED FACTS] (edgeNature="observed"', obs, obsAll.length, tier, false),
       ...edgeBlock('[DASHED TENSIONS — MUST frame as cross-source discrepancies/contradictions] (edgeNature="tension"', ten, tenAll.length, tier, true),
       ...edgeBlock('[DASHED HYPOTHESES — MUST frame as provisional causal hypotheses/unconfirmed leads] (edgeNature="hypothesis"', hyp, hypAll.length, tier, true),
@@ -196,7 +222,10 @@ function buildBoundedSubgraphContext(p: {
       'KG Coverage by Source Cluster (ensure cross-source synthesis cites across all active sources):',
       ...(clusters.length ? clusters : ['- (none)']), '',
       `Focused Empirical Slices (stratified sample ${slices.length} of ${focusedSlices.length} across all active sources):`,
-      ...slices.map((sl) => `- [${sl.id}] (${capPromptText(srcMap.get(sl.sourceId)?.title ?? sl.sourceId, tier.srcTitleChars)} · ${capPromptText(sl.locator, tier.locatorChars)}): ${capPromptText(sl.headline, tier.sliceHeadlineChars)} — ${capPromptText(sl.summary, tier.sliceSummaryChars)}`), '',
+      ...slices.map((sl) => {
+        const srcLbl = capPromptText(srcMap.get(sl.sourceId)?.title ?? sl.sourceId, tier.srcTitleChars);
+        return `- [${sl.id}] (${srcLbl} · ${capPromptText(sl.locator, tier.locatorChars)}): ${capPromptText(sl.headline, tier.sliceHeadlineChars)} — ${capPromptText(sl.summary, tier.sliceSummaryChars)}`;
+      }), '',
       `Available Staged Presets (${stagedPresetSources.length}):`,
       ...(stagedPresetSources.length ? stagedPresetSources.map((s) => `- "${s.presetId ?? s.id}": ${s.title}`) : ['- (NONE — do not use ingest_preset; use open_add_source or review_lead)']),
     ].join('\n');
@@ -211,10 +240,8 @@ function buildBoundedSubgraphContext(p: {
     for (let pass = 0; pass < 4 && block.length > MAX_SYNTH_CONTEXT_CHARS; pass++) {
       tier = {
         ...tier,
-        nodeCount: Math.max(floor(bNodes.length), Math.floor(tier.nodeCount * 0.8)),
-        obsCount: Math.max(floor(bObs.length), Math.floor(tier.obsCount * 0.8)),
-        tenCount: Math.max(floor(bTen.length), Math.floor(tier.tenCount * 0.8)),
-        hypCount: Math.max(floor(bHyp.length), Math.floor(tier.hypCount * 0.8)),
+        nodeCount: Math.max(floor(bNodes.length), Math.floor(tier.nodeCount * 0.8)), obsCount: Math.max(floor(bObs.length), Math.floor(tier.obsCount * 0.8)),
+        tenCount: Math.max(floor(bTen.length), Math.floor(tier.tenCount * 0.8)), hypCount: Math.max(floor(bHyp.length), Math.floor(tier.hypCount * 0.8)),
         sliceCount: Math.max(floor(sampledFocusedSlices.length), Math.floor(tier.sliceCount * 0.8)),
       };
       block = render(tier);
@@ -235,10 +262,25 @@ function sanitizeEvidenceGaps(p: {
   return (p.rawCandidateGaps ?? []).map((g, i) => {
     let actionType = g.actionType;
     let payload = (g.payload ?? '').trim();
-    if (actionType === 'ingest_preset' && (!payload || !p.availablePresetIds.has(payload))) { actionType = 'open_add_source'; payload = 'modal'; }
-    else if (actionType === 'review_lead' && (!payload || !validItemIds.has(payload))) { if (firstLead) payload = firstLead; else { actionType = 'open_add_source'; payload = 'modal'; } }
-    else if (actionType !== 'ingest_preset' && actionType !== 'review_lead') { actionType = 'open_add_source'; payload = 'modal'; }
-    return { id: `art-gap-${p.projHash}-${i + 1}-${shortHash(`${actionType}:${payload}:${g.label}`, 5)}`, label: g.label.trim() || `Evidence Gap ${i + 1}`, detail: g.detail.trim() || 'Additional field verification needed.', actionType, payload };
+    if (actionType === 'ingest_preset' && (!payload || !p.availablePresetIds.has(payload))) {
+      actionType = 'open_add_source';
+      payload = 'modal';
+    } else if (actionType === 'review_lead' && (!payload || !validItemIds.has(payload))) {
+      if (firstLead) payload = firstLead;
+      else {
+        actionType = 'open_add_source';
+        payload = 'modal';
+      }
+    } else if (actionType !== 'ingest_preset' && actionType !== 'review_lead') {
+      actionType = 'open_add_source';
+      payload = 'modal';
+    }
+    return {
+      id: `art-gap-${p.projHash}-${i + 1}-${shortHash(`${actionType}:${payload}:${g.label}`, 5)}`,
+      label: g.label.trim() || `Evidence Gap ${i + 1}`,
+      detail: g.detail.trim() || 'Additional field verification needed.',
+      actionType, payload,
+    };
   });
 }
 
@@ -268,7 +310,10 @@ function resolveParentArtifact(input: GroundedSynthesizerInput, rows: ArtifactRo
   const explicitKind = input.artifactKind ?? detectExplicitDeliverableKindInPrompt(input.prompt);
   const candidate = explicitKind ? rows.find((a) => a.kind === explicitKind) ?? null : rows[0] ?? null;
   if (!candidate) return null;
-  return resolveTargetSectionIndices({ targetSectionIndex: input.targetSectionIndex, sectionId: input.sectionId, targetSectionHeading: input.targetSectionHeading, prompt: input.prompt, parentSections: candidate.sectionsJson ?? [] }).length ? candidate : null;
+  return resolveTargetSectionIndices({
+    targetSectionIndex: input.targetSectionIndex, sectionId: input.sectionId, targetSectionHeading: input.targetSectionHeading, prompt: input.prompt,
+    parentSections: candidate.sectionsJson ?? [],
+  }).length ? candidate : null;
 }
 
 export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput, ctx: SkillExecutionContext): Promise<GroundedSynthesizerOutput> {
@@ -284,7 +329,11 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
     let usedModelId: string | null = null;
 
     const recordRun = (params: { status: 'succeeded' | 'failed'; inputSummary: Record<string, unknown>; outputSummary: Record<string, unknown>; errorMessage?: string | null }) =>
-      recordSkillRun(ctx.db, { id: skillRunId, projectExists, projectId: ctx.projectId, skillName: 'grounded-synthesizer', slot: 'deep_reasoning', stage: 'studio', rawMessageId, rawProviderId, modelId: usedModelId, startedAt, ...params });
+      recordSkillRun(ctx.db, {
+        id: skillRunId, projectExists, projectId: ctx.projectId, skillName: 'grounded-synthesizer',
+        slot: 'deep_reasoning', stage: 'studio', rawMessageId, rawProviderId, modelId: usedModelId,
+        startedAt, ...params,
+      });
 
     try {
       ctx.emitStep?.('Projecting active Knowledge Graph & checking artifact lineage…');
@@ -297,7 +346,8 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
       const activeGraph = deriveKnowledgeGraph(hydrated, hydrated.includeSuggestedInGraph ?? true);
       const [allSources, projectAnchors, rawNodes, rawTriples, existingArtifactRows] = await Promise.all([
         ctx.db.select().from(schema.sources).where(eq(schema.sources.projectId, ctx.projectId)).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
-        ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson }).from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, ctx.projectId)),
+        ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson })
+          .from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, ctx.projectId)),
         ctx.db.select({ id: schema.canonicalNodes.id, mergedIntoId: schema.canonicalNodes.mergedIntoId }).from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, ctx.projectId)),
         ctx.db.select({ id: schema.relationTriples.id, active: schema.relationTriples.active }).from(schema.relationTriples).where(eq(schema.relationTriples.projectId, ctx.projectId)),
         ctx.db.select().from(schema.artifacts).where(eq(schema.artifacts.projectId, ctx.projectId)).orderBy(desc(schema.artifacts.createdAt), desc(schema.artifacts.versionNo)),
@@ -338,7 +388,12 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
 
       const baselineArtifactRow = parentRow ?? existingArtifactRows.find((a) => a.kind === resolvedKind) ?? null;
       const baseCandidate: SynthesisCandidateInput | null = baselineArtifactRow
-        ? { id: baselineArtifactRow.id, title: baselineArtifactRow.title, subtitle: baselineArtifactRow.subtitle, sections: (baselineArtifactRow.sectionsJson ?? []).map(({ heading, takeaway, body, citedNodeIds, citedEdgeIds }) => ({ heading, takeaway, body, citedNodeIds, citedEdgeIds })) }
+        ? {
+          id: baselineArtifactRow.id, title: baselineArtifactRow.title, subtitle: baselineArtifactRow.subtitle,
+          sections: (baselineArtifactRow.sectionsJson ?? []).map(({ heading, takeaway, body, citedNodeIds, citedEdgeIds }) => (
+            { heading, takeaway, body, citedNodeIds, citedEdgeIds }
+          )),
+        }
         : null;
 
       interface AttemptRecord {
@@ -370,60 +425,117 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
             'Rewrite ONLY the targeted section index(es). Untouched sections will be preserved verbatim.',
           ].filter((l): l is string => l !== null).join('\n');
 
-          const llm = await ctx.modelRouter.generateStructured({ slot: 'deep_reasoning', schemaName: 'artifact_section_rewrite', outputSchema: SectionRewriteLlmSchema, systemInstruction: skillDoc.body, userPrompt: rewritePrompt });
-          attemptProviderId = llm.providerId; attemptModelId = llm.modelId;
+          const llm = await ctx.modelRouter.generateStructured({
+            slot: 'deep_reasoning', schemaName: 'artifact_section_rewrite', outputSchema: SectionRewriteLlmSchema, systemInstruction: skillDoc.body, userPrompt: rewritePrompt,
+          });
+          attemptProviderId = llm.providerId;
+          attemptModelId = llm.modelId;
           attemptTitle = llm.data.updatedTitle?.trim() || parentRow.title;
-          attemptGaps = llm.data.evidenceGaps; attemptReply = llm.data.replyText;
+          attemptGaps = llm.data.evidenceGaps;
+          attemptReply = llm.data.replyText;
 
           const rawMap = new Map<number, ArtifactSection>();
           for (const item of llm.data.rewrittenSections) {
-            if (!targetSectionIndices.includes(item.sectionIndex)) { rawSafe = false; failures.push(`Section rewrite targeted wrong sectionIndex=${item.sectionIndex} (expected ${targetSectionIndices.join(',')}).`); continue; }
+            if (!targetSectionIndices.includes(item.sectionIndex)) {
+              rawSafe = false;
+              failures.push(`Section rewrite targeted wrong sectionIndex=${item.sectionIndex} (expected ${targetSectionIndices.join(',')}).`);
+              continue;
+            }
             const base = parentSections[item.sectionIndex];
             const itemNorm = normalizeHeadingKey(item.heading);
             if (itemNorm && base && itemNorm !== normalizeHeadingKey(base.heading)) {
               const other = parentSections.findIndex((s, i) => i !== item.sectionIndex && normalizeHeadingKey(s.heading) === itemNorm);
-              if (other >= 0) { rawSafe = false; failures.push(`Section rewrite returned heading matching non-target sectionIndex=${other} while targeting sectionIndex=${item.sectionIndex}.`); continue; }
+              if (other >= 0) {
+                rawSafe = false;
+                failures.push(`Section rewrite returned heading matching non-target sectionIndex=${other} while targeting sectionIndex=${item.sectionIndex}.`);
+                continue;
+              }
             }
             rawMap.set(item.sectionIndex, { heading: item.heading.trim() || base!.heading, takeaway: item.takeaway.trim(), body: item.body.trim(), citedNodeIds: item.citedNodeIds, citedEdgeIds: item.citedEdgeIds });
           }
-          if (!rawMap.size || targetSectionIndices.some((i) => !rawMap.has(i))) { rawSafe = false; failures.push('Section rewrite returned empty or omitted the requested target section.'); }
+          if (!rawMap.size || targetSectionIndices.some((i) => !rawMap.has(i))) {
+            rawSafe = false;
+            failures.push('Section rewrite returned empty or omitted the requested target section.');
+          }
           const rawTargets = targetSectionIndices.map((i) => rawMap.get(i)).filter((s): s is ArtifactSection => Boolean(s));
           if (rawTargets.length) {
-            const chk = inspectSynthesisCandidate({ id: `raw-rewrite-${attemptNo}`, title: attemptTitle, sections: rawTargets, evidenceGaps: attemptGaps, replyText: attemptReply }, { validSliceIds: allWorkspaceSliceIds, orderedSlices: hydrated.slices });
-            if (chk.verdict !== 'SAFE') { rawSafe = false; failures.push(...chk.details); }
+            const chk = inspectSynthesisCandidate(
+              { id: `raw-rewrite-${attemptNo}`, title: attemptTitle, sections: rawTargets, evidenceGaps: attemptGaps, replyText: attemptReply },
+              { validSliceIds: allWorkspaceSliceIds, orderedSlices: hydrated.slices },
+            );
+            if (chk.verdict !== 'SAFE') {
+              rawSafe = false;
+              failures.push(...chk.details);
+            }
           }
           if (rawSafe) {
             const changed = attemptTitle !== parentRow.title || targetSectionIndices.some((i) => {
-              const prev = parentSections[i], next = rawMap.get(i);
-              return next && next.body.trim() && (!prev || prev.heading.trim() !== next.heading.trim() || prev.takeaway.trim() !== next.takeaway.trim() || prev.body.trim() !== next.body.trim() || !sameStringList(prev.citedNodeIds, next.citedNodeIds) || !sameStringList(prev.citedEdgeIds, next.citedEdgeIds));
+              const prev = parentSections[i];
+              const next = rawMap.get(i);
+              return next && next.body.trim() && (
+                !prev || prev.heading.trim() !== next.heading.trim()
+                || prev.takeaway.trim() !== next.takeaway.trim()
+                || prev.body.trim() !== next.body.trim()
+                || !sameStringList(prev.citedNodeIds, next.citedNodeIds)
+                || !sameStringList(prev.citedEdgeIds, next.citedEdgeIds)
+              );
             });
-            if (!changed) { rawSafe = false; failures.push('Section rewrite produced no substantive changes compared to the existing section.'); }
-            else attemptSections = parentSections.map((orig, i) => rawMap.get(i) ? ensureEpistemicProseFraming(rawMap.get(i)!, edgeNatureById) : { heading: orig.heading, takeaway: orig.takeaway, body: orig.body, citedEdgeIds: [...orig.citedEdgeIds], citedNodeIds: [...orig.citedNodeIds] });
+            if (!changed) {
+              rawSafe = false;
+              failures.push('Section rewrite produced no substantive changes compared to the existing section.');
+            } else {
+              attemptSections = parentSections.map((orig, i) => (
+                rawMap.get(i)
+                  ? ensureEpistemicProseFraming(rawMap.get(i)!, edgeNatureById)
+                  : { heading: orig.heading, takeaway: orig.takeaway, body: orig.body, citedEdgeIds: [...orig.citedEdgeIds], citedNodeIds: [...orig.citedNodeIds] }
+              ));
+            }
           }
         } else {
-          ctx.emitStep?.(attemptNo === 1 ? `Synthesizing grounded "${resolvedKind}" deliverable…` : `Retrying grounded "${resolvedKind}" draft (${attemptNo}/${MAX_STAGE_ATTEMPTS}) after integrity checks…`);
+          ctx.emitStep?.(
+            attemptNo === 1
+              ? `Synthesizing grounded "${resolvedKind}" deliverable…`
+              : `Retrying grounded "${resolvedKind}" draft (${attemptNo}/${MAX_STAGE_ATTEMPTS}) after integrity checks…`,
+          );
           const fullPrompt = [
             subgraphContextBlock, '', invContractBlock, '', domProtocolBlock, '',
             `Requested Deliverable Kind: "${resolvedKind}"`,
             input.prompt ? `Researcher Prompt / Custom Focus: ${input.prompt}` : null,
             parentRow ? `Prior Deliverable Version [${parentRow.id}] (v${parentRow.versionNo}): "${parentRow.title}"` : null,
             repairDirective ? `Integrity Repair Note: ${repairDirective}` : null, '',
-            'Draft 3 to 4 structured sections strictly grounded in the active subgraph IDs, citing entities and edges balanced across ALL active source clusters in the manifest (never anchoring solely on the earliest source), and explicitly distinguishing solid observed facts from dashed tension contradictions and dashed causal hypotheses.',
+            'Draft 3 to 4 structured sections strictly grounded in the active subgraph IDs, citing entities and edges balanced across ALL active source clusters in the manifest '
+              + '(never anchoring solely on the earliest source), and explicitly distinguishing solid observed facts from dashed tension contradictions and dashed causal hypotheses.',
           ].filter((l): l is string => l !== null).join('\n');
 
-          const llm = await ctx.modelRouter.generateStructured({ slot: 'deep_reasoning', schemaName: 'deliverable_synthesis', outputSchema: DeliverableSynthesisLlmSchema, systemInstruction: skillDoc.body, userPrompt: fullPrompt });
-          attemptProviderId = llm.providerId; attemptModelId = llm.modelId;
+          const llm = await ctx.modelRouter.generateStructured({
+            slot: 'deep_reasoning', schemaName: 'deliverable_synthesis', outputSchema: DeliverableSynthesisLlmSchema, systemInstruction: skillDoc.body, userPrompt: fullPrompt,
+          });
+          attemptProviderId = llm.providerId;
+          attemptModelId = llm.modelId;
           attemptTitle = llm.data.title.trim() || `${hydrated.caseDossierTitle} · ${resolvedKind[0]!.toUpperCase()}${resolvedKind.slice(1)} Synthesis`;
-          attemptGaps = llm.data.evidenceGaps; attemptReply = llm.data.replyText;
+          attemptGaps = llm.data.evidenceGaps;
+          attemptReply = llm.data.replyText;
           const rawSections = llm.data.sections.map((s): ArtifactSection => ({ heading: s.heading.trim(), takeaway: s.takeaway.trim(), body: s.body.trim(), citedNodeIds: s.citedNodeIds, citedEdgeIds: s.citedEdgeIds }));
-          const chk = inspectSynthesisCandidate({ id: `raw-full-${attemptNo}`, title: attemptTitle, sections: rawSections, evidenceGaps: attemptGaps, replyText: attemptReply }, { validSliceIds: focusedSliceIds, orderedSlices: hydrated.slices });
-          if (chk.verdict !== 'SAFE') { rawSafe = false; failures.push(...chk.details); }
-          else attemptSections = rawSections.map((s) => ensureEpistemicProseFraming(s, edgeNatureById));
+          const chk = inspectSynthesisCandidate(
+            { id: `raw-full-${attemptNo}`, title: attemptTitle, sections: rawSections, evidenceGaps: attemptGaps, replyText: attemptReply },
+            { validSliceIds: focusedSliceIds, orderedSlices: hydrated.slices },
+          );
+          if (chk.verdict !== 'SAFE') {
+            rawSafe = false;
+            failures.push(...chk.details);
+          } else {
+            attemptSections = rawSections.map((s) => ensureEpistemicProseFraming(s, edgeNatureById));
+          }
         }
 
         const validation = validateAndStripCitations(attemptSections, activeGraph, { extraExcludedNodeIds, extraExcludedEdgeIds });
         const candidate: SynthesisCandidateInput = rawSafe
-          ? { id: `attempt-${attemptNo}`, title: attemptTitle, attemptNo, sections: validation.sections.map(({ heading, takeaway, body, citedNodeIds, citedEdgeIds }) => ({ heading, takeaway, body, citedNodeIds, citedEdgeIds })), ...(attemptGaps ? { evidenceGaps: attemptGaps } : {}), ...(attemptReply ? { replyText: attemptReply } : {}) }
+          ? {
+            id: `attempt-${attemptNo}`, title: attemptTitle, attemptNo,
+            sections: validation.sections.map(({ heading, takeaway, body, citedNodeIds, citedEdgeIds }) => ({ heading, takeaway, body, citedNodeIds, citedEdgeIds })),
+            ...(attemptGaps ? { evidenceGaps: attemptGaps } : {}),
+            ...(attemptReply ? { replyText: attemptReply } : {}),
+          }
           : { id: `attempt-${attemptNo}`, title: '', sections: [], attemptNo };
         attempts.push({ candidate, draftTitle: attemptTitle, validation, evidenceGaps: attemptGaps, replyText: attemptReply, providerId: attemptProviderId, modelId: attemptModelId });
 
@@ -437,10 +549,14 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
         }
       }
 
-      const selection = selectBestSafeCandidate({ base: baseCandidate, candidates: attempts.map((a) => a.candidate), validSliceIds: effectiveValidSlices, baseValidSliceIds: allWorkspaceSliceIds, orderedSlices: hydrated.slices, allowFocusedRedraft: isInlineSectionRewrite });
+      const selection = selectBestSafeCandidate({
+        base: baseCandidate, candidates: attempts.map((a) => a.candidate), validSliceIds: effectiveValidSlices, baseValidSliceIds: allWorkspaceSliceIds,
+        orderedSlices: hydrated.slices, allowFocusedRedraft: isInlineSectionRewrite,
+      });
       if (selection.decision === 'KEEP_BASE') {
         const last = attempts[attempts.length - 1];
-        rawProviderId = last?.providerId ?? rawProviderId; usedModelId = last?.modelId ?? usedModelId;
+        rawProviderId = last?.providerId ?? rawProviderId;
+        usedModelId = last?.modelId ?? usedModelId;
         const synthesisOutcome = baselineArtifactRow ? ('retained_base' as const) : ('no_output' as const);
         await recordRun({
           status: 'succeeded',
@@ -466,7 +582,8 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
       }
 
       const chosen = attempts.find((a) => a.candidate.id === selection.winnerId) ?? attempts[attempts.length - 1]!;
-      rawProviderId = chosen.providerId; usedModelId = chosen.modelId;
+      rawProviderId = chosen.providerId;
+      usedModelId = chosen.modelId;
       const draftTitle = sanitizeResearcherSurfaceText(chosen.draftTitle);
       const replyText = sanitizeResearcherSurfaceText(chosen.replyText);
       const rawCandidateGaps = chosen.evidenceGaps?.map((g) => ({ ...g, label: sanitizeResearcherSurfaceText(g.label), detail: sanitizeResearcherSurfaceText(g.detail) })) ?? null;
@@ -485,8 +602,7 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
       const assembled: GeneratedArtifact = {
         id: artifactId, kind: resolvedKind, versionNo: nextVersionNo, parentArtifactId: resolvedParentId,
         ...(input.prompt ? { customPrompt: input.prompt } : {}), title: draftTitle, subtitle,
-        generatedAtVersion: hydrated.schemaVersion, groundedNodeCount: validation.groundedNodeCount,
-        groundedEdgeCount: validation.groundedEdgeCount, sections: validation.sections,
+        generatedAtVersion: hydrated.schemaVersion, groundedNodeCount: validation.groundedNodeCount, groundedEdgeCount: validation.groundedEdgeCount, sections: validation.sections,
         evidenceGaps: finalEvidenceGaps, createdAt: createdAtDate.toISOString(),
       };
       const markdownContent = sanitizeResearcherSurfaceText(renderArtifactMarkdown(assembled, { graph: activeGraph, slices: hydrated.slices, sources: hydrated.sources }));
@@ -515,7 +631,11 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
       await recordRun({
         status: 'succeeded',
         inputSummary: { artifactKind: resolvedKind, isInlineSectionRewrite, parentArtifactId: resolvedParentId, targetSectionIndices },
-        outputSummary: { artifactId, versionNo: nextVersionNo, mutated: true, synthesisOutcome: 'created_or_updated', groundedNodeCount: validation.groundedNodeCount, groundedEdgeCount: validation.groundedEdgeCount, strippedNodeIds: validation.strippedNodeIds, strippedEdgeIds: validation.strippedEdgeIds },
+        outputSummary: {
+          artifactId, versionNo: nextVersionNo, mutated: true, synthesisOutcome: 'created_or_updated',
+          groundedNodeCount: validation.groundedNodeCount, groundedEdgeCount: validation.groundedEdgeCount,
+          strippedNodeIds: validation.strippedNodeIds, strippedEdgeIds: validation.strippedEdgeIds,
+        },
       });
       const workspace = sanitizeWorkspaceSurface(await hydrateWorkspaceState(ctx.db, ctx.projectId));
       const hydratedArtifact = sanitizeArtifactSurface(workspace.artifactHistory?.find((a) => a.id === artifactId) ?? workspace.generatedArtifact ?? assembled);
@@ -530,8 +650,7 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
       ];
       return {
         artifact: hydratedArtifact, artifactId, artifactMarkdown: markdownContent, versionNo: nextVersionNo,
-        parentArtifactId: resolvedParentId, rewrittenSectionIndices: targetSectionIndices,
-        strippedNodeIds: validation.strippedNodeIds, strippedEdgeIds: validation.strippedEdgeIds,
+        parentArtifactId: resolvedParentId, rewrittenSectionIndices: targetSectionIndices, strippedNodeIds: validation.strippedNodeIds, strippedEdgeIds: validation.strippedEdgeIds,
         strippedCitationCount: validation.strippedNodeIds.length + validation.strippedEdgeIds.length,
         mutated: true, synthesisOutcome: 'created_or_updated', replyText: replyText.trim() || pageSummary,
         pageUpdate: { stage: outputStage, summary: pageSummary }, actions, skillRunId, workspace,
@@ -547,8 +666,7 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
 }
 
 export const groundedSynthesizerSkill: SkillModule<GroundedSynthesizerInput, GroundedSynthesizerOutput> = {
-  name: 'grounded-synthesizer', slot: 'deep_reasoning', skillMdPath: SKILL_MD_PATH,
-  inputSchema: GroundedSynthesizerInputSchema, outputSchema: GroundedSynthesizerOutputSchema,
+  name: 'grounded-synthesizer', slot: 'deep_reasoning', skillMdPath: SKILL_MD_PATH, inputSchema: GroundedSynthesizerInputSchema, outputSchema: GroundedSynthesizerOutputSchema,
   run: runGroundedSynthesizer,
 };
 export const skill = groundedSynthesizerSkill;

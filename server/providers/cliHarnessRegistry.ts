@@ -8,11 +8,20 @@ import type {
 } from '../../src/domain/apiTypes';
 import { zodToStrictJsonSchema, type StructuredGenerateInput } from '../skills/types';
 import { resolveCliBinaryPath } from './cliExecutableResolver';
-import { AcpStdioSession, CLI_KILL_GRACE_MS, DEFAULT_CLI_EXEC_TIMEOUT_MS, DEFAULT_CLI_PROBE_TIMEOUT_MS, MAX_CLI_STDERR_BYTES, MAX_CLI_STDOUT_BYTES, buildIsolatedChildEnv, createAcpTextAccumulator, extractAcpTextBlock, isCliArgError, isCliUsageOrHelpOutput, parseAuthProbeInput, parseJsonAuthObject, runManagedCliExec, type ManagedCliExecResult } from './cliProcessUtils';
+import {
+  AcpStdioSession, CLI_KILL_GRACE_MS, DEFAULT_CLI_EXEC_TIMEOUT_MS, DEFAULT_CLI_PROBE_TIMEOUT_MS,
+  MAX_CLI_STDERR_BYTES, MAX_CLI_STDOUT_BYTES, buildIsolatedChildEnv, createAcpTextAccumulator,
+  extractAcpTextBlock, isCliArgError, isCliUsageOrHelpOutput, parseAuthProbeInput, parseJsonAuthObject,
+  runManagedCliExec, type ManagedCliExecResult,
+} from './cliProcessUtils';
 import { AntigravityAcpProviderAdapter, getAntigravityAcpStatus } from './antigravityAcpProvider';
 import { CodexCliProviderAdapter, getCodexCliStatus } from './codexCliProvider';
 import { extractJsonPayload } from './crypto';
-import { DEFAULT_LOCAL_DEPLOY_BASE_URL, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC, normalizeLocalBaseUrl, normalizeLocalTimeoutSec, normalizeOrigin, probeLocalDeployEndpoint, readLocalDeployAutoConfig, resolveAndProbeLocalDeploy, resolvePiAgentDir, scrubSecretFromMessage, type ResolvedLocalDeployProbe } from './localDeployConfig';
+import {
+  DEFAULT_LOCAL_DEPLOY_BASE_URL, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC, normalizeLocalBaseUrl,
+  normalizeLocalTimeoutSec, normalizeOrigin, probeLocalDeployEndpoint, readLocalDeployAutoConfig,
+  resolveAndProbeLocalDeploy, resolvePiAgentDir, scrubSecretFromMessage, type ResolvedLocalDeployProbe,
+} from './localDeployConfig';
 import { OpenAICompatibleProviderAdapter } from './openaiCompatibleProvider';
 import { assertTextOnlyStructuredInput, buildTestResponse, classifyProviderErrorKind, initTestProbe, makeAbortError } from './providerShared';
 
@@ -449,31 +458,39 @@ async function probeDshCli(options?: CliHarnessOptions): Promise<CliHarnessStatu
   const statusText = loggedIn
     ? versionText ? `DeepSeek Harness ready (${versionText} · ~/.dsh session detected).` : 'DeepSeek Harness ready (~/.dsh session detected).'
     : 'DeepSeek Harness installed, but no ~/.dsh login session or API key was detected.';
-  return buildHarnessStatus('dsh', { installed: true, loggedIn, ready: loggedIn, binaryPath, authMode: loggedIn ? 'dsh_session' : 'none', ...verProp, statusText, probeError: loggedIn ? null : statusText });
+  return buildHarnessStatus('dsh', {
+    installed: true, loggedIn, ready: loggedIn, binaryPath,
+    authMode: loggedIn ? 'dsh_session' : 'none', ...verProp, statusText, probeError: loggedIn ? null : statusText,
+  });
 }
 
 export async function detectCliHarness(
   id: CliHarnessId,
   options?: CliHarnessOptions & { precomputedAgyStatus?: AntigravityAcpStatus; precomputedCodexStatus?: CodexCliStatus },
 ): Promise<CliHarnessStatus> {
-  if (id === 'codex') {
-    const s = options?.precomputedCodexStatus ?? (await getCodexCliStatus({ codexPath: options?.codexPath, scratchDir: options?.scratchDir, statusTimeoutMs: options?.probeTimeoutMs, env: options?.env as NodeJS.ProcessEnv | undefined }));
-    const ready = Boolean(s.installed && s.loggedIn);
-    return buildHarnessStatus('codex', {
-      installed: s.installed, loggedIn: s.loggedIn, ready, authMode: s.authMode,
-      binaryPath: s.binaryPath !== undefined ? s.binaryPath : s.installed ? resolveExecutableInPath(resolveBinarySpec('codex', options), options?.env) : null,
+  if (id === 'codex' || id === 'agy') {
+    const isAgy = id === 'agy';
+    const common = { scratchDir: options?.scratchDir, statusTimeoutMs: options?.probeTimeoutMs, env: options?.env as NodeJS.ProcessEnv | undefined };
+    const s = isAgy
+      ? options?.precomputedAgyStatus ?? (await getAntigravityAcpStatus({ agyPath: options?.agyPath, ...common }))
+      : options?.precomputedCodexStatus ?? (await getCodexCliStatus({ codexPath: options?.codexPath, ...common }));
+    const ready = isAgy
+      ? Boolean(s.installed && (s as AntigravityAcpStatus).acpSupported && s.loggedIn && (s.authMode ?? 'none') !== 'none')
+      : Boolean(s.installed && s.loggedIn);
+    return buildHarnessStatus(id, {
+      installed: s.installed,
+      loggedIn: ready,
+      ready,
+      authMode: isAgy ? (ready ? (s.authMode ?? 'none') : 'none') : s.authMode,
+      binaryPath: s.binaryPath !== undefined
+        ? s.binaryPath
+        : s.installed
+          ? resolveExecutableInPath(resolveBinarySpec(id, options), options?.env)
+          : null,
       ...(s.versionText ? { versionText: s.versionText } : {}),
-      statusText: s.statusText, loginHint: s.loginHint || HARNESS_TABLE.codex.loginHint, probeError: s.installed && !ready ? s.statusText : null,
-    });
-  }
-  if (id === 'agy') {
-    const s = options?.precomputedAgyStatus ?? (await getAntigravityAcpStatus({ agyPath: options?.agyPath, scratchDir: options?.scratchDir, statusTimeoutMs: options?.probeTimeoutMs, env: options?.env as NodeJS.ProcessEnv | undefined }));
-    const loggedIn = Boolean(s.installed && s.acpSupported && s.loggedIn && (s.authMode ?? 'none') !== 'none');
-    return buildHarnessStatus('agy', {
-      installed: s.installed, loggedIn, ready: loggedIn, authMode: loggedIn ? (s.authMode ?? 'none') : 'none',
-      binaryPath: s.binaryPath !== undefined ? s.binaryPath : s.installed ? resolveExecutableInPath(resolveBinarySpec('agy', options), options?.env) : null,
-      ...(s.versionText ? { versionText: s.versionText } : {}),
-      statusText: s.statusText, loginHint: s.loginHint || HARNESS_TABLE.agy.loginHint, probeError: s.installed && !loggedIn ? s.statusText : null,
+      statusText: s.statusText,
+      loginHint: s.loginHint || HARNESS_TABLE[id].loginHint,
+      probeError: s.installed && !ready ? s.statusText : null,
     });
   }
   if (id === 'pi') return probeLocalDeployCli(options);
@@ -738,12 +755,27 @@ export class GenericCliHarnessAdapter {
       const rawBase = typeof opts?.baseUrl === 'string' ? opts.baseUrl.trim() : typeof this.options.localBaseUrl === 'string' ? this.options.localBaseUrl.trim() : '';
       const piCap: TestProviderResponse['capability'] = opts?.slot === 'embedding' ? 'embedding' : 'chat';
       if (rawBase && !normalizeOrigin(rawBase)) {
-        return buildTestResponse({ ...base, ok: false, capability: piCap, errorKind: 'invalid_url', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [], message: 'Invalid Base URL (expected http:// or https://, e.g. http://127.0.0.1:8000/v1).' });
+        return buildTestResponse({
+          ...base,
+          ok: false,
+          capability: piCap,
+          errorKind: 'invalid_url',
+          serviceReachable: false,
+          effectiveModel: null,
+          catalogModels: [],
+          detectedModels: [],
+          message: 'Invalid Base URL (expected http:// or https://, e.g. http://127.0.0.1:8000/v1).',
+        });
       }
       const explicitBase = normalizeLocalBaseUrl(rawBase || null);
       const autoConfig = readLocalDeployAutoConfig(this.options.env);
       const timeoutSec = normalizeLocalTimeoutSec(opts?.timeoutSec, DEFAULT_LOCAL_DEPLOY_TIMEOUT_SEC);
-      const timeoutMs = typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : opts?.timeoutSec != null ? timeoutSec * 1000 : (this.options.probeTimeoutMs ?? timeoutSec * 1000);
+      const timeoutMs =
+        typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0
+          ? opts.timeoutMs
+          : opts?.timeoutSec != null
+            ? timeoutSec * 1000
+            : this.options.probeTimeoutMs ?? timeoutSec * 1000;
       const apiKey = opts?.apiKey !== undefined ? opts.apiKey : this.options.localApiKey;
       const runOpenAiCheck = async (url: string, detected: string[], fallbackModel: string | null) => {
         const openai = new OpenAICompatibleProviderAdapter({ baseUrl: url, apiKey, timeoutMs, fetchFn: this.options.localFetchFn });
@@ -755,7 +787,13 @@ export class GenericCliHarnessAdapter {
 
       const targetUrl = explicitBase ?? autoConfig.baseUrl ?? (this.options.piPath ? null : DEFAULT_LOCAL_DEPLOY_BASE_URL);
       if (targetUrl) {
-        const probe = await probeLocalDeployEndpoint({ baseUrl: targetUrl, apiKey, configuredModels: targetUrl === autoConfig.baseUrl ? autoConfig.configuredModels : [], timeoutMs, fetchFn: this.options.localFetchFn });
+        const probe = await probeLocalDeployEndpoint({
+          baseUrl: targetUrl,
+          apiKey,
+          configuredModels: targetUrl === autoConfig.baseUrl ? autoConfig.configuredModels : [],
+          timeoutMs,
+          fetchFn: this.options.localFetchFn,
+        });
         if (probe.ok) return runOpenAiCheck(targetUrl, probe.detectedModels, autoConfig.defaultModel);
         if (explicitBase || !this.options.piPath) {
           return buildTestResponse({
@@ -773,10 +811,28 @@ export class GenericCliHarnessAdapter {
     const status = await this.getStatus();
     const knownModels = status.availableModels?.length ? [...status.availableModels] : [...meta.defaultModels];
     if (!status.installed) {
-      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [] });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: status.statusText,
+        errorKind: 'network_unreachable',
+        serviceReachable: false,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
+      });
     }
     if (!status.ready) {
-      return buildTestResponse({ ...base, ok: false, message: `${status.statusText} (${status.loginHint})`, error: status.statusText, errorKind: 'cli_not_logged_in', serviceReachable: true, effectiveModel: null, catalogModels: knownModels });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: `${status.statusText} (${status.loginHint})`,
+        error: status.statusText,
+        errorKind: 'cli_not_logged_in',
+        serviceReachable: true,
+        effectiveModel: null,
+        catalogModels: knownModels,
+      });
     }
     try {
       const out = await this.executePromptSubprocessDetailed(requestedModel ?? undefined, 'Connectivity probe. Reply with OK.', undefined, Boolean(opts?.exactModelRequired));
@@ -888,7 +944,12 @@ export async function runDshAcpTurn(input: DshAcpTurnInput, options?: CliHarness
   try {
     await session.request('initialize', { protocolVersion: 1, clientInfo: { name: 'fieldnotes-studio', version: '1.0.0' }, clientCapabilities: {} }, Math.min(15_000, timeoutMs), input.signal);
     const cleanModel = normalizeCliRequestedModel(input.modelId);
-    const newSessionRes = (await session.request('session/new', { cwd: input.cwd || tempDir, mcpServers: [], ...(cleanModel ? { model: cleanModel } : {}) }, Math.min(20_000, timeoutMs), input.signal)) as Record<string, unknown> | undefined;
+    const newSessionRes = (await session.request(
+      'session/new',
+      { cwd: input.cwd || tempDir, mcpServers: [], ...(cleanModel ? { model: cleanModel } : {}) },
+      Math.min(20_000, timeoutMs),
+      input.signal,
+    )) as Record<string, unknown> | undefined;
     const sessionId = typeof newSessionRes?.sessionId === 'string' ? newSessionRes.sessionId : 'dsh-acp-session-1';
     const prompt = [input.systemInstruction.trim(), input.userPrompt.trim()].filter(Boolean).join('\n\n---\n\n');
     const promptRes = (await session.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] }, timeoutMs, input.signal)) as Record<string, unknown> | undefined;

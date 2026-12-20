@@ -94,8 +94,16 @@ const INITIAL_STATE: MediaSegmentPlayerState = {
   mediaUrl: null, startSec: 0, endSec: 0, currentTime: 0, progressPct: 0, failedSourceIds: [],
 };
 
-const safeSetTime = (el: MediaElementLike, t: number) => { try { el.currentTime = t; } catch { /* noop */ } };
-const safePause = (el: MediaElementLike) => { try { el.pause(); } catch { /* noop */ } };
+const safeSetTime = (el: MediaElementLike, t: number) => {
+  try {
+    el.currentTime = t;
+  } catch { /* noop */ }
+};
+const safePause = (el: MediaElementLike) => {
+  try {
+    el.pause();
+  } catch { /* noop */ }
+};
 const isVideoSlice = (slice: DataSlice | null | undefined, source?: ProjectSource | null) =>
   source?.modality === 'video' || Boolean(slice?.videoRangeSec);
 
@@ -126,7 +134,10 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
   };
 
   const pulse = (kind: 'audio' | 'video') => {
-    if (options?.triggerFallbackPulse) { options.triggerFallbackPulse(kind); return; }
+    if (options?.triggerFallbackPulse) {
+      options.triggerFallbackPulse(kind);
+      return;
+    }
     if (kind === 'video' || typeof window === 'undefined') return;
     try {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -138,17 +149,36 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
       osc.frequency.setValueAtTime(320, audioCtx.currentTime);
       gain.gain.setValueAtTime(0.014, audioCtx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.06);
-      osc.connect(gain); gain.connect(audioCtx.destination);
-      osc.start(); osc.stop(audioCtx.currentTime + 0.065);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.065);
     } catch { /* headless restriction */ }
   };
 
-  const clearTimer = () => { if (fallbackTimer !== null) { clearIntervalImpl(fallbackTimer); fallbackTimer = null; } };
+  const clearTimer = () => {
+    if (fallbackTimer !== null) {
+      clearIntervalImpl(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
   const cleanupEl = (shouldPause: boolean) => {
-    detach?.(); detach = null;
+    detach?.();
+    detach = null;
     if (activeEl && shouldPause) safePause(activeEl);
     activeEl = null;
   };
+  const resetRun = (clearRefs = false, pauseEl = true) => {
+    gen += 1;
+    clearTimer();
+    if (pauseEl) cleanupEl(true);
+    if (clearRefs) {
+      activeSliceRef = null;
+      activeSourceRef = null;
+    }
+  };
+  const pct = (t: number, s: number, e: number) => computeSegmentProgressPct(t, s, e);
+  const clampT = clampSegmentTime;
   const startTimer = (kind: 'audio' | 'video') => {
     clearTimer();
     fallbackKind = kind;
@@ -171,9 +201,11 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
     cleanupEl(activeEl !== el);
     activeEl = el;
     if (el.src !== undefined && (!el.src || !el.src.endsWith(url))) {
-      try { el.src = url; } catch { /* read-only src stub */ }
+      try {
+        el.src = url;
+      } catch { /* read-only src stub */ }
     }
-    let desired = clampSegmentTime(targetTime, startSec, endSec);
+    let desired = clampT(targetTime, startSec, endSec);
     const finishEnd = () => {
       gen += 1;
       safePause(el);
@@ -188,22 +220,28 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
     const handlers: ReadonlyArray<[string, () => void]> = [
       ['loadedmetadata', () => {
         if (disposed || myGen !== gen) return;
-        desired = state.activeSliceId === slice.id ? clampSegmentTime(state.currentTime, startSec, endSec) : desired;
+        desired = state.activeSliceId === slice.id ? clampT(state.currentTime, startSec, endSec) : desired;
         if (!Number.isFinite(el.currentTime) || Math.abs(el.currentTime - desired) > 0.05 || el.currentTime < startSec - 0.05 || el.currentTime > endSec) {
           safeSetTime(el, desired);
         }
       }],
       ['timeupdate', () => {
         if (disposed || myGen !== gen) return;
-        if (el.currentTime >= endSec - 0.02) { finishEnd(); return; }
-        desired = clampSegmentTime(el.currentTime, startSec, endSec);
-        emit({ currentTime: desired, progressPct: computeSegmentProgressPct(desired, startSec, endSec) });
+        if (el.currentTime >= endSec - 0.02) {
+          finishEnd();
+          return;
+        }
+        desired = clampT(el.currentTime, startSec, endSec);
+        emit({ currentTime: desired, progressPct: pct(desired, startSec, endSec) });
       }],
-      ['ended', () => { if (!disposed && myGen === gen) finishEnd(); }],
-      ['error', () => handleErr()],
-    ];
+      ['ended', () => {
+        if (!disposed && myGen === gen) finishEnd();
+      }],
+      ['error', () => handleErr()],];
     for (const [ev, fn] of handlers) el.addEventListener(ev, fn);
-    detach = () => { for (const [ev, fn] of handlers) el.removeEventListener(ev, fn); };
+    detach = () => {
+      for (const [ev, fn] of handlers) el.removeEventListener(ev, fn);
+    };
     safeSetTime(el, desired);
     try {
       const res = el.play();
@@ -224,7 +262,7 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
     const nextEl = url !== null ? (elements.get(slice.id) ?? null) : null;
     const same = state.activeSliceId === slice.id;
     const target = same && !state.isPlaying && state.currentTime > startSec && state.currentTime < endSec - 0.02
-      ? clampSegmentTime(state.currentTime, startSec, endSec) : startSec;
+      ? clampT(state.currentTime, startSec, endSec) : startSec;
 
     cleanupEl(same ? activeEl !== nextEl : true);
     clearTimer();
@@ -233,8 +271,7 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
     emit({
       activeSliceId: slice.id, activeSourceId: sourceId, isPlaying: true,
       mode: url !== null ? 'native' : 'fallback', mediaUrl: url,
-      startSec, endSec, currentTime: target, progressPct: computeSegmentProgressPct(target, startSec, endSec),
-    });
+      startSec, endSec, currentTime: target, progressPct: pct(target, startSec, endSec),});
     if (url !== null) {
       if (nextEl) attachNative(nextEl, url, target, startSec, endSec, slice, source, myGen);
     } else {
@@ -244,14 +281,13 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
 
   const pause = () => {
     if (disposed || !state.isPlaying) return;
-    gen += 1; clearTimer(); cleanupEl(true);
-    emit({ isPlaying: false, currentTime: clampSegmentTime(state.currentTime, state.startSec, state.endSec) });
+    resetRun();
+    emit({ isPlaying: false, currentTime: clampT(state.currentTime, state.startSec, state.endSec) });
   };
 
   const stop = () => {
     if (disposed) return;
-    gen += 1; clearTimer(); cleanupEl(true);
-    activeSliceRef = null; activeSourceRef = null;
+    resetRun(true);
     emit({ ...INITIAL_STATE });
   };
 
@@ -263,12 +299,12 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
 
   const seek = (timeSec: number) => {
     if (disposed || !state.activeSliceId) return;
-    const clamped = clampSegmentTime(timeSec, state.startSec, state.endSec);
+    const clamped = clampT(timeSec, state.startSec, state.endSec);
     if (state.mode === 'native') {
       const el = activeEl ?? elements.get(state.activeSliceId);
       if (el) safeSetTime(el, clamped);
     }
-    emit({ currentTime: clamped, progressPct: computeSegmentProgressPct(clamped, state.startSec, state.endSec) });
+    emit({ currentTime: clamped, progressPct: pct(clamped, state.startSec, state.endSec) });
   };
 
   const seekSlice = (slice: DataSlice, source: ProjectSource | null | undefined, timeSec: number) => {
@@ -276,18 +312,24 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
     const range = resolveSliceSegmentRange(slice);
     if (!range) return;
     const [startSec, endSec] = range;
-    const clamped = clampSegmentTime(timeSec, startSec, endSec);
-    if (state.activeSliceId === slice.id) { seek(clamped); return; }
-    gen += 1; cleanupEl(true); clearTimer();
-    activeSliceRef = slice; activeSourceRef = source ?? null;
+    const clamped = clampT(timeSec, startSec, endSec);
+    if (state.activeSliceId === slice.id) {
+      seek(clamped);
+      return;
+    }
+    resetRun();
+    activeSliceRef = slice;
+    activeSourceRef = source ?? null;
     const sourceId = source?.id ?? slice.sourceId;
     const url = urlFor(sourceId, source);
-    if (url !== null) { const el = elements.get(slice.id); if (el) safeSetTime(el, clamped); }
+    if (url !== null) {
+      const el = elements.get(slice.id);
+      if (el) safeSetTime(el, clamped);
+    }
     emit({
       activeSliceId: slice.id, activeSourceId: sourceId, isPlaying: false,
       mode: url !== null ? 'native' : 'fallback', mediaUrl: url,
-      startSec, endSec, currentTime: clamped, progressPct: computeSegmentProgressPct(clamped, startSec, endSec),
-    });
+      startSec, endSec, currentTime: clamped, progressPct: pct(clamped, startSec, endSec),});
   };
 
   const markSourceError = (sourceId: string, fallbackSlice?: DataSlice, fallbackSource?: ProjectSource | null) => {
@@ -303,21 +345,20 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
         if (!had) emit({});
         return;
       }
-      gen += 1; cleanupEl(true); clearTimer();
+      resetRun();
       if (targetSlice) activeSliceRef = targetSlice;
       activeSourceRef = targetSource;
       const [startSec, endSec] = targetSlice ? (resolveSliceSegmentRange(targetSlice) ?? [state.startSec, state.endSec]) : [state.startSec, state.endSec];
-      const resumeAt = clampSegmentTime(state.currentTime, startSec, endSec);
+      const resumeAt = clampT(state.currentTime, startSec, endSec);
       emit({
         activeSliceId: targetSlice?.id ?? state.activeSliceId, activeSourceId: sourceId || state.activeSourceId,
         isPlaying: true, mode: 'fallback', mediaUrl: null, startSec, endSec,
-        currentTime: resumeAt, progressPct: computeSegmentProgressPct(resumeAt, startSec, endSec),
-      });
+        currentTime: resumeAt, progressPct: pct(resumeAt, startSec, endSec),});
       startTimer(isVideoSlice(targetSlice, targetSource) ? 'video' : fallbackKind);
       return;
     }
     if (!state.isPlaying && state.activeSliceId !== null && matches) {
-      gen += 1; cleanupEl(true); clearTimer();
+      resetRun();
       if (state.mode !== 'fallback' || state.mediaUrl !== null || !had) emit({ mode: 'fallback', mediaUrl: null });
       return;
     }
@@ -328,13 +369,13 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
     if (disposed || state.mode !== 'fallback' || !state.isPlaying) return;
     const next = state.currentTime + (Number.isFinite(deltaSec) ? Math.max(0, deltaSec) : 1);
     if (next >= state.endSec) {
-      gen += 1; clearTimer();
+      resetRun(false, false);
       emit({ isPlaying: false, currentTime: state.endSec, progressPct: 100 });
       return;
     }
     const elapsed = Math.floor(next - state.startSec);
     if (elapsed > 0 && elapsed % 5 === 0) pulse(fallbackKind);
-    emit({ currentTime: next, progressPct: computeSegmentProgressPct(next, state.startSec, state.endSec) });
+    emit({ currentTime: next, progressPct: pct(next, state.startSec, state.endSec) });
   };
 
   const registerMediaElement = (sliceId: string, element: MediaElementLike | null) => {
@@ -358,10 +399,14 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
 
   const dispose = () => {
     if (disposed) return;
-    disposed = true; gen += 1; clearTimer(); cleanupEl(true);
-    elements.clear(); listeners.clear();
-    activeSliceRef = null; activeSourceRef = null;
-    if (audioCtx) { void audioCtx.close().catch(() => {}); audioCtx = null; }
+    disposed = true;
+    resetRun(true);
+    elements.clear();
+    listeners.clear();
+    if (audioCtx) {
+      void audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
     state = { ...INITIAL_STATE };
   };
 
@@ -375,7 +420,9 @@ export function createMediaSegmentController(options?: MediaSegmentControllerOpt
     subscribe: (listener) => {
       if (disposed) return () => {};
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+      };
     },
     registerMediaElement, playSlice, pause, stop, toggleSlice, seek, seekSlice, markSourceError, tickFallback, dispose, destroy: dispose,
   };
@@ -409,9 +456,14 @@ export function useMediaSegmentPlayer(options?: UseMediaSegmentPlayerOptions): U
   useEffect(() => {
     const ctrl = ctrlRef.current!;
     const unsub = ctrl.subscribe(setPlayerState);
-    return () => { unsub(); ctrl.dispose(); };
+    return () => {
+      unsub();
+      ctrl.dispose();
+    };
   }, []);
-  useEffect(() => { ctrlRef.current?.setProjectId(projectId); }, [projectId]);
+  useEffect(() => {
+    ctrlRef.current?.setProjectId(projectId);
+  }, [projectId]);
 
   const getMediaRefCallback = useCallback((sliceId: string) => {
     let cb = refCbs.current.get(sliceId);
@@ -423,7 +475,9 @@ export function useMediaSegmentPlayer(options?: UseMediaSegmentPlayerOptions): U
   }, []);
 
   const isSlicePlaying = useCallback((sliceId: string) => playerState.activeSliceId === sliceId && playerState.isPlaying, [playerState.activeSliceId, playerState.isPlaying]);
-  const getSliceMediaUrl = useCallback((src: ProjectSource | null | undefined) => (!src || playerState.failedSourceIds.includes(src.id) ? null : resolveSourceMediaUrl(src, projectId)), [playerState.failedSourceIds, projectId]);
+  const getSliceMediaUrl = useCallback(
+    (src: ProjectSource | null | undefined) => (!src || playerState.failedSourceIds.includes(src.id) ? null : resolveSourceMediaUrl(src, projectId)),
+    [playerState.failedSourceIds, projectId],);
   const hasMediaError = useCallback((sid: string | null | undefined) => Boolean(sid && playerState.failedSourceIds.includes(sid)), [playerState.failedSourceIds]);
   const toggleSlice = useCallback((sl: DataSlice, src?: ProjectSource | null) => ctrlRef.current?.toggleSlice(sl, src), []);
   const playSlice = useCallback((sl: DataSlice, src?: ProjectSource | null) => ctrlRef.current?.playSlice(sl, src), []);

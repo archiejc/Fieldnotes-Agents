@@ -26,12 +26,10 @@ const EXT_MIME_MAP: Record<string, string> = {
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.md': 'text/markdown; charset=utf-8', '.markdown': 'text/markdown; charset=utf-8',
 };
 const PP_METHOD_MAP: Partial<Record<SourceAnchorKind, string>> = {
-  table: 'PP-TableMagic', formula: 'PP-FormulaNet', figure: 'PP-Chart2Table / Figure',
-  footnote: 'PP-DocLayout Footnote', speaker_turn: 'Speaker Turn',
+  table: 'PP-TableMagic', formula: 'PP-FormulaNet', figure: 'PP-Chart2Table / Figure', footnote: 'PP-DocLayout Footnote', speaker_turn: 'Speaker Turn',
 };
 const OCR_METHOD_MAP: Partial<Record<SourceAnchorKind, string>> = {
-  table: 'OCR Table', formula: 'OCR Formula', figure: 'OCR Figure',
-  footnote: 'OCR Footnote', speaker_turn: 'Speaker Turn',
+  table: 'OCR Table', formula: 'OCR Formula', figure: 'OCR Figure', footnote: 'OCR Footnote', speaker_turn: 'Speaker Turn',
 };
 const THEME_HINTS: Record<string, RegExp> = {
   contradiction: /contradict|mismatch|closed|unlit|dark|conflict|discrepanc/,
@@ -64,11 +62,9 @@ const normalizeThemeSlug = (raw: string): string => {
   return !slug || slug === 'all' ? '' : slug;
 };
 
-const humanizeSlug = (slug: string): string =>
-  slug.split('-').filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ');
+const humanizeSlug = (slug: string): string => slug.split('-').filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ');
 
-const maxIdSuffix = (ids: Iterable<string>, prefix: string): number =>
-  maxNumericIdSuffix(Array.from(ids, case04TemplateId), prefix);
+const maxIdSuffix = (ids: Iterable<string>, prefix: string): number => maxNumericIdSuffix(Array.from(ids, case04TemplateId), prefix);
 
 function allocatePrefixedId(existingIds: Set<string>, prefix: string, startNum: number): string {
   let n = Math.max(1, startNum);
@@ -202,8 +198,7 @@ function buildDeterministicSliceSynthesis(params: {
       .filter((t) =>
         lowerText.includes(t.slug.toLowerCase()) || lowerText.includes(t.label.toLowerCase()) ||
         t.slug.split('-').some((w) => w.length >= 4 && lowerText.includes(w)) ||
-        t.label.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).some((w) => w.length >= 4 && lowerText.includes(w)) ||
-        Boolean(THEME_HINTS[t.slug]?.test(lowerText)))
+        t.label.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).some((w) => w.length >= 4 && lowerText.includes(w)) || Boolean(THEME_HINTS[t.slug]?.test(lowerText)))
       .map((t) => t.slug);
     const themeSlugs = Array.from(new Set(matchedSlugs.length ? matchedSlugs : [fallbackTheme()])).slice(0, 2);
 
@@ -237,8 +232,9 @@ function buildDeterministicSliceSynthesis(params: {
         ...(anc.speaker ? [{ label: 'Speaker', value: anc.speaker }] : []),
         ...(anc.pageNo !== null ? [{ label: 'Page', value: String(anc.pageNo) }] : []),
       ],
-      signals: extractHeuristicSignals(anc.rawText, sourceTitle, existingSignals), themeSlugs,
-      epistemicBoundary: `Directly documents ${anc.anchorKind.replace(/_/g, ' ')} evidence at ${anc.locator} in "${sourceTitle}", but cannot establish systemic or cross-temporal causality without independent multi-source corroboration.`,
+      signals: extractHeuristicSignals(anc.rawText, sourceTitle, existingSignals), themeSlugs, epistemicBoundary:
+        `Directly documents ${anc.anchorKind.replace(/_/g, ' ')} evidence at ${anc.locator} in "${sourceTitle}", `
+        + 'but cannot establish systemic or cross-temporal causality without independent multi-source corroboration.',
       rawQuote, highlightSpan,
     };
   });
@@ -255,7 +251,11 @@ function copyParserMeta(parseResult: ModalityParseResult, target: Record<string,
   if (mode === 'output' && parseResult.elapsedMs !== undefined) target.parserElapsedMs = parseResult.elapsedMs;
   const fallbackOccurred = target.fallbackOccurred ?? parseResult.fallbackOccurred ?? target.fallbackUsed ?? parseResult.fallbackUsed;
   if (fallbackOccurred !== undefined) target.fallbackOccurred = fallbackOccurred;
-  const actualSource = target.actualParserSource ?? parseResult.actualParserSource ?? target.parserMode ?? parseResult.parserMode ?? (mode === 'fill' ? target.parserProvenance ?? parseResult.provenance : undefined);
+  const actualSource = target.actualParserSource
+    ?? parseResult.actualParserSource
+    ?? target.parserMode
+    ?? parseResult.parserMode
+    ?? (mode === 'fill' ? target.parserProvenance ?? parseResult.provenance : undefined);
   if (actualSource !== undefined) target.actualParserSource = actualSource;
 }
 
@@ -306,10 +306,14 @@ async function runBatchedLlmSynthesis(p: {
       batches.slice(w, w + concurrency).map(async (batch, relIdx) => {
         const batchNum = w + relIdx + 1;
         const anchorsBlock = batch
-          .map((a) => `[${a.id}] kind=${a.anchorKind} | locator="${sanitizeSlicerText(a.locator)}"${a.speaker ? ` | speaker="${sanitizeSlicerText(a.speaker)}"` : ''}\n${sanitizeSlicerText(a.rawText).slice(0, 900)}`)
+          .map((a) => {
+            const spk = a.speaker ? ` | speaker="${sanitizeSlicerText(a.speaker)}"` : '';
+            return `[${a.id}] kind=${a.anchorKind} | locator="${sanitizeSlicerText(a.locator)}"${spk}\n${sanitizeSlicerText(a.rawText).slice(0, 900)}`;
+          })
           .join('\n\n');
         const directive = isPPStructureDoc
-          ? `CRITICAL COVERAGE RULE (Batch ${batchNum}/${batches.length}): Emit ONE grounded slice for EVERY SINGLE anchor listed below (${batch.length} anchors -> ${batch.length} slices). Never drop, merge, or skip any anchorId.`
+          ? `CRITICAL COVERAGE RULE (Batch ${batchNum}/${batches.length}): Emit ONE grounded slice for EVERY SINGLE anchor listed below `
+            + `(${batch.length} anchors -> ${batch.length} slices). Never drop, merge, or skip any anchorId.`
           : 'Parsed Source Anchors (every slice MUST reference a valid `anchorId` from this list):';
         const userPrompt = [
           `Project Title: ${p.projectTitle}`,
@@ -320,7 +324,10 @@ async function runBatchedLlmSynthesis(p: {
         ].join('\n');
         let timer: ReturnType<typeof setTimeout> | null = null;
         try {
-          const call = ctx.modelRouter.generateStructured({ slot, schemaName: 'multimodal_slice_synthesis', outputSchema: LlmSliceSynthesisSchema, systemInstruction: p.systemInstruction, userPrompt });
+          const call = ctx.modelRouter.generateStructured({
+            slot, schemaName: 'multimodal_slice_synthesis',
+            outputSchema: LlmSliceSynthesisSchema, systemInstruction: p.systemInstruction, userPrompt,
+          });
           const timeout = new Promise<never>((_r, rej) => { timer = setTimeout(() => rej(new Error(`Stage 01 slice synthesis batch ${batchNum} timed out`)), timeoutMs); });
           return await Promise.race([call, timeout]);
         } catch (err) {
@@ -402,8 +409,9 @@ function reconcileThemesAndSlices(p: {
       id, anchorId: anc.id, method, locator: sanitizeSlicerText(loc), headline,
       summary: sanitizeSlicerText(rawSl.summary).trim() || anchorText.slice(0, 260) || headline,
       fields: (rawSl.fields ?? []).map((f) => ({ label: sanitizeSlicerText(f.label), value: sanitizeSlicerText(f.value) })),
-      signals: finalSignals.map(sanitizeSlicerText).filter(Boolean), themeSlugs: cleanThemes,
-      epistemicBoundary: sanitizeSlicerText(rawSl.epistemicBoundary).trim() || `Directly documents ${anc.anchorKind.replace(/_/g, ' ')} at ${loc} in "${rawTitle}", but requires independent cross-source corroboration to generalize.`,
+      signals: finalSignals.map(sanitizeSlicerText).filter(Boolean), themeSlugs: cleanThemes, epistemicBoundary: sanitizeSlicerText(rawSl.epistemicBoundary).trim()
+        || `Directly documents ${anc.anchorKind.replace(/_/g, ' ')} at ${loc} in "${rawTitle}", `
+          + 'but requires independent cross-source corroboration to generalize.',
       rawQuote, highlightSpan, audioRangeJson, videoRangeJson, regionId, keyframeId, embeddingText: rawQuote ?? rawTitle,
     };
   });
@@ -417,11 +425,7 @@ function reconcileThemesAndSlices(p: {
 export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOptions): SkillModule<MultimodalSlicerInput, MultimodalSlicerOutput> {
   const parserAdapter = options?.parser ?? createDefaultModalityParser();
   return {
-    name: 'multimodal-slicer',
-    slot: 'multimodal_ingest',
-    skillMdPath: SKILL_MD_PATH,
-    inputSchema: MultimodalSlicerInputSchema,
-    outputSchema: MultimodalSlicerOutputSchema,
+    name: 'multimodal-slicer', slot: 'multimodal_ingest', skillMdPath: SKILL_MD_PATH, inputSchema: MultimodalSlicerInputSchema, outputSchema: MultimodalSlicerOutputSchema,
 
     async run(rawInput: MultimodalSlicerInput, ctx: SkillExecutionContext): Promise<MultimodalSlicerOutput> {
       const startedAt = new Date();
@@ -483,7 +487,10 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       // 3. Parse source into granular anchors
       const activeParser = options?.parser ?? ctx.modalityParser ?? parserAdapter;
       const parseResult = await activeParser.parse(
-        { projectId: ctx.projectId, sourceId, title: rawTitle, filename: rawFilename, mimeType: resolvedMimeType, modality: rawModality, buffer, localPath, textContent: input.content ?? undefined, dateRecorded: input.dateRecorded ?? existingSource?.dateRecorded ?? undefined },
+        {
+          projectId: ctx.projectId, sourceId, title: rawTitle, filename: rawFilename, mimeType: resolvedMimeType, modality: rawModality, buffer, localPath,
+          textContent: input.content ?? undefined, dateRecorded: input.dateRecorded ?? existingSource?.dateRecorded ?? undefined,
+        },
         { modelRouter: ctx.modelRouter, emitStep: ctx.emitStep },
       );
 
@@ -535,13 +542,21 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
           ...existingThemes,
           ...(synthesisPayload.newThemes ?? []).map((t, idx) => {
             const slug = normalizeThemeSlug(t.slug || t.label) || `theme-${idx}`;
-            return { id: `${ctx.projectId}::theme::${slug}`, projectId: ctx.projectId, slug, label: t.label, takeaway: t.takeaway, description: t.description, origin: 'agent' as const, sortOrder: existingThemes.length + idx, createdAt: startedAt, updatedAt: startedAt };
+            return {
+              id: `${ctx.projectId}::theme::${slug}`, projectId: ctx.projectId, slug, label: t.label, takeaway: t.takeaway, description: t.description,
+              origin: 'agent' as const, sortOrder: existingThemes.length + idx, createdAt: startedAt, updatedAt: startedAt,
+            };
           }),
         ];
-        const backfill = buildDeterministicSliceSynthesis({ sourceTitle: rawTitle, modality, anchors: anchors.filter((a) => !covered.has(a.id)), existingThemes: availThemes, existingSignals: distinctSignals, parserId: parseResult.parserId });
+        const backfill = buildDeterministicSliceSynthesis({
+          sourceTitle: rawTitle, modality, anchors: anchors.filter((a) => !covered.has(a.id)), existingThemes: availThemes, existingSignals: distinctSignals, parserId: parseResult.parserId,
+        });
         const byAnchor = new Map<string, LlmSliceSynthesisPayload['slices'][number]>();
         for (const sl of [...validSlices, ...backfill.slices]) if (!byAnchor.has(sl.anchorId)) byAnchor.set(sl.anchorId, sl);
-        synthesisPayload = { newThemes: [...(synthesisPayload.newThemes ?? []), ...(backfill.newThemes ?? [])], slices: anchors.map((a) => byAnchor.get(a.id)).filter((s): s is LlmSliceSynthesisPayload['slices'][number] => Boolean(s)) };
+        synthesisPayload = {
+          newThemes: [...(synthesisPayload.newThemes ?? []), ...(backfill.newThemes ?? [])],
+          slices: anchors.map((a) => byAnchor.get(a.id)).filter((s): s is LlmSliceSynthesisPayload['slices'][number] => Boolean(s)),
+        };
       } else {
         synthesisPayload = { ...synthesisPayload, slices: validSlices };
       }
@@ -609,10 +624,14 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
           await tx.execute(sql`LOCK TABLE sources, source_anchors, data_slices, project_themes IN SHARE ROW EXCLUSIVE MODE`);
           const [liveProjectRows, liveGlobalSources, liveGlobalAnchors, liveGlobalSlices, liveProjectThemes] = await Promise.all([
             tx.select().from(schema.projects).where(eq(schema.projects.id, ctx.projectId)),
-            tx.select({ id: schema.sources.id, projectId: schema.sources.projectId, sortOrder: schema.sources.sortOrder, blobKey: schema.sources.blobKey, hasBlob: schema.sources.hasBlob, sizeBytes: schema.sources.sizeBytes, mediaUrl: schema.sources.mediaUrl, imageUrl: schema.sources.imageUrl }).from(schema.sources),
+            tx.select({
+              id: schema.sources.id, projectId: schema.sources.projectId, sortOrder: schema.sources.sortOrder,
+              blobKey: schema.sources.blobKey, hasBlob: schema.sources.hasBlob, sizeBytes: schema.sources.sizeBytes, mediaUrl: schema.sources.mediaUrl, imageUrl: schema.sources.imageUrl,
+            }).from(schema.sources),
             tx.select({ id: schema.sourceAnchors.id, projectId: schema.sourceAnchors.projectId, sourceId: schema.sourceAnchors.sourceId }).from(schema.sourceAnchors),
             tx.select({ id: schema.dataSlices.id, projectId: schema.dataSlices.projectId, sourceId: schema.dataSlices.sourceId, sortOrder: schema.dataSlices.sortOrder }).from(schema.dataSlices),
-            tx.select({ id: schema.projectThemes.id, slug: schema.projectThemes.slug, sortOrder: schema.projectThemes.sortOrder }).from(schema.projectThemes).where(eq(schema.projectThemes.projectId, ctx.projectId)),
+            tx.select({ id: schema.projectThemes.id, slug: schema.projectThemes.slug, sortOrder: schema.projectThemes.sortOrder })
+              .from(schema.projectThemes).where(eq(schema.projectThemes.projectId, ctx.projectId)),
           ]);
           const liveProject = liveProjectRows[0];
           if (!liveProject) throw new ProjectNotFoundError(ctx.projectId);
@@ -637,7 +656,9 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
 
           const committedHasBlob = Boolean((!hasFreshInline && !hasFreshNoteOnly && liveExistingSource?.hasBlob) || resolvedBlobKey);
           const committedSizeBytes = buffer?.byteLength ?? (hasFreshInline || hasFreshNoteOnly ? null : (liveExistingSource?.sizeBytes ?? sizeBytes));
-          const committedMediaUrl = committedHasBlob ? `/api/projects/${encodeURIComponent(ctx.projectId)}/sources/${encodeURIComponent(finalSourceId)}/media` : hasFreshInline || hasFreshNoteOnly ? null : (liveExistingSource?.mediaUrl ?? null);
+          const committedMediaUrl = committedHasBlob
+            ? `/api/projects/${encodeURIComponent(ctx.projectId)}/sources/${encodeURIComponent(finalSourceId)}/media`
+            : hasFreshInline || hasFreshNoteOnly ? null : (liveExistingSource?.mediaUrl ?? null);
           const committedImageUrl = modality === 'image' ? (committedMediaUrl ?? (hasFreshInline || hasFreshNoteOnly ? null : (liveExistingSource?.imageUrl ?? null))) : null;
 
           const liveAnchorIds = new Set(liveGlobalAnchors.filter((a) => !(a.projectId === ctx.projectId && a.sourceId === finalSourceId)).map((a) => a.id));
@@ -657,8 +678,7 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             else liveSliceIds.add(id);
             return {
               ...sl, id,
-              anchorId: anchorIdRemap.get(sl.anchorId) ?? sl.anchorId,
-              regionId: sl.regionId ? (anchorIdRemap.get(sl.regionId) ?? sl.regionId) : null,
+              anchorId: anchorIdRemap.get(sl.anchorId) ?? sl.anchorId, regionId: sl.regionId ? (anchorIdRemap.get(sl.regionId) ?? sl.regionId) : null,
               keyframeId: sl.keyframeId ? (anchorIdRemap.get(sl.keyframeId) ?? sl.keyframeId) : null,
             };
           });
@@ -669,15 +689,19 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
           const baseSliceSort = liveGlobalSlices.filter((s) => s.projectId === ctx.projectId && s.sourceId !== finalSourceId).reduce((m, s) => Math.max(m, s.sortOrder), -1) + 1;
           const baseThemeSort = liveProjectThemes.reduce((m, t) => Math.max(m, t.sortOrder), -1) + 1;
 
+          const themeNote = committedCreatedThemes.length
+            ? `, +${committedCreatedThemes.length} new theme${committedCreatedThemes.length === 1 ? '' : 's'}`
+            : '';
           committedPageUpdate = {
             stage: 'sources',
-            summary: `Ingested "${rawTitle}" into ${committedSlices.length} Stage 01 slice${committedSlices.length === 1 ? '' : 's'} (${committedAnchors.length} anchors${committedCreatedThemes.length ? `, +${committedCreatedThemes.length} new theme${committedCreatedThemes.length === 1 ? '' : 's'}` : ''})`,
+            summary: `Ingested "${rawTitle}" into ${committedSlices.length} Stage 01 slice${committedSlices.length === 1 ? '' : 's'} (${committedAnchors.length} anchors${themeNote})`,
           };
           committedAssistantMessage = {
-            id: `MSG-SLICE-${crypto.randomBytes(6).toString('hex')}`, role: 'agent', timestamp: formatHHMM(), stage: 'sources',
-            text: [
+            id: `MSG-SLICE-${crypto.randomBytes(6).toString('hex')}`, role: 'agent', timestamp: formatHHMM(), stage: 'sources', text: [
               `Parsed **${rawTitle}** (\`${modality}\`) into **${committedAnchors.length}** granular anchors and **${committedSlices.length}** grounded Stage 01 slices.`,
-              committedCreatedThemes.length ? `Added dynamic project theme${committedCreatedThemes.length === 1 ? '' : 's'}: ${committedCreatedThemes.map((t) => `**${t.label}** (\`${t.slug}\`)`).join(', ')}.` : 'Aligned slices with existing project themes.',
+              committedCreatedThemes.length
+                ? `Added dynamic project theme${committedCreatedThemes.length === 1 ? '' : 's'}: ${committedCreatedThemes.map((t) => `**${t.label}** (\`${t.slug}\`)`).join(', ')}.`
+                : 'Aligned slices with existing project themes.',
               'Curate-First gate active: Stage 02 ontology induction and Knowledge Graph extraction remain untouched until you review scope and trigger lens generation.',
             ].join(' '),
             actions: [
@@ -707,30 +731,27 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
               committedAnchors.map((anc) => ({
                 id: anc.id, projectId: ctx.projectId, sourceId: finalSourceId, anchorKind: anc.anchorKind,
                 pageNo: anc.pageNo, locator: sanitizeSlicerText(anc.locator), startSec: anc.startSec, endSec: anc.endSec,
-                bboxJson: anc.bboxJson, speaker: anc.speaker ? sanitizeSlicerText(anc.speaker) : null,
-                rawText: sanitizeSlicerText(anc.rawText),
-                structuredPayloadJson: anc.structuredPayloadJson ? JSON.parse(sanitizeSlicerText(JSON.stringify(anc.structuredPayloadJson))) : null,
-                sortOrder: anc.sortOrder, createdAt: now,
+                bboxJson: anc.bboxJson, speaker: anc.speaker ? sanitizeSlicerText(anc.speaker) : null, rawText: sanitizeSlicerText(anc.rawText),
+                structuredPayloadJson: anc.structuredPayloadJson ? JSON.parse(sanitizeSlicerText(JSON.stringify(anc.structuredPayloadJson))) : null, sortOrder: anc.sortOrder, createdAt: now,
               })),
             );
           }
           for (let i = 0; i < committedCreatedThemes.length; i++) {
             const t = committedCreatedThemes[i]!;
             await tx.insert(schema.projectThemes)
-              .values({ id: t.id, projectId: ctx.projectId, slug: t.slug, label: t.label, takeaway: t.takeaway, description: t.description, origin: 'agent', sortOrder: baseThemeSort + i, createdAt: now, updatedAt: now })
+              .values({
+                id: t.id, projectId: ctx.projectId, slug: t.slug, label: t.label, takeaway: t.takeaway, description: t.description, origin: 'agent',
+                sortOrder: baseThemeSort + i, createdAt: now, updatedAt: now,
+              })
               .onConflictDoNothing({ target: [schema.projectThemes.projectId, schema.projectThemes.slug] });
           }
           if (committedSlices.length) {
             await tx.insert(schema.dataSlices).values(
               committedSlices.map((sl, idx) => ({
-                id: sl.id, projectId: ctx.projectId, sourceId: finalSourceId, anchorId: sl.anchorId,
-                method: sl.method, locator: sl.locator, headline: sl.headline, summary: sl.summary,
-                fieldsJson: sl.fields, signals: sl.signals, themeIds: sl.themeSlugs,
-                epistemicBoundary: sl.epistemicBoundary, rawQuote: sl.rawQuote, highlightSpan: sl.highlightSpan,
-                audioRangeJson: sl.audioRangeJson, videoRangeJson: sl.videoRangeJson, regionId: sl.regionId,
-                keyframeId: sl.keyframeId, focused: true, isStagedPreset: false, presetId: null,
-                embedding: sliceEmbeddings[idx] ?? null, embeddingSpaceId: sliceEmbeddings[idx] ? embeddingSpaceId : null,
-                sortOrder: baseSliceSort + idx, createdAt: now, updatedAt: now,
+                id: sl.id, projectId: ctx.projectId, sourceId: finalSourceId, anchorId: sl.anchorId, method: sl.method, locator: sl.locator, headline: sl.headline, summary: sl.summary,
+                fieldsJson: sl.fields, signals: sl.signals, themeIds: sl.themeSlugs, epistemicBoundary: sl.epistemicBoundary, rawQuote: sl.rawQuote, highlightSpan: sl.highlightSpan,
+                audioRangeJson: sl.audioRangeJson, videoRangeJson: sl.videoRangeJson, regionId: sl.regionId, keyframeId: sl.keyframeId, focused: true, isStagedPreset: false, presetId: null,
+                embedding: sliceEmbeddings[idx] ?? null, embeddingSpaceId: sliceEmbeddings[idx] ? embeddingSpaceId : null, sortOrder: baseSliceSort + idx, createdAt: now, updatedAt: now,
               })),
             );
           }
@@ -748,18 +769,17 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
           }).where(eq(schema.projects.id, ctx.projectId));
 
           const persistedMsgId = input.persistMessage ? await persistAgentMessage(tx, ctx.projectId, committedAssistantMessage, { stage: 'sources', createdAt: now }) : null;
+          const anchorProv = committedAnchors[0]?.structuredPayloadJson?.parserProvenance;
           const outputMeta: Record<string, unknown> = {
             sourceId: finalSourceId, parserId: parseResult.parserId,
-            parserProvenance: parseResult.provenance ?? (typeof committedAnchors[0]?.structuredPayloadJson?.parserProvenance === 'string' ? committedAnchors[0].structuredPayloadJson.parserProvenance : null),
+            parserProvenance: parseResult.provenance ?? (typeof anchorProv === 'string' ? anchorProv : null),
             rawProviderId: usedProviderId, anchorCount: committedAnchors.length, sliceCount: committedSlices.length,
             createdThemeSlugs: committedCreatedThemes.map((t) => t.slug), embeddedSliceCount,
           };
           copyParserMeta(parseResult, outputMeta, 'output');
           await recordSkillRun(tx, {
-            id: `run-slicer-${crypto.randomUUID()}`, projectExists: true, projectId: ctx.projectId,
-            skillName: 'multimodal-slicer', slot: 'multimodal_ingest', stage: 'sources',
-            rawMessageId: persistedMsgId, rawProviderId: fkSafeProviderId, modelId: usedModelId,
-            status: 'succeeded', skipFkCheck: true, startedAt, outputSummary: outputMeta,
+            id: `run-slicer-${crypto.randomUUID()}`, projectExists: true, projectId: ctx.projectId, skillName: 'multimodal-slicer', slot: 'multimodal_ingest', stage: 'sources',
+            rawMessageId: persistedMsgId, rawProviderId: fkSafeProviderId, modelId: usedModelId, status: 'succeeded', skipFkCheck: true, startedAt, outputSummary: outputMeta,
             inputSummary: { sourceId: finalSourceId, title: rawTitle, filename: rawFilename, modality, mimeType: resolvedMimeType, isBinary, hasBlob: committedHasBlob },
           });
         });
@@ -769,7 +789,8 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       }
 
       if (committedPreviousBlobKey && committedPreviousBlobKey !== resolvedBlobKey) {
-        const remaining = await ctx.db.select({ id: schema.sources.id }).from(schema.sources).where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.blobKey, committedPreviousBlobKey)));
+        const remaining = await ctx.db.select({ id: schema.sources.id }).from(schema.sources)
+          .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.blobKey, committedPreviousBlobKey)));
         if (!remaining.length) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, committedPreviousBlobKey);
       }
 

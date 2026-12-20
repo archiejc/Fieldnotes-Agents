@@ -46,7 +46,10 @@ export interface CanonicalNodeRecord {
 export type CanonicalNodeMeta = CanonicalNodeRecord;
 export interface ModalityCurationMeta {
   modality: SourceModality; label: string; pluralLabel: string; pageTitle: string;
-  subPageTitle: string; slicingStrategy: string; unitNoun: string; formatBadge: string;
+  subPageTitle: string;
+  slicingStrategy: string;
+  unitNoun: string;
+  formatBadge: string;
 }
 export interface SourceSegment {
   id: string; locator: string; speaker?: string; startTimeSec?: number; endTimeSec?: number; text: string;
@@ -209,8 +212,7 @@ export const MODALITY_READABLE: Record<SourceModality, string> = {
   document: '文档', audio: '音频', image: '照片', video: '视频',
 };
 
-export const shortSourceName = (sourceId: string, fallbackTitle?: string): string =>
-  fallbackTitle ? (fallbackTitle.length > 26 ? `${fallbackTitle.slice(0, 25)}…` : fallbackTitle) : sourceId;
+export const shortSourceName = (sourceId: string, fallbackTitle?: string): string => fallbackTitle ? (fallbackTitle.length > 26 ? `${fallbackTitle.slice(0, 25)}…` : fallbackTitle) : sourceId;
 
 export const formatShortSourceName = (titleOrId: string, fallbackTitle?: string): string => {
   const raw = (fallbackTitle || titleOrId || '').trim();
@@ -237,8 +239,7 @@ export function formatSliceSpot(
   return spot;
 }
 
-const mkColor = (label: string, chip: string, dot: string, fill: string, strokeHex: string, text: string): EntityColorStyle =>
-  ({ label, chip, dot, fill, stroke: strokeHex, strokeHex, text });
+const mkColor = (label: string, chip: string, dot: string, fill: string, strokeHex: string, text: string): EntityColorStyle => ({ label, chip, dot, fill, stroke: strokeHex, strokeHex, text });
 
 export const ENTITY_COLOR_STYLES: Record<EntityColorKey, EntityColorStyle> = {
   teal: mkColor('设备与设施', 'bg-[#F4F5F7] text-[#154A45] border-[#E8EAEE]', 'bg-[#1F6A64]', '#E9F3F2', '#1F6A64', '#154A45'),
@@ -251,8 +252,7 @@ export const ENTITY_COLOR_STYLES: Record<EntityColorKey, EntityColorStyle> = {
 
 export const ENTITY_PALETTE = ENTITY_COLOR_STYLES;
 
-const mkEt = (id: string, name: string, color: EntityColorKey, description: string, examples: string): OntologyEntityType =>
-  ({ id, name, color, description, examples, origin: 'agent' });
+const mkEt = (id: string, name: string, color: EntityColorKey, description: string, examples: string): OntologyEntityType => ({ id, name, color, description, examples, origin: 'agent' });
 const mkRt = (id: string, name: string, label: string, fromTypeId: string, toTypeId: string, description: string): OntologyRelationType =>
   ({ id, name, label, fromTypeId, toTypeId, description, origin: 'agent' });
 const mkSlice = (
@@ -265,16 +265,14 @@ const mkSlice = (
   signals, themes, boundary, focused: true, ...extra,
 });
 const mkMention = (
-  id: string, canonicalNodeId: string, canonicalName: string, entityTypeId: string,
-  sourceId: string, sliceId: string, locator: string, excerpt: string,
+  id: string, canonicalNodeId: string, canonicalName: string, entityTypeId: string, sourceId: string, sliceId: string, locator: string, excerpt: string,
   confidence: number, rationale: string, status: VerificationStatus,
   anchor: Pick<EntityMention, 'segmentId' | 'regionId' | 'anchorId'> = {},
 ): EntityMention => ({
   id, canonicalNodeId, canonicalName, entityTypeId, sourceId, sliceId, locator, excerpt, confidence, rationale, status, ...anchor,
 });
 const mkRel = (
-  id: string, relationTypeId: string, fromNodeId: string, toNodeId: string,
-  sourceIds: string[], sliceIds: string[], evidenceNote: string,
+  id: string, relationTypeId: string, fromNodeId: string, toNodeId: string, sourceIds: string[], sliceIds: string[], evidenceNote: string,
   confidence: number, status: VerificationStatus, trustTier: TrustTier, edgeNature?: EdgeNature,
 ): RelationTriple => ({
   id, relationTypeId, fromNodeId, toNodeId, sourceIds, sliceIds, evidenceNote, confidence, status, trustTier,
@@ -283,54 +281,44 @@ const mkRel = (
 
 export const INITIAL_SOURCES: ProjectSource[] = [
   {
-    id: 'SRC-01', title: '市政照明维修日志 PDF', filename: 'Municipal_Lighting_Audit_Jun.pdf',
-    modality: 'document', included: true, hasBlob: false, missingOriginalBlob: false,
+    id: 'SRC-01', title: '市政照明维修日志 PDF', filename: 'Municipal_Lighting_Audit_Jun.pdf', modality: 'document', included: true, hasBlob: false, missingOriginalBlob: false,
     meta: 'PDF · 4 页 · 6 月 12 日', dateRecorded: '2026-06-12',
-    summary: '工单 #WO-612 记录 6 月 12 日 14:20 更换 #07 号路灯驱动电源后结单，但脚注注明未在日落后开展通电复检。',
-    segments: [
+    summary: '工单 #WO-612 记录 6 月 12 日 14:20 更换 #07 号路灯驱动电源后结单，但脚注注明未在日落后开展通电复检。', segments: [
       { id: 'SEG-01', locator: '第 2 页 · 工单 #WO-612', text: '工单 #WO-612（6 月 12 日 14:20 已结单）：维修班组更换了东巷路口 #07 号路灯内部驱动电源，日间测试台通电导通正常。' },
       { id: 'SEG-02', locator: '第 2 页 · 脚注 B', text: '光控切换装置（R-04 壁挂继电箱）当日处于日间巡检窗口，未执行夜间负载吸合复测。' },
     ],
   },
   {
-    id: 'SRC-02', title: '居民林女士夜间出行访谈记录', filename: 'Resident_Lin_Night_Interview.txt',
-    modality: 'document', included: true, hasBlob: false, missingOriginalBlob: false,
+    id: 'SRC-02', title: '居民林女士夜间出行访谈记录', filename: 'Resident_Lin_Night_Interview.txt', modality: 'document', included: true, hasBlob: false, missingOriginalBlob: false,
     meta: 'TXT · 访谈转录 · 6 月 16 日', dateRecorded: '2026-06-16',
-    summary: '居民林女士反映，尽管市政记录显示已维修，但 21:00 后东巷路口依然漆黑，迫使行人普遍绕行至南街商业路段。',
-    segments: [
+    summary: '居民林女士反映，尽管市政记录显示已维修，但 21:00 后东巷路口依然漆黑，迫使行人普遍绕行至南街商业路段。', segments: [
       { id: 'SEG-03', locator: '00:18 · 访谈记录', speaker: '居民林女士', text: '他们说上周四就把 #07 号路灯修好了，但只要一过晚上九点，东巷路口还是伸手不见五指。' },
       { id: 'SEG-04', locator: '01:04 · 访谈记录', speaker: '居民林女士', text: '我下晚班回家都不敢再走东巷了，现在大家都绕道南街，那边沿街商铺的灯光至少能照亮人行道。' },
     ],
   },
   {
-    id: 'SRC-03', title: '东巷夜间巡检录音', filename: 'Field_Patrol_East_Alley_2215.mp3',
-    modality: 'audio', included: true, hasBlob: false, missingOriginalBlob: false,
+    id: 'SRC-03', title: '东巷夜间巡检录音', filename: 'Field_Patrol_East_Alley_2215.mp3', modality: 'audio', included: true, hasBlob: false, missingOriginalBlob: false,
     meta: 'MP3 · 00:46 · 6 月 18 日 22:15', dateRecorded: '2026-06-18', durationSec: 46,
     summary: '现场巡检录音确认 22:15 时 #07 号路灯仍未点亮，并清晰录下 R-04 壁挂继电箱每隔 10 秒发出一次未能吸合的咔嗒异响。',
-    waveform: [18, 26, 22, 30, 48, 62, 54, 41, 35, 58, 72, 66, 44, 30, 28, 78, 86, 42, 34, 80, 88, 40, 32, 76, 84, 52, 46, 60, 68, 55, 42, 36, 48, 58, 50, 38, 28, 22, 19, 16],
-    segments: [
+    waveform: [18, 26, 22, 30, 48, 62, 54, 41, 35, 58, 72, 66, 44, 30, 28, 78, 86, 42, 34, 80, 88, 40, 32, 76, 84, 52, 46, 60, 68, 55, 42, 36, 48, 58, 50, 38, 28, 22, 19, 16], segments: [
       { id: 'SEG-05', locator: '00:02–00:14', speaker: '田野研究员', startTimeSec: 2, endTimeSec: 14, text: '现在是 6 月 18 日 22:15，位于东巷路口。工单 #WO-612 显示六天前已修复，但 #07 号路灯此刻依然完全熄灭。' },
       { id: 'SEG-06', locator: '00:15–00:29', speaker: '田野研究员', startTimeSec: 15, endTimeSec: 29, text: '靠近墙侧 R-04 壁挂继电箱能听到规律的咔嗒声——大约每十秒一次，听起来光控触点反复尝试吸合但始终失败。' },
       { id: 'SEG-07', locator: '00:31–00:44', speaker: '田野研究员', startTimeSec: 31, endTimeSec: 44, text: '两名推着婴儿车的居民在东巷拐角停下后直接折返，改道走向灯光更亮的南街。' },
     ],
   },
   {
-    id: 'SRC-04', title: '东巷路口夜间实拍照片', filename: 'East_Alley_Night_Photo_Jun18.jpg',
-    modality: 'image', included: true, hasBlob: false, missingOriginalBlob: false,
+    id: 'SRC-04', title: '东巷路口夜间实拍照片', filename: 'East_Alley_Night_Photo_Jun18.jpg', modality: 'image', included: true, hasBlob: false, missingOriginalBlob: false,
     meta: 'JPG · 22:17 · 6 月 18 日', dateRecorded: '2026-06-18',
-    summary: '广角夜间实拍清晰呈现 #07 号路灯灯头熄灭、R-04 继电箱位置，以及东巷暗区与南街商铺溢光带之间的强烈照度反差。',
-    regions: [
+    summary: '广角夜间实拍清晰呈现 #07 号路灯灯头熄灭、R-04 继电箱位置，以及东巷暗区与南街商铺溢光带之间的强烈照度反差。', regions: [
       { id: 'REG-01', label: '区域 #1 · 熄灭的 #07 号路灯灯头', x: 16, y: 12, w: 24, h: 22, caption: '6 月 18 日 22:17 实测 #07 号路灯完全无光输出（地面照度 1.8 lux）。' },
       { id: 'REG-02', label: '区域 #2 · R-04 壁挂继电箱', x: 54, y: 42, w: 18, h: 22, caption: '位于东巷砖墙转角的 R-04 继电箱，箱体上方带有橙色状态指示灯。' },
       { id: 'REG-03', label: '区域 #3 · 南街商铺溢光走廊', x: 74, y: 36, w: 22, h: 34, caption: '南街便利店与商铺溢光形成明亮通行带，持续吸引夜间行人改道绕行。' },
     ],
   },
   {
-    id: 'SRC-05', title: '东巷黄昏夜间走查视频', filename: 'East_Alley_Dusk_Walk_2130.mp4',
-    modality: 'video', included: true, hasBlob: false, missingOriginalBlob: false,
+    id: 'SRC-05', title: '东巷黄昏夜间走查视频', filename: 'East_Alley_Dusk_Walk_2130.mp4', modality: 'video', included: true, hasBlob: false, missingOriginalBlob: false,
     meta: 'MP4 · 00:38 · 6 月 18 日 21:30', dateRecorded: '2026-06-18', durationSec: 38,
-    summary: '手持夜间走查视频动态记录了 #07 号路灯持续漆黑的状态，以及三名行人在东巷暗角驻足折返并改道南街的完整行为过程。',
-    keyframes: [
+    summary: '手持夜间走查视频动态记录了 #07 号路灯持续漆黑的状态，以及三名行人在东巷暗角驻足折返并改道南街的完整行为过程。', keyframes: [
       { id: 'KF-01', timestampSec: 6, locator: '00:06 · 画面帧 A', scene: 'alley_dark_approach', caption: '镜头推进至东巷路口：#07 号路灯保持熄灭，人行道实测照度骤降至 2 lux 以下。' },
       { id: 'KF-02', timestampSec: 19, locator: '00:19 · 画面帧 B', scene: 'alley_pedestrian_turnback', caption: '三名行人先后在东巷暗区边缘停步观望，随即转身避开熄灯路段。' },
       { id: 'KF-03', timestampSec: 31, locator: '00:31 · 画面帧 C', scene: 'south_street_bright', caption: '镜头右摇至南街：沿街商铺溢光照亮整条人行道，三名折返行人汇入南街人流。' },
@@ -346,11 +334,9 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
   {
     presetId: 'PRESET-IMG-RELAY', badge: '硬件核验',
     source: {
-      id: 'SRC-06', title: 'R-04 继电箱内部日间巡检照片', filename: 'R04_Cabinet_Interior_Jun19.jpg',
-      modality: 'image', included: true, hasBlob: false, missingOriginalBlob: false,
+      id: 'SRC-06', title: 'R-04 继电箱内部日间巡检照片', filename: 'R04_Cabinet_Interior_Jun19.jpg', modality: 'image', included: true, hasBlob: false, missingOriginalBlob: false,
       meta: 'JPG · 10:05 · 6 月 19 日', dateRecorded: '2026-06-19',
-      summary: '开箱巡检照片确认 R-04 壁挂继电箱内 3 号光控接触器触点严重氧化烧蚀，直接阻断了向 #07 号路灯的夜间供电。',
-      regions: [
+      summary: '开箱巡检照片确认 R-04 壁挂继电箱内 3 号光控接触器触点严重氧化烧蚀，直接阻断了向 #07 号路灯的夜间供电。', regions: [
         { id: 'REG-04', label: '区域 #1 · R-04 内 3 号光控接触器氧化烧蚀', x: 24, y: 26, w: 30, h: 32, caption: 'R-04 箱内 3 号光敏继电接触器铜触点发黑氧化，仅作响无法完成夜间吸合。' },
         { id: 'REG-05', label: '区域 #2 · 通往 #07 号路灯的 4 号支路端子排', x: 60, y: 44, w: 24, h: 26, caption: '支路标签清晰标明该回路直供东巷 #07 号路灯。' },
       ],
@@ -376,14 +362,18 @@ export const STAGED_PRESET_SOURCES: StagedPresetSource[] = [
       mkMention('M-16', 'node-lamp-07', '#07 号路灯', 'ET-ASSET', 'SRC-06', 'SLC-13', '区域 #2 · 4 号支路端子排', '4 号支路铭牌明确直供东巷 #07 号路灯。', 0.94, '箱内电路标识确认供电从属关系。', 'verified', { regionId: 'REG-05' }),
     ],
     relations: [
-      mkRel('REL-07', 'RT-LOCATED', 'node-relay-r04', 'node-east-alley', ['SRC-04', 'SRC-06'], ['SLC-08', 'SLC-12', 'SLC-13'], '开箱巡检照片确认位于东巷路口的 R-04 继电箱通过 4 号支路直供 #07 号路灯，且其 3 号光控接触器已氧化失效。', 0.96, 'verified', 'routine'),
+      mkRel(
+        'REL-07', 'RT-LOCATED', 'node-relay-r04', 'node-east-alley',
+        ['SRC-04', 'SRC-06'], ['SLC-08', 'SLC-12', 'SLC-13'],
+        '开箱巡检照片确认位于东巷路口的 R-04 继电箱通过 4 号支路直供 #07 号路灯，且其 3 号光控接触器已氧化失效。',
+        0.96, 'verified', 'routine',
+      ),
     ],
   },
   {
     presetId: 'PRESET-PDF-SENSOR', badge: '量化佐证',
     source: {
-      id: 'SRC-07', title: '夜间红外客流统计报告 PDF', filename: 'Night_Footfall_Counter_Jun.pdf',
-      modality: 'document', included: true, hasBlob: false, missingOriginalBlob: false,
+      id: 'SRC-07', title: '夜间红外客流统计报告 PDF', filename: 'Night_Footfall_Counter_Jun.pdf', modality: 'document', included: true, hasBlob: false, missingOriginalBlob: false,
       meta: 'PDF · 2 页 · 6 月 14–19 日', dateRecorded: '2026-06-19',
       summary: '红外客流监测数据显示，21:00 后东巷夜间行人流量下降 62%，同期南街商业路段人流上升 48%。',
       segments: [{ id: 'SEG-08', locator: '第 1 页 · 表 1', text: '表 1（6 月 14–19 日，21:00–24:00）：东巷路口夜间通行人次较基线下降 62%；南街商业走廊同期客流上升 48%。' }],
@@ -493,8 +483,7 @@ export const ONTOLOGY_LENSES: Record<Exclude<OntologyLensId, 'custom'>, {
   balanced: {
     id: 'balanced', name: '社会技术综合视角', shortLabel: '社会技术视角',
     tagline: '兼顾照明设施、行政工单、夜间故障与居民出行行为',
-    description: '同时追踪物理硬件、市政记录、故障事件与行人绕行路径，适合跨模态综合归因与矛盾审计。',
-    entityTypes: [
+    description: '同时追踪物理硬件、市政记录、故障事件与行人绕行路径，适合跨模态综合归因与矛盾审计。', entityTypes: [
       mkEt('ET-ASSET', '照明与配电设施', 'teal', '路灯灯具、杆体电源及光控继电箱等市政物理设备。', '#07 号路灯、R-04 壁挂继电箱'),
       mkEt('ET-PLACE', '空间路段与点位', 'forest', '发生照明失效或行人绕行的街巷路口与商业走廊。', '东巷路口、南街商业路段'),
       mkEt('ET-EVENT', '故障与现场状态', 'amber', '经实地观测确认的熄灯盲区、照度骤降或运行异常状态。', '修后夜间未亮'),
@@ -514,8 +503,7 @@ export const ONTOLOGY_LENSES: Record<Exclude<OntologyLensId, 'custom'>, {
   safety: {
     id: 'safety', name: '安全与感知视角', shortLabel: '安全与感知',
     tagline: '聚焦居民安全感知、暗区规避与商业溢光引流机制',
-    description: '剥离行政维修台账，重点刻画夜间照明反差如何驱动行人感知风险并重塑步行选择。',
-    entityTypes: [
+    description: '剥离行政维修台账，重点刻画夜间照明反差如何驱动行人感知风险并重塑步行选择。', entityTypes: [
       mkEt('ET-ACTOR', '夜间行人', 'lapis', '21:00 后在街区通行并受照明心理安全感影响的居民与通勤者。', '居民林女士'),
       mkEt('ET-PLACE', '公共通行空间', 'forest', '具有明显明暗反差的街巷暗区与商业溢光替代通道。', '东巷路口、南街商业路段'),
       mkEt('ET-EVENT', '照明安全隐患', 'amber', '降低可见度与安全感的持续熄灯或低照度盲区。', '修后夜间未亮'),
@@ -532,8 +520,7 @@ export const ONTOLOGY_LENSES: Record<Exclude<OntologyLensId, 'custom'>, {
   audit: {
     id: 'audit', name: '运维故障链视角', shortLabel: '运维故障链',
     tagline: '隔离工单验收漏洞、上游继电硬件与持续熄灯根因',
-    description: '聚焦市政维修流程与配电链路，排查日间结单如何掩盖夜间光控接触器故障。',
-    entityTypes: [
+    description: '聚焦市政维修流程与配电链路，排查日间结单如何掩盖夜间光控接触器故障。', entityTypes: [
       mkEt('ET-ASSET', '配电与灯具资产', 'teal', '灯杆驱动电源、光控继电箱及分支供电回路。', '#07 号路灯、R-04 壁挂继电箱'),
       mkEt('ET-RECORD', '运维工单台账', 'plum', '包含维修操作、测试条件与结单状态的官方工单。', '工单 #WO-612'),
       mkEt('ET-EVENT', '未闭环故障', 'amber', '结单后依然在夜间复现的持续熄灯现象。', '修后夜间未亮'),
@@ -580,12 +567,32 @@ export const INITIAL_MENTIONS: EntityMention[] = [
 ];
 
 export const INITIAL_RELATIONS: RelationTriple[] = [
-  mkRel('REL-01', 'RT-LOCATED', 'node-lamp-07', 'node-east-alley', ['SRC-01', 'SRC-04', 'SRC-05'], ['SLC-01', 'SLC-08', 'SLC-10'], '市政工单 #WO-612、6 月 18 日夜间照片及 21:30 走查视频均一致定位 #07 号路灯位于东巷路口。', 0.97, 'verified', 'routine', 'observed'),
+  mkRel(
+    'REL-01', 'RT-LOCATED', 'node-lamp-07', 'node-east-alley',
+    ['SRC-01', 'SRC-04', 'SRC-05'], ['SLC-01', 'SLC-08', 'SLC-10'],
+    '市政工单 #WO-612、6 月 18 日夜间照片及 21:30 走查视频均一致定位 #07 号路灯位于东巷路口。',
+    0.97, 'verified', 'routine', 'observed',
+  ),
   mkRel('REL-02', 'RT-REPAIRS', 'node-wo-612', 'node-lamp-07', ['SRC-01'], ['SLC-01'], '市政维修日志记录工单 #WO-612 于 6 月 12 日 14:20 更换 #07 号路灯内部驱动电源并结单。', 0.98, 'verified', 'routine', 'observed'),
   mkRel('REL-03', 'RT-AVOIDS', 'node-lin', 'node-east-alley', ['SRC-02', 'SRC-05'], ['SLC-03', 'SLC-11'], '居民林女士口述 21:00 后不敢再走漆黑的东巷路口，且走查视频实录多名行人在暗区边缘折返。', 0.94, 'verified', 'routine', 'observed'),
-  mkRel('REL-04', 'RT-DETOURS', 'node-lin', 'node-south-street', ['SRC-02', 'SRC-04', 'SRC-05'], ['SLC-04', 'SLC-09', 'SLC-11'], '夜间行人避开东巷后稳定改道南街，依托沿街商铺溢光带保障晚间步行可见度。', 0.93, 'verified', 'routine', 'observed'),
-  mkRel('REL-05', 'RT-CONTRADICTS', 'node-blackout', 'node-wo-612', ['SRC-01', 'SRC-02', 'SRC-03', 'SRC-04', 'SRC-05'], ['SLC-01', 'SLC-03', 'SLC-05', 'SLC-08', 'SLC-10'], '跨文档、访谈、录音、照片与视频 5 源证据显示 #07 号路灯在 6 月 16–18 日夜间仍完全漆黑，与工单 #WO-612 “6 月 12 日已修复”声明形成核心矛盾。', 0.91, 'suggested', 'high_stakes', 'tension'),
-  mkRel('REL-06', 'RT-CAUSES', 'node-relay-r04', 'node-blackout', ['SRC-01', 'SRC-03'], ['SLC-02', 'SLC-06'], '结合日志脚注 B（日间未复测 R-04 夜间吸合）与巡检录音中 R-04 每 10 秒空跳咔嗒声，推测上游光控继电故障引发夜间熄灯。', 0.85, 'suggested', 'high_stakes', 'hypothesis'),
+  mkRel(
+    'REL-04', 'RT-DETOURS', 'node-lin', 'node-south-street',
+    ['SRC-02', 'SRC-04', 'SRC-05'], ['SLC-04', 'SLC-09', 'SLC-11'],
+    '夜间行人避开东巷后稳定改道南街，依托沿街商铺溢光带保障晚间步行可见度。',
+    0.93, 'verified', 'routine', 'observed',
+  ),
+  mkRel(
+    'REL-05', 'RT-CONTRADICTS', 'node-blackout', 'node-wo-612',
+    ['SRC-01', 'SRC-02', 'SRC-03', 'SRC-04', 'SRC-05'], ['SLC-01', 'SLC-03', 'SLC-05', 'SLC-08', 'SLC-10'],
+    '跨文档、访谈、录音、照片与视频 5 源证据显示 #07 号路灯在 6 月 16–18 日夜间仍完全漆黑，与工单 #WO-612 “6 月 12 日已修复”声明形成核心矛盾。',
+    0.91, 'suggested', 'high_stakes', 'tension',
+  ),
+  mkRel(
+    'REL-06', 'RT-CAUSES', 'node-relay-r04', 'node-blackout',
+    ['SRC-01', 'SRC-03'], ['SLC-02', 'SLC-06'],
+    '结合日志脚注 B（日间未复测 R-04 夜间吸合）与巡检录音中 R-04 每 10 秒空跳咔嗒声，推测上游光控继电故障引发夜间熄灯。',
+    0.85, 'suggested', 'high_stakes', 'hypothesis',
+  ),
 ];
 
 export const INITIAL_AGENT_MESSAGES: AgentMessage[] = [

@@ -11,6 +11,7 @@ import {
   uniqueIndex,
   vector,
   type AnyPgColumn,
+  type ExtraConfigColumn,
 } from 'drizzle-orm/pg-core';
 import type {
   AgentActionChip,
@@ -65,7 +66,7 @@ export interface ProjectUiStateJson {
   seq?: number;
 }
 
-const tsCol = (name: string) => timestamp(name, { withTimezone: true });
+const tsCol = <N extends string>(name: N) => timestamp(name, { withTimezone: true });
 const createdAtCol = () => tsCol('created_at').defaultNow().notNull();
 const updatedAtCol = () => tsCol('updated_at').defaultNow().notNull();
 const createdUpdated = () => ({ createdAt: createdAtCol(), updatedAt: updatedAtCol() });
@@ -73,7 +74,8 @@ const projectRef = () => text('project_id').notNull().references(() => projects.
 const emptyJsonObj = () => sql`'{}'::jsonb`;
 const emptyJsonArr = () => sql`'[]'::jsonb`;
 const emptyTextArr = () => sql`'{}'::text[]`;
-const hnswCosine = (name: string, col: any) => index(name).using('hnsw', col.op('vector_cosine_ops'));
+const hnswCosine = (name: string, col: ExtraConfigColumn) =>
+  index(name).using('hnsw', col.op('vector_cosine_ops'));
 
 // 1. provider_profiles
 export const providerProfiles = pgTable('provider_profiles', {

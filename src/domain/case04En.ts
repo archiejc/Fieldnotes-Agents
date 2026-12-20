@@ -9,10 +9,7 @@ import {
   type ProjectLensItem, type ProjectSource, type ProjectThemeItem, type SourceSegment,
   type StagedPresetSource, type VideoKeyframe,
 } from './data';
-import {
-  createInitialStudioState, deriveKnowledgeGraph, formatArtifactAsMarkdown,
-  generateArtifactFromKG, type StudioState,
-} from './workspace';
+import { createInitialStudioState, deriveKnowledgeGraph, formatArtifactAsMarkdown, generateArtifactFromKG, type StudioState } from './workspace';
 import type { AppLocale } from './i18n';
 
 export const CASE_04_EN_PROJECT_TITLE = 'Case #04 · East Alley Nighttime Mobility & Lighting Audit';
@@ -20,8 +17,7 @@ export const CASE_04_EN_PROJECT_DESCRIPTION = 'FieldNotes · Case #04: East Alle
 export const CASE_04_EN_MSG_01_TEXT =
   'Hi, I’m Sidekick. This sample project currently holds 5 multimodal sources (11 research excerpts) spanning documents, audio, photos, and video. Ask me to isolate contradiction excerpts, switch ontology lenses, or highlight unresolved tensions in the knowledge graph and draft a grounded brief.';
 
-const slugifySignal = (label: string): string =>
-  `sig-${label.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-').replace(/^-|-$/g, '')}`;
+const slugifySignal = (label: string): string => `sig-${label.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-').replace(/^-|-$/g, '')}`;
 
 export const CASE_04_SIGNAL_PAIRS: ReadonlyArray<{ zh: string; en: string }> = [
   { zh: '工单 #WO-612', en: 'Work Order #WO-612' },
@@ -133,8 +129,7 @@ const CASE_04_EN_SOURCES_MAP: Record<string, {
 
 type EnSlicePatch = Pick<DataSlice, 'locator' | 'headline' | 'summary' | 'fields' | 'boundary' | 'rawQuote' | 'highlightSpan'>;
 const mkEnSlice = (
-  locator: string, headline: string, summary: string, fields: Array<[string, string]>,
-  boundary: string, rawQuote: string, highlightSpan?: string,
+  locator: string, headline: string, summary: string, fields: Array<[string, string]>, boundary: string, rawQuote: string, highlightSpan?: string,
 ): EnSlicePatch => ({
   locator, headline, summary, fields: fields.map(([label, value]) => ({ label, value })),
   boundary, rawQuote, ...(highlightSpan ? { highlightSpan } : {}),
@@ -220,8 +215,7 @@ export const CASE_04_EN_LENSES: Record<'balanced' | 'safety' | 'audit', {
   relationTypes: Record<string, Pick<OntologyRelationType, 'name' | 'label' | 'description'>>;
 }> = {
   balanced: {
-    name: 'Socio-Technical Synthesis Lens', shortLabel: 'Socio-Technical',
-    tagline: 'Balances lighting fixtures, municipal tickets, nighttime outages, and pedestrian detours',
+    name: 'Socio-Technical Synthesis Lens', shortLabel: 'Socio-Technical', tagline: 'Balances lighting fixtures, municipal tickets, nighttime outages, and pedestrian detours',
     description: 'Jointly tracks physical hardware, administrative work orders, blackout conditions, and pedestrian route shifts for cross-modal contradiction auditing.',
     entityTypes: {
       'ET-ASSET': { name: 'Lighting & Power Assets', description: 'Municipal streetlights, pole drivers, and dusk-control relay cabinets.', examples: 'Streetlamp #07, R-04 Relay Cabinet' },
@@ -241,8 +235,7 @@ export const CASE_04_EN_LENSES: Record<'balanced' | 'safety' | 'audit', {
     },
   },
   safety: {
-    name: 'Safety & Perception Lens', shortLabel: 'Safety & Perception',
-    tagline: 'Centers perceived nighttime risk, dark-spot avoidance, and storefront spill-light attraction',
+    name: 'Safety & Perception Lens', shortLabel: 'Safety & Perception', tagline: 'Centers perceived nighttime risk, dark-spot avoidance, and storefront spill-light attraction',
     description: 'Sets aside administrative maintenance ledgers to highlight how luminance contrast shapes perceived safety and walking choices.',
     entityTypes: {
       'ET-ACTOR': { name: 'Nighttime Pedestrians', description: 'Residents and commuters navigating neighborhood streets after 21:00.', examples: 'Resident Ms. Lin' },
@@ -259,8 +252,7 @@ export const CASE_04_EN_LENSES: Record<'balanced' | 'safety' | 'audit', {
     },
   },
   audit: {
-    name: 'Ops & Fault-Chain Lens', shortLabel: 'Ops & Fault Chain',
-    tagline: 'Isolates ticket sign-off gaps, upstream relay hardware, and persistent blackout root causes',
+    name: 'Ops & Fault-Chain Lens', shortLabel: 'Ops & Fault Chain', tagline: 'Isolates ticket sign-off gaps, upstream relay hardware, and persistent blackout root causes',
     description: 'Focuses on municipal repair workflows and electrical topology to trace how daytime bench sign-off masked a dusk-contactor failure.',
     entityTypes: {
       'ET-ASSET': { name: 'Electrical & Luminaire Assets', description: 'Pole drivers, dusk-control relay cabinets, and branch supply circuits.', examples: 'Streetlamp #07, R-04 Relay Cabinet' },
@@ -291,22 +283,74 @@ const mkEnM = (canonicalName: string, locator: string, excerpt: string, rational
   ({ canonicalName, locator, excerpt, rationale });
 
 const CASE_04_EN_MENTIONS_MAP: Record<string, Pick<EntityMention, 'canonicalName' | 'locator' | 'excerpt' | 'rationale'>> = {
-  'M-01': mkEnM('Streetlamp #07', 'Page 2 · Work Order #WO-612', 'Crew replaced the internal LED driver inside Streetlamp #07 at East Alley Corner.', 'Target luminaire ID explicitly cited in the municipal work order.'),
-  'M-02': mkEnM('Streetlamp #07', 'Box #1 · Unlit Streetlamp #07', 'Measured at 22:17 on June 18: Streetlamp #07 shows zero light output (1.8 lux).', 'Night field photo bounding box directly isolates the unlit luminaire head.'),
-  'M-03': mkEnM('Streetlamp #07', '00:04–00:16 · Frame A', 'Entering East Alley Corner at 21:30—Streetlamp #07 overhead is completely dark.', 'Night walk video and narration jointly confirm the unlit state.'),
-  'M-04': mkEnM('East Alley Corner', 'Page 2 · Work Order #WO-612', 'Streetlamp #07 at East Alley Corner internal LED driver.', 'Work order specifies the intersection where the luminaire is installed.'),
+  'M-01': mkEnM(
+    'Streetlamp #07', 'Page 2 · Work Order #WO-612',
+    'Crew replaced the internal LED driver inside Streetlamp #07 at East Alley Corner.',
+    'Target luminaire ID explicitly cited in the municipal work order.',
+  ),
+  'M-02': mkEnM(
+    'Streetlamp #07', 'Box #1 · Unlit Streetlamp #07',
+    'Measured at 22:17 on June 18: Streetlamp #07 shows zero light output (1.8 lux).',
+    'Night field photo bounding box directly isolates the unlit luminaire head.',
+  ),
+  'M-03': mkEnM(
+    'Streetlamp #07', '00:04–00:16 · Frame A',
+    'Entering East Alley Corner at 21:30—Streetlamp #07 overhead is completely dark.',
+    'Night walk video and narration jointly confirm the unlit state.',
+  ),
+  'M-04': mkEnM(
+    'East Alley Corner', 'Page 2 · Work Order #WO-612',
+    'Streetlamp #07 at East Alley Corner internal LED driver.',
+    'Work order specifies the intersection where the luminaire is installed.',
+  ),
   'M-05': mkEnM('East Alley Corner', '00:18 · Interview', 'The moment it passes 9 PM, East Alley Corner is still pitch black.', 'Resident interview identifies the exact dark intersection.'),
-  'M-06': mkEnM('East Alley Corner', '00:17–00:35 · Frames B–C', 'Three evening commuters reached the East Alley dark boundary and turned back.', 'Walk video captures pedestrians turning back at the East Alley corner boundary.'),
+  'M-06': mkEnM(
+    'East Alley Corner', '00:17–00:35 · Frames B–C',
+    'Three evening commuters reached the East Alley dark boundary and turned back.',
+    'Walk video captures pedestrians turning back at the East Alley corner boundary.',
+  ),
   'M-07': mkEnM('Work Order #WO-612', 'Page 2 · Work Order #WO-612', 'Work Order #WO-612 (Closed Jun 12, 14:20).', 'Official ticket identifier in the municipal maintenance log.'),
   'M-08': mkEnM('Resident Ms. Lin', '00:18 · Interview', 'Resident Ms. Lin reports East Alley Corner remains dark after 21:00.', 'Primary resident interviewee in the June 16 transcript.'),
-  'M-09': mkEnM('South Street Corridor', '01:04 · Interview', 'Everyone detours along South Street where shopfront lights illuminate the sidewalk.', 'Interview explicitly names South Street as the nighttime detour route.'),
-  'M-10': mkEnM('South Street Corridor', 'Box #3 · South Street Spill Light', 'Convenience store and retail spill light along South Street creates a bright walkway.', 'Night photo captures the shop-lit South Street corridor.'),
-  'M-11': mkEnM('Post-Repair Night Blackout', '00:02–00:14', 'Work Order #WO-612 marked this repaired six days ago, yet Streetlamp #07 is completely unlit.', 'Night patrol audio confirms persistent post-repair blackout.'),
-  'M-12': mkEnM('Post-Repair Night Blackout', 'Box #1 · Unlit Streetlamp #07', 'Measured at 22:17 on June 18: Streetlamp #07 shows zero light output (1.8 lux).', 'Lux reading and night photo confirm the ongoing blackout.'),
-  'M-13': mkEnM('R-04 Wall Relay Cabinet', 'Page 2 · Footnote B', 'Photocell switching unit (R-04 Wall Relay Cabinet) skipped nighttime load latch testing.', 'Document footnote identifies the upstream relay cabinet left untested at night.'),
-  'M-14': mkEnM('R-04 Wall Relay Cabinet', '00:15–00:29', 'Beside the wall-mounted R-04 Relay Cabinet, there is a steady click every ten seconds.', 'Field audio captures cyclic unlatched clicking from R-04 pending open-box check.'),
-  'M-15': mkEnM('R-04 Wall Relay Cabinet', 'Box #1 · R-04 Contactor Close-Up', 'Copper contacts on photocell contactor #3 are blackened and pitted, failing to latch.', 'Daytime open-cabinet inspection photo directly documents hardware oxidation.'),
-  'M-16': mkEnM('Streetlamp #07', 'Box #2 · Branch #4 Terminal Block', 'Branch #4 terminal label confirms direct supply to East Alley Streetlamp #07.', 'Enclosure circuit label verifies upstream-to-luminaire supply link.'),
+  'M-09': mkEnM(
+    'South Street Corridor', '01:04 · Interview',
+    'Everyone detours along South Street where shopfront lights illuminate the sidewalk.',
+    'Interview explicitly names South Street as the nighttime detour route.',
+  ),
+  'M-10': mkEnM(
+    'South Street Corridor', 'Box #3 · South Street Spill Light',
+    'Convenience store and retail spill light along South Street creates a bright walkway.',
+    'Night photo captures the shop-lit South Street corridor.',
+  ),
+  'M-11': mkEnM(
+    'Post-Repair Night Blackout', '00:02–00:14',
+    'Work Order #WO-612 marked this repaired six days ago, yet Streetlamp #07 is completely unlit.',
+    'Night patrol audio confirms persistent post-repair blackout.',
+  ),
+  'M-12': mkEnM(
+    'Post-Repair Night Blackout', 'Box #1 · Unlit Streetlamp #07',
+    'Measured at 22:17 on June 18: Streetlamp #07 shows zero light output (1.8 lux).',
+    'Lux reading and night photo confirm the ongoing blackout.',
+  ),
+  'M-13': mkEnM(
+    'R-04 Wall Relay Cabinet', 'Page 2 · Footnote B',
+    'Photocell switching unit (R-04 Wall Relay Cabinet) skipped nighttime load latch testing.',
+    'Document footnote identifies the upstream relay cabinet left untested at night.',
+  ),
+  'M-14': mkEnM(
+    'R-04 Wall Relay Cabinet', '00:15–00:29',
+    'Beside the wall-mounted R-04 Relay Cabinet, there is a steady click every ten seconds.',
+    'Field audio captures cyclic unlatched clicking from R-04 pending open-box check.',
+  ),
+  'M-15': mkEnM(
+    'R-04 Wall Relay Cabinet', 'Box #1 · R-04 Contactor Close-Up',
+    'Copper contacts on photocell contactor #3 are blackened and pitted, failing to latch.',
+    'Daytime open-cabinet inspection photo directly documents hardware oxidation.',
+  ),
+  'M-16': mkEnM(
+    'Streetlamp #07', 'Box #2 · Branch #4 Terminal Block',
+    'Branch #4 terminal label confirms direct supply to East Alley Streetlamp #07.',
+    'Enclosure circuit label verifies upstream-to-luminaire supply link.',
+  ),
   'M-17': mkEnM('South Street Corridor', 'Page 1 · Table 1', 'South Street commercial corridor nighttime footfall rose 48%.', 'Infrared counter report quantifies the South Street footfall surge.'),
 };
 
@@ -377,8 +421,7 @@ function localizeSliceEn(sl: DataSlice): DataSlice {
     ...sl,
     locator: en.locator,
     headline: !zh || sl.headline === zh.headline ? en.headline : sl.headline,
-    summary: !zh || sl.summary === zh.summary ? en.summary : sl.summary,
-    fields: en.fields,
+    summary: !zh || sl.summary === zh.summary ? en.summary : sl.summary, fields: en.fields,
     signals,
     boundary: en.boundary,
     ...(en.rawQuote !== undefined ? { rawQuote: en.rawQuote } : {}),
@@ -430,9 +473,7 @@ export function getStagedPresetSourcesForLocale(locale: AppLocale): ReadonlyArra
   if (locale === 'zh') return STAGED_PRESET_SOURCES;
   return STAGED_PRESET_SOURCES.map((preset) => ({
     ...preset,
-    badge: PRESET_BADGES_EN[preset.presetId] ?? preset.badge,
-    source: localizeSourceEn(preset.source),
-    slices: preset.slices.map(localizeSliceEn),
+    badge: PRESET_BADGES_EN[preset.presetId] ?? preset.badge, source: localizeSourceEn(preset.source), slices: preset.slices.map(localizeSliceEn),
     mentions: preset.mentions.map((m) => (CASE_04_EN_MENTIONS_MAP[m.id] ? { ...m, ...CASE_04_EN_MENTIONS_MAP[m.id] } : m)),
     relations: preset.relations.map((r) => (CASE_04_EN_RELATIONS_NOTES[r.id] ? { ...r, evidenceNote: CASE_04_EN_RELATIONS_NOTES[r.id]! } : r)),
   }));
@@ -447,9 +488,7 @@ export function synthesizeDeliverableForLocale(
   const pendingLeads = includeAllDiscovered ? [] : fullGraph.edges.filter((e) => e.status === 'suggested');
   const { nodes, edges } = activeGraph;
   const sourcesByTemplate = new Map(state.sources.map((s) => [case04TemplateId(s.id), s]));
-  const focusedSlices = new Map(
-    state.slices.filter((sl) => sl.focused && sourcesByTemplate.get(case04TemplateId(sl.sourceId))?.included).map((sl) => [case04TemplateId(sl.id), sl]),
-  );
+  const focusedSlices = new Map(state.slices.filter((sl) => sl.focused && sourcesByTemplate.get(case04TemplateId(sl.sourceId))?.included).map((sl) => [case04TemplateId(sl.id), sl]));
   const cite = (...ids: string[]): string => {
     const present = ids.flatMap((id) => focusedSlices.get(id)?.id ?? []);
     return present.length > 0 ? ` (${present.map((id) => `[${id}]`).join(', ')})` : '';
@@ -499,8 +538,7 @@ export function synthesizeDeliverableForLocale(
         : 'Grounded baseline links Resident Ms. Lin avoiding East Alley after 21:00 and detouring via South Street; inspect the dashed contradiction edge on the graph to lock the June 18 conflict.',
       citedNodeIds: pickNodes(['node-lin', 'node-east-alley', 'node-south-street', 'node-blackout']), citedEdgeIds: pickEdges(['REL-03', 'REL-04', 'REL-05']) },
     { heading: 'Diagnostic Fault Vector',
-      takeaway: hasRelay ? 'R-04 Wall Relay Cabinet confirmed as the upstream dusk-latch fault.' : 'Upstream R-04 causal link remains a working hypothesis.',
-      body: hasRelay
+      takeaway: hasRelay ? 'R-04 Wall Relay Cabinet confirmed as the upstream dusk-latch fault.' : 'Upstream R-04 causal link remains a working hypothesis.', body: hasRelay
         ? 'R-04 Wall Relay Cabinet is linked as the upstream switching failure triggering the blackout; remediation should replace the dusk contactor rather than swapping pole drivers.'
         : 'Tracing the blackout to R-04 Wall Relay Cabinet is currently represented as a dashed hypothesis pending open-enclosure inspection.',
       citedNodeIds: pickNodes(['node-relay-r04', 'node-blackout']), citedEdgeIds: pickEdges(['REL-06', 'REL-07']) },
@@ -557,18 +595,34 @@ export function synthesizeDeliverableForLocale(
     { heading: '1. Analytical Dimensions',
       takeaway: `${state.entityTypes.length} ontology dimensions aligning ${multiModalNodes.length} cross-source entities across documents, audio, photos, and video.`,
       body: state.entityTypes.length > 0
-        ? `The active ontology organizes evidence along ${state.entityTypes.length} structural dimensions (${state.entityTypes.map((e) => e.name).join(', ')}), cross-referencing ${multiModalNodes.length} shared entities across maintenance tickets, resident interviews, patrol audio, field photography, and dusk walk footage (${multiModalNodes.map((n) => n.name).join(', ') || 'Streetlamp #07'})${cite('SLC-01', 'SLC-08', 'SLC-10')}.`
+        ? `The active ontology organizes evidence along ${state.entityTypes.length} structural dimensions `
+          + `(${state.entityTypes.map((e) => e.name).join(', ')}), cross-referencing ${multiModalNodes.length} shared entities `
+          + 'across maintenance tickets, resident interviews, patrol audio, field photography, and dusk walk footage '
+          + `(${multiModalNodes.map((n) => n.name).join(', ') || 'Streetlamp #07'})${cite('SLC-01', 'SLC-08', 'SLC-10')}.`
         : 'No entity types defined yet; induce or pick a lens in Stage 02.',
       citedNodeIds: nodes.slice(0, 3).map((n) => n.id), citedEdgeIds: edges.slice(0, 2).map((e) => e.id) },
     { heading: '2. Maintenance Sign-Off vs. Nighttime Experience',
-      takeaway: hasContradiction ? 'Nighttime observations contradict the repair sign-off. Walkers continue to detour onto South Street.' : 'Walkers detour onto South Street. The discrepancy with Work Order #WO-612 still needs verification.',
-      body: `Work Order #WO-612 recorded a June 12 daytime LED driver swap on Streetlamp #07 and closed the ticket after a bench continuity check${cite('SLC-01')}, while Footnote B noted that the upstream R-04 dusk-switching relay was never tested under nighttime load${cite('SLC-02')}. Four days later, Resident Ms. Lin reported East Alley Corner dropping into darkness after 21:00${cite('SLC-03', 'SLC-04')}, corroborated by June 18 night patrol audio${cite('SLC-05')}, pavement readings below 2 lux${cite('SLC-08', 'SLC-10')}, and walk video capturing commuters turning back onto shop-lit South Street${cite('SLC-09', 'SLC-11')}.${hasFootfall ? ` Infrared counters further measure a 62% post-21:00 footfall drop in East Alley paired with a 48% spillover rise on South Street${cite('SLC-14')}.` : ''}`,
+      takeaway: hasContradiction
+        ? 'Nighttime observations contradict the repair sign-off. Walkers continue to detour onto South Street.'
+        : 'Walkers detour onto South Street. The discrepancy with Work Order #WO-612 still needs verification.',
+      body: `Work Order #WO-612 recorded a June 12 daytime LED driver swap on Streetlamp #07 and closed the ticket after a bench continuity check${cite('SLC-01')}, `
+        + `while Footnote B noted that the upstream R-04 dusk-switching relay was never tested under nighttime load${cite('SLC-02')}. `
+        + `Four days later, Resident Ms. Lin reported East Alley Corner dropping into darkness after 21:00${cite('SLC-03', 'SLC-04')}, `
+        + `corroborated by June 18 night patrol audio${cite('SLC-05')}, pavement readings below 2 lux${cite('SLC-08', 'SLC-10')}, `
+        + `and walk video capturing commuters turning back onto shop-lit South Street${cite('SLC-09', 'SLC-11')}.`
+        + (hasFootfall
+          ? ` Infrared counters further measure a 62% post-21:00 footfall drop in East Alley paired with a 48% spillover rise on South Street${cite('SLC-14')}.`
+          : ''),
       citedNodeIds: pickNodes(['node-lin', 'node-east-alley', 'node-south-street']), citedEdgeIds: pickEdges(['REL-02', 'REL-03', 'REL-04', 'REL-05']) },
     { heading: '3. Field Verification & Retrofit Protocol',
       takeaway: hasRelay ? 'Check R-04 and repeat pavement light measurements after 21:00 before closing the ticket.' : 'Inspect the R-04 dusk contactor to test the suspected cause of the blackout.',
       body: hasRelay
-        ? `The verified causal link points to R-04 as the source of the nighttime blackout.${hasCabinet ? ` Cabinet photos show oxidized contacts and the Branch #4 feed to Streetlamp #07${cite('SLC-12', 'SLC-13')}.` : ''} Test the dusk contactor under load and check pavement illuminance after 21:00.`
-        : `A fault at R-04 remains a hypothesis. Review the patrol recording${cite('SLC-06')} and ${hasCabinet ? `the cabinet photos${cite('SLC-12', 'SLC-13')}` : 'obtain a daytime photo of the open cabinet'} to investigate the dusk contactor before attributing the blackout to it.`,
+        ? 'The verified causal link points to R-04 as the source of the nighttime blackout.'
+          + (hasCabinet ? ` Cabinet photos show oxidized contacts and the Branch #4 feed to Streetlamp #07${cite('SLC-12', 'SLC-13')}.` : '')
+          + ' Test the dusk contactor under load and check pavement illuminance after 21:00.'
+        : `A fault at R-04 remains a hypothesis. Review the patrol recording${cite('SLC-06')} and `
+          + (hasCabinet ? `the cabinet photos${cite('SLC-12', 'SLC-13')}` : 'obtain a daytime photo of the open cabinet')
+          + ' to investigate the dusk contactor before attributing the blackout to it.',
       citedNodeIds: pickNodes(['node-lamp-07', 'node-relay-r04']), citedEdgeIds: pickEdges(['REL-01', 'REL-06', 'REL-07']) },
   ]);
 }
@@ -588,7 +642,12 @@ export function formatArtifactMarkdownForLocale(
     for (const eid of sec.citedEdgeIds) {
       const edge = edgeMap.get(eid);
       if (!edge) continue;
-      const refs = edge.sliceIds.map((sid) => { const sl = sliceMap.get(sid); return sl ? `${sl.id} (${sl.locator})` : sid; }).join(', ');
+      const refs = edge.sliceIds
+        .map((sid) => {
+          const sl = sliceMap.get(sid);
+          return sl ? `${sl.id} (${sl.locator})` : sid;
+        })
+        .join(', ');
       traceParts.push(`- **${edge.id}**: ${edge.fromName} \`${edge.relationName}\` ${edge.toName}${refs ? ` — *${refs}*` : ''}`);
     }
     if (traceParts.length === 0 && sec.citedNodeIds.length > 0) {
@@ -632,14 +691,17 @@ function localizeCase04EvidenceEn(state: StudioState): StudioState {
     ...state,
     projectTitle: !state.projectTitle || state.projectTitle === CASE_DOSSIER_TITLE ? CASE_04_EN_PROJECT_TITLE : state.projectTitle,
     caseDossierTitle: !state.caseDossierTitle || state.caseDossierTitle === CASE_DOSSIER_TITLE ? CASE_04_EN_PROJECT_TITLE : state.caseDossierTitle,
-    curateSignalFilterId: toLocalizedCase04SignalId(state.curateSignalFilterId, 'en') ?? null,
-    sources: state.sources.map(localizeSourceEn),
-    slices: state.slices.map(localizeSliceEn),
+    curateSignalFilterId: toLocalizedCase04SignalId(state.curateSignalFilterId, 'en') ?? null, sources: state.sources.map(localizeSourceEn), slices: state.slices.map(localizeSliceEn),
     projectThemes: state.projectThemes?.map((t) => {
       const enT = enThemeBySlug.get(t.slug);
       const zhT = ZH_SEED_THEMES_BY_SLUG.get(t.slug);
       if (!enT || (zhT && t.label !== zhT.label)) return t;
-      return { ...t, label: enT.label, takeaway: !zhT || t.takeaway === zhT.takeaway ? enT.takeaway : t.takeaway, description: !zhT || t.description === zhT.description ? enT.description : t.description };
+      return {
+        ...t,
+        label: enT.label,
+        takeaway: !zhT || t.takeaway === zhT.takeaway ? enT.takeaway : t.takeaway,
+        description: !zhT || t.description === zhT.description ? enT.description : t.description,
+      };
     }),
     lenses: state.lenses?.map(localizeLensItemEn),
     entityTypes: state.entityTypes.map((et) => localizeEntityTypeEn(et, lensKey)),

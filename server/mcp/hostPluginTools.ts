@@ -9,9 +9,7 @@ import { deriveKnowledgeGraph } from '../../src/domain/workspace';
 import { canUserAccessProject } from '../auth/cloudAuth';
 import { schema, type AppDatabase } from '../db/client';
 import type { ProjectUiStateJson } from '../db/schema';
-import {
-  activateProject, createBlankProject, getActiveProjectId, listProjects, recordUserGraphOverride, switchProjectLens,
-} from '../db/workspaceHydrator';
+import { activateProject, createBlankProject, getActiveProjectId, listProjects, recordUserGraphOverride, switchProjectLens } from '../db/workspaceHydrator';
 import type { WorkspaceEventBus } from '../events/workspaceBus';
 import { enrichWorkspaceNonSeedSlices, hydrateEnrichedWorkspace } from '../routes/projects';
 import { zodToStrictJsonSchema } from '../skills/types';
@@ -35,16 +33,13 @@ const toJsonSchema = (def: z.ZodType): Record<string, unknown> => {
   const strict = zodToStrictJsonSchema(def);
   return {
     type: 'object',
-    properties: (strict.properties as Record<string, unknown>) ?? {},
-    required: Array.isArray(strict.required) ? strict.required : [],
-    additionalProperties: false,
+    properties: (strict.properties as Record<string, unknown>) ?? {}, required: Array.isArray(strict.required) ? strict.required : [], additionalProperties: false,
   };
 };
 
 const mintId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
 const slugify = (value: string) =>
-  value.toLowerCase().trim().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-').replace(/^-+|-+$/g, '') ||
-  `item-${crypto.randomBytes(2).toString('hex')}`;
+  value.toLowerCase().trim().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-').replace(/^-+|-+$/g, '') || `item-${crypto.randomBytes(2).toString('hex')}`;
 
 const computeLatticeCoords = (index: number) => ({
   x: Math.min(860, Math.max(80, 120 + (index % 5) * 175 + (Math.floor(index / 5) % 2 === 1 ? 42 : 0))),
@@ -61,8 +56,7 @@ const EmptySchema = z.object({});
 const ProjectScopedSchema = z.object({ projectId: optStr() });
 const CreateProjectArgsSchema = z.object({ title: z.string().min(1).max(200), description: optStr(1000), activate: optBool() });
 const AddSourceAndSlicesArgsSchema = z.object({
-  projectId: optStr(), title: z.string().min(1).max(200), filename: optStr(240),
-  modality: modalityEnum.nullable().optional(), summary: optStr(2000), dateRecorded: optStr(80),
+  projectId: optStr(), title: z.string().min(1).max(200), filename: optStr(240), modality: modalityEnum.nullable().optional(), summary: optStr(2000), dateRecorded: optStr(80),
   themes: z.array(z.object({ slug: z.string().min(1).max(80), label: z.string().min(1).max(120), takeaway: optStr(240), description: optStr(500) })).nullable().optional(),
   slices: z.array(z.object({
     locator: z.string().min(1).max(160),
@@ -75,53 +69,101 @@ const AddSourceAndSlicesArgsSchema = z.object({
   })).min(1).max(60),
 });
 const ScopeSlicesArgsSchema = z.object({
-  projectId: optStr(), mode: z.enum(['focus_only', 'include', 'exclude', 'focus_all', 'keyword']),
-  sliceIds: optStrArr(), keyword: optStr(), modality: modalityEnum.nullable().optional(),
+  projectId: optStr(), mode: z.enum(['focus_only', 'include', 'exclude', 'focus_all', 'keyword']), sliceIds: optStrArr(), keyword: optStr(), modality: modalityEnum.nullable().optional(),
 });
 const SaveOntologyLensesArgsSchema = z.object({
   projectId: optStr(), replaceExisting: optBool(), activeLensSlug: optStr(),
-  entityTypes: z.array(z.object({ id: optStr(), name: z.string().min(1).max(100), color: z.enum(['teal', 'lapis', 'amber', 'crimson', 'plum', 'forest']), description: optStr(600), examples: optStr(400) })).min(1).max(30),
-  relationTypes: z.array(z.object({ id: optStr(), name: z.string().min(1).max(100), label: z.string().min(1).max(100), fromTypeNameOrId: z.string().min(1).max(100), toTypeNameOrId: z.string().min(1).max(100), description: optStr(600), isSymmetric: optBool() })).min(1).max(40),
-  lenses: z.array(z.object({ slug: z.string().min(1).max(80), name: z.string().min(1).max(120), shortLabel: z.string().min(1).max(40), tagline: optStr(200), description: optStr(600), entityTypeNamesOrIds: z.array(z.string()).min(1), relationTypeNamesOrIds: z.array(z.string()).min(1) })).min(1).max(6),
+  entityTypes: z.array(z.object({
+    id: optStr(), name: z.string().min(1).max(100), color: z.enum(['teal', 'lapis', 'amber', 'crimson', 'plum', 'forest']), description: optStr(600), examples: optStr(400),
+  })).min(1).max(30),
+  relationTypes: z.array(z.object({
+    id: optStr(), name: z.string().min(1).max(100), label: z.string().min(1).max(100), fromTypeNameOrId: z.string().min(1).max(100), toTypeNameOrId: z.string().min(1).max(100),
+    description: optStr(600), isSymmetric: optBool(),
+  })).min(1).max(40),
+  lenses: z.array(z.object({
+    slug: z.string().min(1).max(80), name: z.string().min(1).max(120), shortLabel: z.string().min(1).max(40), tagline: optStr(200), description: optStr(600),
+    entityTypeNamesOrIds: z.array(z.string()).min(1), relationTypeNamesOrIds: z.array(z.string()).min(1),
+  })).min(1).max(6),
 });
 const SwitchLensArgsSchema = z.object({ projectId: optStr(), lensIdOrSlug: z.string().min(1), stage: z.enum(['ontology', 'studio']).nullable().optional() });
 const UpsertKnowledgeGraphArgsSchema = z.object({
   projectId: optStr(),
-  nodes: z.array(z.object({ id: optStr(), canonicalName: z.string().min(1).max(160), entityTypeIdOrName: z.string().min(1).max(120), aliases: optStrArr(120), description: optStr(800), layoutX: z.number().min(20).max(920).nullable().optional(), layoutY: z.number().min(20).max(480).nullable().optional() })).max(100).nullable().optional(),
-  mentions: z.array(z.object({ nodeIdOrName: z.string().min(1).max(160), sliceId: z.string().min(1), excerpt: z.string().min(1).max(1200), rationale: optStr(600), confidence: z.number().min(0).max(1).nullable().optional() })).max(200).nullable().optional(),
-  triples: z.array(z.object({ id: optStr(), fromNodeIdOrName: z.string().min(1).max(160), relationTypeIdOrName: z.string().min(1).max(120), toNodeIdOrName: z.string().min(1).max(160), edgeNature: edgeNatureEnum.nullable().optional(), evidenceNote: z.string().min(1).max(1500), judgmentReason: optStr(600), sliceIds: z.array(z.string()).min(1).max(20), confidence: z.number().min(0).max(1).nullable().optional() })).max(150).nullable().optional(),
+  nodes: z.array(z.object({
+    id: optStr(), canonicalName: z.string().min(1).max(160), entityTypeIdOrName: z.string().min(1).max(120), aliases: optStrArr(120), description: optStr(800),
+    layoutX: z.number().min(20).max(920).nullable().optional(), layoutY: z.number().min(20).max(480).nullable().optional(),
+  })).max(100).nullable().optional(),
+  mentions: z.array(z.object({
+    nodeIdOrName: z.string().min(1).max(160), sliceId: z.string().min(1), excerpt: z.string().min(1).max(1200), rationale: optStr(600),
+    confidence: z.number().min(0).max(1).nullable().optional(),
+  })).max(200).nullable().optional(),
+  triples: z.array(z.object({
+    id: optStr(), fromNodeIdOrName: z.string().min(1).max(160), relationTypeIdOrName: z.string().min(1).max(120), toNodeIdOrName: z.string().min(1).max(160),
+    edgeNature: edgeNatureEnum.nullable().optional(), evidenceNote: z.string().min(1).max(1500), judgmentReason: optStr(600), sliceIds: z.array(z.string()).min(1).max(20),
+    confidence: z.number().min(0).max(1).nullable().optional(),
+  })).max(150).nullable().optional(),
 });
 const ApplyGraphOverrideArgsSchema = z.object({
-  projectId: optStr(),
-  overrideKind: z.enum(['merge_node', 'rename_node', 'retype_node', 'delete_node', 'delete_edge', 'set_edge_nature', 'add_edge']),
+  projectId: optStr(), overrideKind: z.enum(['merge_node', 'rename_node', 'retype_node', 'delete_node', 'delete_edge', 'set_edge_nature', 'add_edge']),
   targetNodeId: optStr(), mergedIntoNodeId: optStr(), targetEdgeId: optStr(), fromNodeId: optStr(), relationTypeId: optStr(),
-  toNodeId: optStr(), newName: optStr(), newEntityTypeId: optStr(), edgeNature: edgeNatureEnum.nullable().optional(),
-  evidenceNote: optStr(), sliceIds: optStrArr(), reason: optStr(600),
+  toNodeId: optStr(), newName: optStr(), newEntityTypeId: optStr(), edgeNature: edgeNatureEnum.nullable().optional(), evidenceNote: optStr(), sliceIds: optStrArr(), reason: optStr(600),
 });
 const SaveArtifactArgsSchema = z.object({
-  projectId: optStr(), kind: z.enum(['framework', 'design', 'contradictions', 'timeline', 'custom']),
-  title: z.string().min(1).max(220), subtitle: optStr(400),
-  sections: z.array(z.object({ heading: z.string().min(1).max(180), takeaway: z.string().min(1).max(400), body: z.string().min(1).max(8000), citedNodeIds: optStrArr(), citedEdgeIds: optStrArr() })).min(1).max(20),
-  evidenceGaps: z.array(z.object({ label: z.string().min(1).max(180), detail: z.string().min(1).max(600), actionType: z.enum(['ingest_preset', 'open_add_source', 'review_lead']).nullable().optional(), payload: optStr() })).nullable().optional(),
+  projectId: optStr(), kind: z.enum(['framework', 'design', 'contradictions', 'timeline', 'custom']), title: z.string().min(1).max(220), subtitle: optStr(400),
+  sections: z.array(z.object({
+    heading: z.string().min(1).max(180), takeaway: z.string().min(1).max(400), body: z.string().min(1).max(8000), citedNodeIds: optStrArr(), citedEdgeIds: optStrArr(),
+  })).min(1).max(20),
+  evidenceGaps: z.array(z.object({
+    label: z.string().min(1).max(180), detail: z.string().min(1).max(600), actionType: z.enum(['ingest_preset', 'open_add_source', 'review_lead']).nullable().optional(), payload: optStr(),
+  })).nullable().optional(),
 });
 const NavigateViewerArgsSchema = z.object({
-  projectId: optStr(), stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
-  selectedGraphItemId: optStr(), highlightedSliceId: optStr(),
+  projectId: optStr(), stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']), selectedGraphItemId: optStr(), highlightedSliceId: optStr(),
   graphFilter: z.enum(['all', 'observed', 'hypothesis']).nullable().optional(), summary: optStr(240),
 });
 
 const TOOL_SPECS: ReadonlyArray<[string, boolean, z.ZodType, string]> = [
   ['fieldnotes_list_projects', false, EmptySchema, 'List all FieldNotes research projects with source/slice/node/edge counts and the active browser viewer URL. Zero-LLM deterministic call.'],
   ['fieldnotes_create_project', true, CreateProjectArgsSchema, 'Create a new blank FieldNotes research project and optionally activate it in the browser viewer. Zero-LLM deterministic call.'],
-  ['fieldnotes_get_workspace', false, ProjectScopedSchema, 'Inspect the active (or specified) project workspace: sources, curated slices (with focus flags), themes, ontology lenses, entity/relation types, canonical KG nodes, edges (observed/tension/hypothesis), latest deliverable, and local PP-Structure service URL.'],
-  ['fieldnotes_add_source_and_slices', true, AddSourceAndSlicesArgsSchema, 'Stage 01 (Curate): Persist a field source (document/audio/image/video metadata or local PP-Structure parsed output) together with granular evidence slices, recurring cues/signals, and dynamic project themes. Broadcasts live to the browser viewer.'],
-  ['fieldnotes_scope_slices', true, ScopeSlicesArgsSchema, 'Stage 01 (Curate): Focus, include, exclude, keyword-filter, or restore all evidence slices deterministically without calling an external LLM.'],
-  ['fieldnotes_save_ontology_lenses', true, SaveOntologyLensesArgsSchema, 'Stage 02 (Ontology): Persist host-agent-induced or evolved entity types, relation types, and complementary research lenses. Respects the Curate-First gate (requires >=1 focused slice). Broadcasts live to 02 Ontology.'],
+  [
+    'fieldnotes_get_workspace', false, ProjectScopedSchema,
+    'Inspect the active (or specified) project workspace: sources, curated slices (with focus flags), themes, ontology lenses, '
+      + 'entity/relation types, canonical KG nodes, edges (observed/tension/hypothesis), latest deliverable, and local PP-Structure service URL.',
+  ],
+  [
+    'fieldnotes_add_source_and_slices', true, AddSourceAndSlicesArgsSchema,
+    'Stage 01 (Curate): Persist a field source (document/audio/image/video metadata or local PP-Structure parsed output) '
+      + 'together with granular evidence slices, recurring cues/signals, and dynamic project themes. Broadcasts live to the browser viewer.',
+  ],
+  [
+    'fieldnotes_scope_slices', true, ScopeSlicesArgsSchema,
+    'Stage 01 (Curate): Focus, include, exclude, keyword-filter, or restore all evidence slices deterministically without calling an external LLM.',
+  ],
+  [
+    'fieldnotes_save_ontology_lenses', true, SaveOntologyLensesArgsSchema,
+    'Stage 02 (Ontology): Persist host-agent-induced or evolved entity types, relation types, and complementary research lenses. '
+      + 'Respects the Curate-First gate (requires >=1 focused slice). Broadcasts live to 02 Ontology.',
+  ],
   ['fieldnotes_switch_lens', true, SwitchLensArgsSchema, 'Switch the active Stage 02/03 research lens projection by ID or slug in <10ms and notify the live browser viewer.'],
-  ['fieldnotes_upsert_knowledge_graph', true, UpsertKnowledgeGraphArgsSchema, 'Stage 03 (Graph): Upsert host-extracted canonical nodes (auto-assigned non-overlapping 940x500 canvas coordinates), grounded entity mentions, and typed triples (observed | tension | hypothesis) linked to Stage 01 slice IDs.'],
-  ['fieldnotes_apply_graph_override', true, ApplyGraphOverrideArgsSchema, 'Stage 03 (Governance): Record an immutable user_graph_override (merge_node, rename_node, retype_node, delete_node, delete_edge, set_edge_nature, add_edge) that persists across re-extraction.'],
-  ['fieldnotes_save_artifact', true, SaveArtifactArgsSchema, 'Stage 03 (Synthesis): Save a versioned citation-grounded research deliverable (framework, design, contradictions, timeline, custom) with verified node/edge citations and Markdown export.'],
-  ['fieldnotes_navigate_viewer', true, NavigateViewerArgsSchema, 'Switch any open browser viewer tab to stage "sources" (01 Curate), "ontology" (02 Ontology), or "studio" (03 Graph), optionally selecting a graph node/edge, highlighting a slice, or filtering observed vs hypothesis edges.'],
+  [
+    'fieldnotes_upsert_knowledge_graph', true, UpsertKnowledgeGraphArgsSchema,
+    'Stage 03 (Graph): Upsert host-extracted canonical nodes (auto-assigned non-overlapping 940x500 canvas coordinates), '
+      + 'grounded entity mentions, and typed triples (observed | tension | hypothesis) linked to Stage 01 slice IDs.',
+  ],
+  [
+    'fieldnotes_apply_graph_override', true, ApplyGraphOverrideArgsSchema,
+    'Stage 03 (Governance): Record an immutable user_graph_override (merge_node, rename_node, retype_node, delete_node, '
+      + 'delete_edge, set_edge_nature, add_edge) that persists across re-extraction.',
+  ],
+  [
+    'fieldnotes_save_artifact', true, SaveArtifactArgsSchema,
+    'Stage 03 (Synthesis): Save a versioned citation-grounded research deliverable (framework, design, contradictions, timeline, custom) '
+      + 'with verified node/edge citations and Markdown export.',
+  ],
+  [
+    'fieldnotes_navigate_viewer', true, NavigateViewerArgsSchema,
+    'Switch any open browser viewer tab to stage "sources" (01 Curate), "ontology" (02 Ontology), or "studio" (03 Graph), '
+      + 'optionally selecting a graph node/edge, highlighting a slice, or filtering observed vs hypothesis edges.',
+  ],
 ];
 
 export const HOST_PLUGIN_MCP_TOOLS: ReadonlyArray<HostMcpToolDefinition> = TOOL_SPECS.map(
@@ -193,7 +235,9 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
         }
         case 'fieldnotes_create_project': {
           const args = CreateProjectArgsSchema.parse(rawArgs);
-          const created = await createBlankProject(db, { title: args.title.trim(), description: args.description?.trim() || '', ownerUid: authUser?.uid ?? null, ownerEmail: authUser?.email ?? null, visibility: 'private' });
+          const created = await createBlankProject(db, {
+            title: args.title.trim(), description: args.description?.trim() || '', ownerUid: authUser?.uid ?? null, ownerEmail: authUser?.email ?? null, visibility: 'private',
+          });
           if (args.activate !== false) await activateProject(db, created.project.id);
           await broadcast(created.project.id, `Created project "${created.project.title}"`, 'sources');
           return ok({ project: created.project, viewerUrl: viewerUrlFor(created.project.id, 'sources') });
@@ -225,9 +269,10 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
               id: e.id, fromNodeId: e.fromNodeId, fromName: e.fromName, relationTypeId: e.relationTypeId, relationLabel: e.relationLabel,
               toNodeId: e.toNodeId, toName: e.toName, edgeNature: e.edgeNature ?? 'observed', evidenceNote: e.evidenceNote, sliceIds: e.sliceIds,
             })),
-            latestArtifact: ws.latestArtifact
-              ? { id: ws.latestArtifact.id ?? null, kind: ws.latestArtifact.kind, versionNo: ws.latestArtifact.versionNo ?? 1, title: ws.latestArtifact.title, sectionCount: ws.latestArtifact.sections.length }
-              : null,
+            latestArtifact: ws.latestArtifact ? {
+              id: ws.latestArtifact.id ?? null, kind: ws.latestArtifact.kind, versionNo: ws.latestArtifact.versionNo ?? 1, title: ws.latestArtifact.title,
+              sectionCount: ws.latestArtifact.sections.length,
+            } : null,
           });
         }
         case 'fieldnotes_add_source_and_slices': {
@@ -253,7 +298,10 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
                 const slug = slugify(t.slug);
                 if (seen.has(slug)) continue;
                 seen.add(slug);
-                await tx.insert(schema.projectThemes).values({ id: mintId('THM'), projectId, slug, label: t.label.trim(), takeaway: t.takeaway?.trim() || '', description: t.description?.trim() || '', origin: 'agent', sortOrder: order++ });
+                await tx.insert(schema.projectThemes).values({
+                  id: mintId('THM'), projectId, slug, label: t.label.trim(),
+                  takeaway: t.takeaway?.trim() || '', description: t.description?.trim() || '', origin: 'agent', sortOrder: order++,
+                });
               }
             }
             const existingSlices = await tx.select({ id: schema.dataSlices.id }).from(schema.dataSlices).where(eq(schema.dataSlices.projectId, projectId));
@@ -271,8 +319,7 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
               });
               const range: [number, number] | null = sl.startSec != null && sl.endSec != null ? [sl.startSec, sl.endSec] : null;
               await tx.insert(schema.dataSlices).values({
-                id: sliceId, projectId, sourceId, anchorId, method: 'Host Agent MCP', locator: sl.locator.trim(),
-                headline: sl.headline.trim(), summary: sl.summary.trim(), fieldsJson: [],
+                id: sliceId, projectId, sourceId, anchorId, method: 'Host Agent MCP', locator: sl.locator.trim(), headline: sl.headline.trim(), summary: sl.summary.trim(), fieldsJson: [],
                 signals: (sl.signals ?? []).map((s) => s.trim()).filter(Boolean), themeIds: (sl.themeSlugs ?? []).map(slugify),
                 epistemicBoundary: sl.epistemicBoundary?.trim() || '', rawQuote: sl.rawQuote?.trim() || null,
                 audioRangeJson: modality === 'audio' ? range : null, videoRangeJson: modality === 'video' ? range : null,
@@ -282,7 +329,10 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
             await tx.update(schema.projects).set({ activeStage: 'sources', updatedAt: new Date() }).where(eq(schema.projects.id, projectId));
           });
           const ws = await broadcast(projectId, `Added "${args.title.trim()}" (${createdSliceIds.length} slices)`, 'sources');
-          return ok({ projectId, sourceId, sliceIds: createdSliceIds, totalSlices: ws.slices.length, focusedSlices: ws.slices.filter((s) => s.focused).length, viewerUrl: viewerUrlFor(projectId, 'sources') });
+          return ok({
+            projectId, sourceId, sliceIds: createdSliceIds,
+            totalSlices: ws.slices.length, focusedSlices: ws.slices.filter((s) => s.focused).length, viewerUrl: viewerUrlFor(projectId, 'sources'),
+          });
         }
         case 'fieldnotes_scope_slices': {
           const args = ScopeSlicesArgsSchema.parse(rawArgs);
@@ -321,7 +371,10 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
           const projectId = await resolveProjectId(args.projectId);
           const wsBefore = await hydrateEnrichedWorkspace(db, projectId);
           if (!wsBefore.slices.some((s) => s.focused)) {
-            return { ok: false, error: 'CURATE_FIRST_GATE: At least 1 focused slice is required before saving ontology lenses.', result: { error: 'CURATE_FIRST_GATE: Focus or add at least 1 slice in Stage 01 first.' } };
+            return {
+              ok: false, error: 'CURATE_FIRST_GATE: At least 1 focused slice is required before saving ontology lenses.',
+              result: { error: 'CURATE_FIRST_GATE: Focus or add at least 1 slice in Stage 01 first.' },
+            };
           }
           const lensResults: Array<{ id: string; slug: string; name: string }> = [];
           const nextSchemaVersion = (wsBefore.schemaVersion ?? 1) + 1;
@@ -386,7 +439,9 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
             }
             const activeSlug = args.activeLensSlug ? slugify(args.activeLensSlug) : lensResults[0]?.slug;
             const chosenLens = lensResults.find((l) => l.slug === activeSlug) ?? lensResults[0] ?? null;
-            await tx.update(schema.projects).set({ ontologyColdStart: false, schemaVersion: nextSchemaVersion, activeLensId: chosenLens?.id ?? wsBefore.activeLensId ?? null, activeStage: 'ontology', updatedAt: new Date() }).where(eq(schema.projects.id, projectId));
+            await tx.update(schema.projects).set({
+              ontologyColdStart: false, schemaVersion: nextSchemaVersion, activeLensId: chosenLens?.id ?? wsBefore.activeLensId ?? null, activeStage: 'ontology', updatedAt: new Date(),
+            }).where(eq(schema.projects.id, projectId));
           });
           await broadcast(projectId, `Saved ontology v${nextSchemaVersion} (${lensResults.length} lens${lensResults.length === 1 ? '' : 'es'})`, 'ontology');
           return ok({ projectId, schemaVersion: nextSchemaVersion, lenses: lensResults, viewerUrl: viewerUrlFor(projectId, 'ontology') });
@@ -398,7 +453,10 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
           const targetStage: StageId = args.stage ?? switched.workspace.stage;
           if (targetStage !== switched.workspace.stage) await db.update(schema.projects).set({ activeStage: targetStage, updatedAt: new Date() }).where(eq(schema.projects.id, projectId));
           await broadcast(projectId, `Switched active lens to "${args.lensIdOrSlug}"`, targetStage);
-          return ok({ projectId, activeLens: switched.workspace.activeLens, activeLensId: switched.workspace.activeLensId ?? null, elapsedMs: switched.elapsedMs, viewerUrl: viewerUrlFor(projectId, targetStage) });
+          return ok({
+            projectId, activeLens: switched.workspace.activeLens,
+            activeLensId: switched.workspace.activeLensId ?? null, elapsedMs: switched.elapsedMs, viewerUrl: viewerUrlFor(projectId, targetStage),
+          });
         }
         case 'fieldnotes_upsert_knowledge_graph': {
           const args = UpsertKnowledgeGraphArgsSchema.parse(rawArgs);
@@ -408,7 +466,8 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
           let mentionsInserted = 0;
           await db.transaction(async (tx) => {
             const entMap = buildRefMap(await tx.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, projectId)), (e) => e.id, (e) => [e.id, e.name.toLowerCase()]);
-            const relMap = buildRefMap(await tx.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, projectId)), (r) => r.id, (r) => [r.id, r.name.toLowerCase(), r.label.toLowerCase()]);
+            const relRows = await tx.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, projectId));
+            const relMap = buildRefMap(relRows, (r) => r.id, (r) => [r.id, r.name.toLowerCase(), r.label.toLowerCase()]);
             const existingNodes = await tx.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, projectId));
             const nodeMap = buildRefMap(existingNodes, (n) => ({ id: n.id, name: n.canonicalName, typeId: n.primaryTypeId }), (n) => [n.id, n.canonicalName.toLowerCase()]);
             let nextNodeIdx = existingNodes.length;
@@ -418,42 +477,69 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
               const existing = (n.id ? nodeMap.get(n.id.trim()) : undefined) ?? nodeMap.get(n.canonicalName.trim().toLowerCase());
               const canonicalName = n.canonicalName.trim();
               if (existing) {
-                await tx.update(schema.canonicalNodes).set({ canonicalName, primaryTypeId: typeId, aliases: n.aliases ?? [], description: n.description?.trim() ?? '', ...(n.layoutX != null ? { layoutX: n.layoutX } : {}), ...(n.layoutY != null ? { layoutY: n.layoutY } : {}), updatedAt: new Date() }).where(eq(schema.canonicalNodes.id, existing.id));
+                await tx.update(schema.canonicalNodes).set({
+                  canonicalName, primaryTypeId: typeId, aliases: n.aliases ?? [],
+                  description: n.description?.trim() ?? '',
+                  ...(n.layoutX != null ? { layoutX: n.layoutX } : {}),
+                  ...(n.layoutY != null ? { layoutY: n.layoutY } : {}),
+                  updatedAt: new Date(),
+                }).where(eq(schema.canonicalNodes.id, existing.id));
                 nodeIds.push(existing.id);
                 nodeMap.set(canonicalName.toLowerCase(), { id: existing.id, name: canonicalName, typeId });
               } else {
                 const coords = computeLatticeCoords(nextNodeIdx++);
                 const newId = n.id?.trim() || mintId('NODE');
-                await tx.insert(schema.canonicalNodes).values({ id: newId, projectId, canonicalName, aliases: n.aliases ?? [], primaryTypeId: typeId, description: n.description?.trim() ?? '', layoutX: n.layoutX ?? coords.x, layoutY: n.layoutY ?? coords.y });
+                await tx.insert(schema.canonicalNodes).values({
+                  id: newId, projectId, canonicalName, aliases: n.aliases ?? [], primaryTypeId: typeId, description: n.description?.trim() ?? '',
+                  layoutX: n.layoutX ?? coords.x, layoutY: n.layoutY ?? coords.y,
+                });
                 nodeIds.push(newId);
                 const meta = { id: newId, name: canonicalName, typeId };
                 nodeMap.set(newId, meta);
                 nodeMap.set(canonicalName.toLowerCase(), meta);
               }
             }
-            const sliceRows = await tx.select({ id: schema.dataSlices.id, sourceId: schema.dataSlices.sourceId, anchorId: schema.dataSlices.anchorId, locator: schema.dataSlices.locator }).from(schema.dataSlices).where(eq(schema.dataSlices.projectId, projectId));
+            const sliceRows = await tx
+              .select({ id: schema.dataSlices.id, sourceId: schema.dataSlices.sourceId, anchorId: schema.dataSlices.anchorId, locator: schema.dataSlices.locator })
+              .from(schema.dataSlices)
+              .where(eq(schema.dataSlices.projectId, projectId));
             const sliceMap = new Map(sliceRows.map((s) => [s.id, s]));
             for (const m of args.mentions ?? []) {
               const targetNode = lookupByRef(nodeMap, m.nodeIdOrName);
               const targetSlice = sliceMap.get(m.sliceId.trim());
               if (!targetNode || !targetSlice) continue;
-              await tx.insert(schema.entityMentions).values({ id: mintId('MNT'), projectId, canonicalNodeId: targetNode.id, canonicalName: targetNode.name, entityTypeId: targetNode.typeId, sourceId: targetSlice.sourceId, sliceId: targetSlice.id, anchorId: targetSlice.anchorId, locator: targetSlice.locator, excerpt: m.excerpt.trim(), rationale: m.rationale?.trim() ?? '', confidence: m.confidence ?? 0.9, status: 'verified' });
+              await tx.insert(schema.entityMentions).values({
+                id: mintId('MNT'), projectId, canonicalNodeId: targetNode.id, canonicalName: targetNode.name, entityTypeId: targetNode.typeId,
+                sourceId: targetSlice.sourceId, sliceId: targetSlice.id, anchorId: targetSlice.anchorId, locator: targetSlice.locator,
+                excerpt: m.excerpt.trim(), rationale: m.rationale?.trim() ?? '', confidence: m.confidence ?? 0.9, status: 'verified',
+              });
               mentionsInserted += 1;
             }
             for (const tr of args.triples ?? []) {
               const fromNode = lookupByRef(nodeMap, tr.fromNodeIdOrName);
               const toNode = lookupByRef(nodeMap, tr.toNodeIdOrName);
               const relTypeId = lookupByRef(relMap, tr.relationTypeIdOrName);
-              if (!fromNode || !toNode || !relTypeId) throw new Error(`Triple (${tr.fromNodeIdOrName} -[${tr.relationTypeIdOrName}]-> ${tr.toNodeIdOrName}) references an unknown node or relation type.`);
+              if (!fromNode || !toNode || !relTypeId) {
+                throw new Error(`Triple (${tr.fromNodeIdOrName} -[${tr.relationTypeIdOrName}]-> ${tr.toNodeIdOrName}) references an unknown node or relation type.`);
+              }
               const validSlices = tr.sliceIds.map((sid) => sliceMap.get(sid.trim())).filter((v): v is NonNullable<typeof v> => Boolean(v));
               if (!validSlices.length) throw new Error(`Triple (${tr.fromNodeIdOrName} -> ${tr.toNodeIdOrName}) must reference at least one valid sliceId.`);
               const sourceIds = [...new Set(validSlices.map((s) => s.sourceId))];
               const edgeNature: EdgeNature = tr.edgeNature ?? 'observed';
               const tripleId = tr.id?.trim() || mintId('REL');
               const updateFields = { edgeNature, evidenceNote: tr.evidenceNote.trim(), judgmentReason: tr.judgmentReason?.trim() || null, confidence: tr.confidence ?? 0.88, sourceIds, active: true };
-              await tx.insert(schema.relationTriples).values({ id: tripleId, projectId, relationTypeId: relTypeId, fromNodeId: fromNode.id, toNodeId: toNode.id, ...updateFields, status: edgeNature === 'observed' ? 'verified' : 'suggested', trustTier: edgeNature === 'observed' ? 'routine' : 'high_stakes', origin: 'agent' }).onConflictDoUpdate({ target: schema.relationTriples.id, set: { ...updateFields, updatedAt: new Date() } });
+              await tx.insert(schema.relationTriples).values({
+                id: tripleId, projectId, relationTypeId: relTypeId, fromNodeId: fromNode.id, toNodeId: toNode.id,
+                ...updateFields,
+                status: edgeNature === 'observed' ? 'verified' : 'suggested',
+                trustTier: edgeNature === 'observed' ? 'routine' : 'high_stakes', origin: 'agent',
+              }).onConflictDoUpdate({ target: schema.relationTriples.id, set: { ...updateFields, updatedAt: new Date() } });
               await tx.delete(schema.tripleSlices).where(eq(schema.tripleSlices.tripleId, tripleId));
-              for (let i = 0; i < validSlices.length; i += 1) await tx.insert(schema.tripleSlices).values({ id: mintId('TS'), projectId, tripleId, sliceId: validSlices[i]!.id, sourceId: validSlices[i]!.sourceId, sortOrder: i });
+              for (let i = 0; i < validSlices.length; i += 1) {
+                await tx.insert(schema.tripleSlices).values({
+                  id: mintId('TS'), projectId, tripleId, sliceId: validSlices[i]!.id, sourceId: validSlices[i]!.sourceId, sortOrder: i,
+                });
+              }
               tripleIds.push(tripleId);
             }
             await tx.update(schema.projects).set({ activeStage: 'studio', updatedAt: new Date() }).where(eq(schema.projects.id, projectId));
@@ -466,8 +552,7 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
           const projectId = await resolveProjectId(args.projectId);
           const override = await recordUserGraphOverride(db, {
             projectId, overrideKind: args.overrideKind as UserGraphOverrideKind,
-            targetNodeId: args.targetNodeId ?? null, mergedIntoNodeId: args.mergedIntoNodeId ?? null,
-            targetEdgeId: args.targetEdgeId ?? null, fromNodeId: args.fromNodeId ?? null,
+            targetNodeId: args.targetNodeId ?? null, mergedIntoNodeId: args.mergedIntoNodeId ?? null, targetEdgeId: args.targetEdgeId ?? null, fromNodeId: args.fromNodeId ?? null,
             relationTypeId: args.relationTypeId ?? null, toNodeId: args.toNodeId ?? null,
             payload: {
               ...(args.newName ? { newName: args.newName } : {}), ...(args.newEntityTypeId ? { newEntityTypeId: args.newEntityTypeId } : {}),
@@ -486,7 +571,12 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
           const graph = deriveKnowledgeGraph(wsBefore, true);
           const validNodeIds = new Set(graph.nodes.map((n) => n.id));
           const validEdgeIds = new Set(graph.edges.map((e) => e.id));
-          const prevRows = await db.select({ id: schema.artifacts.id, versionNo: schema.artifacts.versionNo }).from(schema.artifacts).where(and(eq(schema.artifacts.projectId, projectId), eq(schema.artifacts.kind, args.kind as DeliverableKind))).orderBy(desc(schema.artifacts.versionNo)).limit(1);
+          const prevRows = await db
+            .select({ id: schema.artifacts.id, versionNo: schema.artifacts.versionNo })
+            .from(schema.artifacts)
+            .where(and(eq(schema.artifacts.projectId, projectId), eq(schema.artifacts.kind, args.kind as DeliverableKind)))
+            .orderBy(desc(schema.artifacts.versionNo))
+            .limit(1);
           const nextVersion = (prevRows[0]?.versionNo ?? 0) + 1;
           const sections: ArtifactSection[] = args.sections.map((sec) => ({
             heading: sec.heading.trim(), takeaway: sec.takeaway.trim(), body: sec.body.trim(),
@@ -497,7 +587,11 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
           }));
           const markdownContent = [
             `# ${args.title.trim()}`, ...(args.subtitle?.trim() ? [`*${args.subtitle.trim()}*`, ''] : ['']),
-            ...sections.flatMap((s) => [`## ${s.heading}`, `> ${s.takeaway}`, '', s.body, ...(s.citedNodeIds.length || s.citedEdgeIds.length ? ['', `*Grounded citations: ${[...s.citedNodeIds, ...s.citedEdgeIds].join(', ')}*`] : []), '']),
+            ...sections.flatMap((s) => [
+              `## ${s.heading}`, `> ${s.takeaway}`, '', s.body,
+              ...(s.citedNodeIds.length || s.citedEdgeIds.length ? ['', `*Grounded citations: ${[...s.citedNodeIds, ...s.citedEdgeIds].join(', ')}*`] : []),
+              '',
+            ]),
           ].join('\n');
           const artifactId = mintId('ART');
           await db.insert(schema.artifacts).values({

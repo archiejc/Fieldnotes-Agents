@@ -351,7 +351,18 @@ export async function runAutonomousAgentTurn(
     }
 
     if (!dispatchRes.handled && dispatchRes.unsupportedFallback) {
-      return { handled: false, unsupportedFallback: true, providerKind: dispatchRes.providerKind, replyText: '', latestWorkspace: null, latestPageUpdate: null, latestArtifact: null, actions: [], executedSkills: [], toolCallCount: 0 };
+      return {
+        handled: false,
+        unsupportedFallback: true,
+        providerKind: dispatchRes.providerKind,
+        replyText: '',
+        latestWorkspace: null,
+        latestPageUpdate: null,
+        latestArtifact: null,
+        actions: [],
+        executedSkills: [],
+        toolCallCount: 0,
+      };
     }
     if (!turnWritePolicy.readOnly && !dispatcher.hasCommittedWrite() && dispatcher.state.executedSkills.length === 0) {
       const fb = await runDirectFallback();

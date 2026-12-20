@@ -4,15 +4,9 @@ import * as schema from '../../db/schema';
 import { applyUserGraphOverrides, hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceHydrator';
 import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import { orderGraphItemsBalancedAcrossSources, sampleSlicesBalancedAcrossSources } from '../balancedSampler';
-import {
-  buildBaseOverrideLocks, capPromptText, clamp, mapActiveOverrideRules,
-  normalizeTextKey, recordSkillRun, shortHash, type DbOrTx, type RawOverrideRow,
-} from '../shared';
+import { buildBaseOverrideLocks, capPromptText, clamp, mapActiveOverrideRules, normalizeTextKey, recordSkillRun, shortHash, type DbOrTx, type RawOverrideRow } from '../shared';
 import { loadSkillMarkdown, ModelNotConfiguredError, type SkillExecutionContext, type SkillModule } from '../types';
-import {
-  EpistemicAuditLlmSchema, EpistemicAuditorInputSchema, EpistemicAuditorOutputSchema,
-  type EpistemicAuditorInput, type EpistemicAuditorOutput,
-} from './schema';
+import { EpistemicAuditLlmSchema, EpistemicAuditorInputSchema, EpistemicAuditorOutputSchema, type EpistemicAuditorInput, type EpistemicAuditorOutput } from './schema';
 
 export const SKILL_MD_PATH = resolveSkillMarkdownPath('epistemic-auditor', import.meta.url);
 const MAX_AUDIT_NODES = 60;
@@ -68,8 +62,7 @@ const getNatureRegex = (nature: 'tension' | 'hypothesis'): RegExp =>
     : /(CAUS|TRIGGER|LEAD|PRODUC|DRIV|INDUC|HYPOTH|导致|引发|诱发|机制|假设)/i;
 
 export async function runEpistemicAuditor(
-  rawInput: EpistemicAuditorInput,
-  ctx: SkillExecutionContext,
+  rawInput: EpistemicAuditorInput, ctx: SkillExecutionContext,
 ): Promise<EpistemicAuditorOutput> {
   const startedAt = new Date();
   const projHash = shortHash(ctx.projectId, 6);
@@ -98,10 +91,12 @@ export async function runEpistemicAuditor(
       lenses, memberships, rawNodes, rawMentions, rawTriples, rawTripleSlices, rawOverrides,
     ] = await Promise.all([
       ctx.db.select().from(schema.sources).where(eq(schema.sources.projectId, pid)).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
-      ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson }).from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)),
+      ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson })
+        .from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)),
       ctx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, pid)).orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
       ctx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, pid)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
-      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid)).orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
+      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid))
+        .orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
       ctx.db.select().from(schema.ontologyLenses).where(eq(schema.ontologyLenses.projectId, pid)).orderBy(asc(schema.ontologyLenses.sortOrder), asc(schema.ontologyLenses.id)),
       ctx.db.select().from(schema.lensTypeMemberships).where(eq(schema.lensTypeMemberships.projectId, pid)).orderBy(asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
       ctx.db.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, pid)).orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
@@ -128,20 +123,16 @@ export async function runEpistemicAuditor(
 
     const governed = applyUserGraphOverrides({
       canonicalNodes: rawNodes.map((n) => ({
-        id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId,
-        aliases: [...(n.aliases ?? [])], layoutX: n.layoutX, layoutY: n.layoutY,
+        id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId, aliases: [...(n.aliases ?? [])], layoutX: n.layoutX, layoutY: n.layoutY,
       })),
       mentions: rawMentions.filter((m) => !m.isStagedPreset).map((m) => ({
         id: m.id, canonicalNodeId: m.canonicalNodeId, canonicalName: m.canonicalName, entityTypeId: m.entityTypeId,
-        sourceId: m.sourceId, sliceId: m.sliceId ?? undefined, anchorId: m.anchorId ?? undefined,
-        segmentId: m.segmentId ?? undefined, regionId: m.regionId ?? undefined,
+        sourceId: m.sourceId, sliceId: m.sliceId ?? undefined, anchorId: m.anchorId ?? undefined, segmentId: m.segmentId ?? undefined, regionId: m.regionId ?? undefined,
         locator: m.locator, excerpt: m.excerpt, confidence: m.confidence, rationale: m.rationale, status: m.status,
       })),
       relations: rawTriples.filter((t) => !t.isStagedPreset && t.active).map((t) => ({
-        id: t.id, relationTypeId: t.relationTypeId, fromNodeId: t.fromNodeId, toNodeId: t.toNodeId,
-        sourceIds: [...(t.sourceIds ?? [])], sliceIds: sliceIdsByTriple.get(t.id) ?? [],
-        evidenceNote: t.evidenceNote, confidence: t.confidence, status: t.status,
-        trustTier: t.trustTier, edgeNature: t.edgeNature, judgmentReason: t.judgmentReason ?? undefined,
+        id: t.id, relationTypeId: t.relationTypeId, fromNodeId: t.fromNodeId, toNodeId: t.toNodeId, sourceIds: [...(t.sourceIds ?? [])], sliceIds: sliceIdsByTriple.get(t.id) ?? [],
+        evidenceNote: t.evidenceNote, confidence: t.confidence, status: t.status, trustTier: t.trustTier, edgeNature: t.edgeNature, judgmentReason: t.judgmentReason ?? undefined,
       })),
       overrides: mapActiveOverrideRules(rawOverrides),
       nodeMergedIntoMap: new Map(rawNodes.map((n) => [n.id, n.mergedIntoId])),
@@ -150,9 +141,11 @@ export async function runEpistemicAuditor(
     if (focusedSlices.length === 0 || governed.canonicalNodes.length === 0) {
       await logRun('succeeded', { focusedSliceCount: focusedSlices.length, nodeCount: governed.canonicalNodes.length }, { skipped: true });
       return {
-        tensionsInferred: 0, tensionCount: 0, hypothesesInferred: 0, hypothesisCount: 0,
-        inferredTripleIds: [], isolatedClaimNodeIds: [], brokenChainNotes: [],
-        evidenceGaps: [{ id: 'gap-curate-first', label: 'Add & Focus Field Evidence', detail: 'Curate focused Stage 01 slices and extract base entities before running cross-source epistemic audit.', actionType: 'open_add_source', payload: 'modal' }],
+        tensionsInferred: 0, tensionCount: 0, hypothesesInferred: 0, hypothesisCount: 0, inferredTripleIds: [], isolatedClaimNodeIds: [], brokenChainNotes: [],
+        evidenceGaps: [{
+          id: 'gap-curate-first', label: 'Add & Focus Field Evidence', detail: 'Curate focused Stage 01 slices and extract base entities before running cross-source epistemic audit.',
+          actionType: 'open_add_source', payload: 'modal',
+        }],
         replyText: 'Base knowledge graph has no focused entities yet; add or focus Stage 01 slices first.',
         pageUpdate: { stage: 'studio', summary: 'Awaiting base graph entities before epistemic audit.' },
         actions: [{ id: 'act-add-source', label: 'Add Field Source', actionType: 'open_add_source', payload: 'modal' }],
@@ -277,7 +270,10 @@ export async function runEpistemicAuditor(
         '',
         `Existing Governed Edges (${edgesForTier.length}${ofSuffix(edgesForTier.length, governed.relations.length)}):`,
         ...(edgesForTier.length > 0
-          ? edgesForTier.map((r) => `- [${r.id}] (${r.edgeNature ?? 'observed'}, ${r.status}): ${r.fromNodeId} -[${r.relationTypeId}]-> ${r.toNodeId}${tier.maxSliceIds > 0 ? ` | slices=[${r.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]` : ''} | ${capPromptText(r.evidenceNote, tier.evidenceNoteChars)}`)
+          ? edgesForTier.map((r) => {
+            const sIds = tier.maxSliceIds > 0 ? ` | slices=[${r.sliceIds.slice(0, tier.maxSliceIds).join(', ')}]` : '';
+            return `- [${r.id}] (${r.edgeNature ?? 'observed'}, ${r.status}): ${r.fromNodeId} -[${r.relationTypeId}]-> ${r.toNodeId}${sIds} | ${capPromptText(r.evidenceNote, tier.evidenceNoteChars)}`;
+          })
           : ['- (none)']),
         '',
         `DISMISSED LEADS — FORBIDDEN TO RE-INFER (${preLocks.suppressedSemanticEdges.size}):`,
@@ -326,8 +322,11 @@ export async function runEpistemicAuditor(
       }
     }
 
-    const llmRes = await ctx.modelRouter.generateStructured({ slot: 'deep_reasoning', schemaName: 'epistemic_audit', outputSchema: EpistemicAuditLlmSchema, systemInstruction: skillDoc.body, userPrompt: auditPrompt });
-    rawProviderId = llmRes.providerId; usedModelId = llmRes.modelId;
+    const llmRes = await ctx.modelRouter.generateStructured({
+      slot: 'deep_reasoning', schemaName: 'epistemic_audit', outputSchema: EpistemicAuditLlmSchema, systemInstruction: skillDoc.body, userPrompt: auditPrompt,
+    });
+    rawProviderId = llmRes.providerId;
+    usedModelId = llmRes.modelId;
     const auditData = llmRes.data;
     ctx.emitStep?.('Validating inferred leads against Domain -> Range & user_graph_overrides…');
 
@@ -372,8 +371,7 @@ export async function runEpistemicAuditor(
       const matchesNatureRegex = (rt: typeof poolRelationTypes[number], nature: 'tension' | 'hypothesis') =>
         getNatureRegex(nature).test(relationSearchCorpusById.get(rt.id) ?? `${rt.id} ${rt.name} ${rt.label}`);
 
-      const isLocked = (key: string) =>
-        txLocks.suppressedSemanticEdges.has(key) || txLocks.lockedObservedEdges.has(key) || txLocks.lockedEdgeNatures.has(key);
+      const isLocked = (key: string) => txLocks.suppressedSemanticEdges.has(key) || txLocks.lockedObservedEdges.has(key) || txLocks.lockedEdgeNatures.has(key);
 
       const resolveDirectPoolRelation = (preferredId: string) => {
         const trimmed = (preferredId || '').trim();
@@ -442,8 +440,7 @@ export async function runEpistemicAuditor(
           const checkDir = (fNode: typeof fromNode, tNode: typeof toNode, fOrig: string, tOrig: string) =>
             (direct.fromTypeId === fNode.primaryTypeId && direct.toTypeId === tNode.primaryTypeId) ||
             ((direct.fromTypeId === fNode.primaryTypeId || direct.fromTypeId === fOrig || direct.toTypeId === tNode.primaryTypeId || direct.toTypeId === tOrig) &&
-              matchEp(direct.fromTypeId, fNode.id, fNode.primaryTypeId, fOrig) &&
-              matchEp(direct.toTypeId, tNode.id, tNode.primaryTypeId, tOrig));
+              matchEp(direct.fromTypeId, fNode.id, fNode.primaryTypeId, fOrig) && matchEp(direct.toTypeId, tNode.id, tNode.primaryTypeId, tOrig));
 
           if (checkDir(fromNode, toNode, origFrom, origTo)) aligned = { rtId: direct.id, swapped: false };
           else if (checkDir(toNode, fromNode, origTo, origFrom)) aligned = { rtId: direct.id, swapped: true };
@@ -473,8 +470,7 @@ export async function runEpistemicAuditor(
           await tx
             .update(schema.relationTriples)
             .set({
-              edgeNature: cand.edgeNature, status: 'suggested', trustTier: 'high_stakes',
-              evidenceNote: cleanEvidenceNote, judgmentReason: cleanJudgmentReason, confidence: cleanConfidence,
+              edgeNature: cand.edgeNature, status: 'suggested', trustTier: 'high_stakes', evidenceNote: cleanEvidenceNote, judgmentReason: cleanJudgmentReason, confidence: cleanConfidence,
               sourceIds: Array.from(new Set([...(existing.sourceIds ?? []), ...sourceIds])), updatedAt: now,
             })
             .where(eq(schema.relationTriples.id, existing.id));
@@ -485,8 +481,7 @@ export async function runEpistemicAuditor(
           const tripleId = `rel-aud-${projHash}-${shortHash(`${semKey}-${++leadSeq}`, 8)}`;
           const ts = new Date(now.getTime() + leadSeq);
           const row: typeof freshTriples[number] = {
-            id: tripleId, projectId: pid, relationTypeId: relTypeId, fromNodeId: fromId, toNodeId: toId,
-            edgeNature: cand.edgeNature, status: 'suggested', trustTier: 'high_stakes',
+            id: tripleId, projectId: pid, relationTypeId: relTypeId, fromNodeId: fromId, toNodeId: toId, edgeNature: cand.edgeNature, status: 'suggested', trustTier: 'high_stakes',
             evidenceNote: cleanEvidenceNote, judgmentReason: cleanJudgmentReason, confidence: cleanConfidence,
             sourceIds, active: true, origin: 'agent', isStagedPreset: false, presetId: null, createdAt: ts, updatedAt: ts,
           };
@@ -522,11 +517,19 @@ export async function runEpistemicAuditor(
 
       if (rawGap.actionType === 'ingest_preset') {
         const candPreset = rawGap.suggestedPresetId?.trim() || '';
-        if (candPreset && availableStagedPresetIds.has(candPreset)) { actionType = 'ingest_preset'; payload = candPreset; }
+        if (candPreset && availableStagedPresetIds.has(candPreset)) {
+          actionType = 'ingest_preset';
+          payload = candPreset;
+        }
       } else if (rawGap.actionType === 'review_lead') {
         const candLead = rawGap.relatedNodeOrEdgeId?.trim() || '';
-        if (candLead && activeDashedLeadIds.includes(candLead)) { actionType = 'review_lead'; payload = candLead; }
-        else if (activeDashedLeadIds.length > 0) { actionType = 'review_lead'; payload = activeDashedLeadIds[0]!; }
+        if (candLead && activeDashedLeadIds.includes(candLead)) {
+          actionType = 'review_lead';
+          payload = candLead;
+        } else if (activeDashedLeadIds.length > 0) {
+          actionType = 'review_lead';
+          payload = activeDashedLeadIds[0]!;
+        }
       }
 
       const dedupKey = `${actionType}|${payload}|${normalizeTextKey(label)}`;
@@ -539,16 +542,31 @@ export async function runEpistemicAuditor(
       if (stagedPresetSources.length > 0) {
         const p = stagedPresetSources[0]!;
         const presetId = (p.presetId || p.id).trim();
-        validatedGaps.push({ id: `gap-${projHash}-preset-${shortHash(presetId, 5)}`, label: `Ingest Staged Field Evidence (${p.title})`, detail: p.summary || 'Corroborate isolated claims and broken causal links.', actionType: 'ingest_preset', payload: presetId });
+        validatedGaps.push({
+          id: `gap-${projHash}-preset-${shortHash(presetId, 5)}`,
+          label: `Ingest Staged Field Evidence (${p.title})`,
+          detail: p.summary || 'Corroborate isolated claims and broken causal links.', actionType: 'ingest_preset', payload: presetId,
+        });
       } else if (finalIsolatedIds.length > 0 || finalBrokenChains.length > 0) {
         const isolatedNames = finalIsolatedIds.slice(0, 2).map((nid) => governed.canonicalNodes.find((n) => n.id === nid)?.canonicalName ?? nid).join(', ');
-        validatedGaps.push({ id: `gap-${projHash}-corroborate`, label: 'Collect Corroborating Field Source', detail: isolatedNames ? `Single-source entities (${isolatedNames}) lack independent cross-modal corroboration.` : finalBrokenChains[0]!, actionType: 'open_add_source', payload: 'modal' });
+        validatedGaps.push({
+          id: `gap-${projHash}-corroborate`, label: 'Collect Corroborating Field Source',
+          detail: isolatedNames ? `Single-source entities (${isolatedNames}) lack independent cross-modal corroboration.` : finalBrokenChains[0]!,
+          actionType: 'open_add_source', payload: 'modal',
+        });
       } else if (activeDashedLeadIds.length > 0) {
-        validatedGaps.push({ id: `gap-${projHash}-review-lead`, label: 'Inspect Inferred Epistemic Lead', detail: 'Review cross-source tension/hypothesis lead in Graph Studio.', actionType: 'review_lead', payload: activeDashedLeadIds[0]! });
+        validatedGaps.push({
+          id: `gap-${projHash}-review-lead`, label: 'Inspect Inferred Epistemic Lead',
+          detail: 'Review cross-source tension/hypothesis lead in Graph Studio.', actionType: 'review_lead', payload: activeDashedLeadIds[0]!,
+        });
       }
     }
 
-    await logRun('succeeded', { prompt: input.prompt ?? null, focusItemId: input.focusItemId ?? null, focusedSliceCount: focusedSlices.length }, { tensionsInferred, hypothesesInferred, isolatedCount: finalIsolatedIds.length, gapCount: validatedGaps.length });
+    await logRun(
+      'succeeded',
+      { prompt: input.prompt ?? null, focusItemId: input.focusItemId ?? null, focusedSliceCount: focusedSlices.length },
+      { tensionsInferred, hypothesesInferred, isolatedCount: finalIsolatedIds.length, gapCount: validatedGaps.length },
+    );
 
     const pageSummary = input.readOnly
       ? `Reviewed the available evidence and identified ${validatedGaps.length} field evidence gap(s).`

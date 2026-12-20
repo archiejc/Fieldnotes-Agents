@@ -96,7 +96,12 @@ export function renderArtifactMarkdown(artifact: GeneratedArtifact, ctx: ActiveS
     for (const eid of sec.citedEdgeIds) {
       const edge = edgeMap.get(eid);
       if (!edge) continue;
-      const refs = edge.sliceIds.map((sid) => { const sl = sliceMap.get(sid); return sl ? `${sl.id} (${sl.locator})` : sid; }).join(', ');
+      const refs = edge.sliceIds
+        .map((sid) => {
+          const sl = sliceMap.get(sid);
+          return sl ? `${sl.id} (${sl.locator})` : sid;
+        })
+        .join(', ');
       traceLines.push(`- **${edge.id}** [${edge.edgeNature ?? 'observed'}]: ${edge.fromName} \`${edge.relationName}\` ${edge.toName}${refs ? ` — *${refs}*` : ''}`);
     }
     const nodeNames = sec.citedNodeIds.filter((nid) => nodeMap.has(nid)).map((nid) => nodeMap.get(nid)!.name);

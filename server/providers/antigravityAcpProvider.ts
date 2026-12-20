@@ -98,10 +98,21 @@ const AGY_NEGATIVE_PHRASE_RE =
   /\b(?:not|no\s+longer|never)\s+(?:currently\s+|yet\s+|presently\s+)?(?:logged|signed)\s+in\b|\bnot\s+(?:currently\s+|yet\s+|presently\s+)?authenticated\b|\b(?:signed|logged)\s+out\b/i;
 const AGY_AUTH_KV_LINE_RE = /^\s*[-*\u2022]?\s*["']?([A-Za-z][A-Za-z_ ]*?)["']?\s*[:=]\s*(.*?)\s*$/;
 
-const AGY_AUTH_STATE_KEYS = new Set(['loggedin', 'isloggedin', 'signedin', 'issignedin', 'authenticated', 'isauthenticated', 'activesession', 'session', 'auth', 'authentication', 'authstatus', 'login', 'loginstatus']);
+const AGY_AUTH_STATE_KEYS = new Set([
+  'loggedin', 'isloggedin', 'signedin', 'issignedin', 'authenticated',
+  'isauthenticated', 'activesession', 'session', 'auth', 'authentication',
+  'authstatus', 'login', 'loginstatus',
+]);
 const AGY_AUTH_IDENTITY_KEYS = new Set(['account', 'activeaccount', 'user', 'username', 'email', 'identity']);
-const AGY_NEGATIVE_VALUES = new Set(['', 'no', 'none', 'null', 'nil', 'undefined', 'false', '0', 'n/a', 'na', 'unknown', 'empty', 'unauthenticated', 'unauthorized', 'inactive', 'expired', 'absent', 'missing', 'off', 'anonymous']);
-const AGY_POSITIVE_VALUES = new Set(['yes', 'true', '1', 'ok', 'active', 'valid', 'authenticated', 'logged in', 'logged_in', 'signed in']);
+const AGY_NEGATIVE_VALUES = new Set([
+  '', 'no', 'none', 'null', 'nil', 'undefined', 'false', '0', 'n/a', 'na',
+  'unknown', 'empty', 'unauthenticated', 'unauthorized', 'inactive',
+  'expired', 'absent', 'missing', 'off', 'anonymous',
+]);
+const AGY_POSITIVE_VALUES = new Set([
+  'yes', 'true', '1', 'ok', 'active', 'valid', 'authenticated',
+  'logged in', 'logged_in', 'signed in',
+]);
 
 function normalizeAgyAuthValue(raw: string): string {
   let v = raw.trim();
@@ -391,15 +402,24 @@ const AGY_SUGGESTION_RE = /^\s*(?:try|see|use|hint|help|did\s+you\s+mean|maybe|r
 function rpcMessageRejectsCustomizationsOption(rawRpcMessage: string): boolean {
   let inHelpBlock = false;
   for (const rawLine of stripProbeAnsi(rawRpcMessage).split('\n')) {
-    if (!rawLine.trim()) { inHelpBlock = false; continue; }
+    if (!rawLine.trim()) {
+      inHelpBlock = false;
+      continue;
+    }
     const indented = /^\s+/.test(rawLine);
-    if (AGY_HELP_HEADING_RE.test(rawLine)) { inHelpBlock = true; continue; }
+    if (AGY_HELP_HEADING_RE.test(rawLine)) {
+      inHelpBlock = true;
+      continue;
+    }
     if (indented && inHelpBlock) continue;
     if (!indented) inHelpBlock = false;
     if (AGY_SUGGESTION_RE.test(rawLine)) inHelpBlock = true;
     let line = rawLine;
     const tail = AGY_INLINE_HELP_TAIL_RE.exec(line);
-    if (tail) { line = line.slice(0, tail.index); inHelpBlock = true; }
+    if (tail) {
+      line = line.slice(0, tail.index);
+      inHelpBlock = true;
+    }
     for (const rawClause of line.split(/;|\.(?=\s|$)/)) {
       const clause = rawClause.replace(/\[[^\]]*\]/g, ' ').trim();
       if (!clause || AGY_HELP_HEADING_RE.test(clause) || AGY_SUGGESTION_RE.test(clause) || !AGY_CUSTOMIZATIONS_OPTION_RE.test(clause)) continue;
@@ -578,10 +598,24 @@ export class AntigravityAcpProviderAdapter {
     const session = new AcpStdioSession(agyBin, ['acp', ...extraAcpArgs], turnTempDir, childEnv, (method, params) => {
       acc.handleUpdate(method, params, (kind, update) => {
         if (kind === 'tool_call' || kind === 'tool_call_update') {
-          const toolName = (typeof update.toolName === 'string' && update.toolName) || (typeof update.title === 'string' && update.title) || (typeof update.toolCallId === 'string' && update.toolCallId) || 'fieldnotes_tool';
-          input.onToolUpdate?.({ toolName, status: typeof update.status === 'string' ? update.status : 'running', title: typeof update.title === 'string' ? update.title : undefined });
+          const toolName =
+            (typeof update.toolName === 'string' && update.toolName)
+            || (typeof update.title === 'string' && update.title)
+            || (typeof update.toolCallId === 'string' && update.toolCallId)
+            || 'fieldnotes_tool';
+          input.onToolUpdate?.({
+            toolName,
+            status: typeof update.status === 'string' ? update.status : 'running',
+            title: typeof update.title === 'string' ? update.title : undefined,
+          });
         } else if (kind === 'plan' && Array.isArray(update.entries)) {
-          const steps = update.entries.map((e) => (e && typeof e === 'object' && typeof (e as { content?: unknown }).content === 'string' ? (e as { content: string }).content : '')).filter(Boolean);
+          const steps = update.entries
+            .map((e) =>
+              e && typeof e === 'object' && typeof (e as { content?: unknown }).content === 'string'
+                ? (e as { content: string }).content
+                : '',
+            )
+            .filter(Boolean);
           if (steps.length) input.onPlanUpdate?.(steps);
         }
       });
@@ -590,7 +624,12 @@ export class AntigravityAcpProviderAdapter {
     try {
       let initRes: Record<string, unknown> | undefined;
       try {
-        initRes = (await session.request('initialize', { protocolVersion: 1, clientInfo: { name: 'fieldnotes-studio', version: '1.0.0' }, clientCapabilities: {} }, 15_000, input.signal)) as Record<string, unknown> | undefined;
+        initRes = (await session.request(
+          'initialize',
+          { protocolVersion: 1, clientInfo: { name: 'fieldnotes-studio', version: '1.0.0' }, clientCapabilities: {} },
+          15_000,
+          input.signal,
+        )) as Record<string, unknown> | undefined;
       } catch (initErr) {
         if (initErr instanceof Error && initErr.name !== 'AbortError' && /exited unexpectedly/i.test(initErr.message)) {
           (initErr as { preInitializeExit?: boolean }).preInitializeExit = true;
@@ -611,7 +650,12 @@ export class AntigravityAcpProviderAdapter {
         normalizeExplicitAcpModelRequest(input.modelId) ??
         normalizeExplicitAcpModelRequest(effectiveSlot === 'fast_extract' ? envSource.FIELDNOTES_AGY_FAST_MODEL : effectiveSlot === 'deep_reasoning' ? envSource.FIELDNOTES_AGY_DEEP_MODEL : undefined);
 
-      const newSessionRes = (await session.request('session/new', { cwd: input.cwd || turnTempDir, mcpServers: input.mcpServers ?? [], ...(explicitRequested ? { model: explicitRequested } : {}) }, 20_000, input.signal)) as Record<string, unknown> | undefined;
+      const newSessionRes = (await session.request(
+        'session/new',
+        { cwd: input.cwd || turnTempDir, mcpServers: input.mcpServers ?? [], ...(explicitRequested ? { model: explicitRequested } : {}) },
+        20_000,
+        input.signal,
+      )) as Record<string, unknown> | undefined;
       const sessionId = typeof newSessionRes?.sessionId === 'string' ? newSessionRes.sessionId : 'acp-session-1';
 
       const requestOptional = (method: string, params: Record<string, unknown>) =>
@@ -682,13 +726,18 @@ export class AntigravityAcpProviderAdapter {
     opts?: { signal?: AbortSignal },
   ): Promise<T> {
     const runtimeSlot = assertTextOnlyStructuredInput('Antigravity ACP', ANTIGRAVITY_ELIGIBLE_SLOTS, input);
+    const prompt = [
+      input.userPrompt.trim(),
+      `Return ONLY a single valid JSON object matching schema "${input.schemaName}":`,
+      JSON.stringify(zodToStrictJsonSchema(input.outputSchema)),
+    ].filter(Boolean).join('\n\n');
     const turnRes = await this.runAgentTurn({
       modelId: modelId.trim() || undefined,
       slot: runtimeSlot,
       disableDefaultCustomizations: true,
       signal: opts?.signal ?? input.signal,
       systemInstruction: input.systemInstruction.trim(),
-      userPrompt: [input.userPrompt.trim(), `Return ONLY a single valid JSON object matching schema "${input.schemaName}":`, JSON.stringify(zodToStrictJsonSchema(input.outputSchema))].filter(Boolean).join('\n\n'),
+      userPrompt: prompt,
       mcpServers: [],
     });
     return input.outputSchema.parse(extractJsonPayload(turnRes.replyText));
@@ -707,10 +756,27 @@ export class AntigravityAcpProviderAdapter {
     }
     const status = await this.getStatus();
     if (!status.installed || !status.acpSupported) {
-      return buildTestResponse({ ...base, ok: false, message: status.statusText, errorKind: 'network_unreachable', serviceReachable: false, effectiveModel: null, catalogModels: [], detectedModels: [] });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: status.statusText,
+        errorKind: 'network_unreachable',
+        serviceReachable: false,
+        effectiveModel: null,
+        catalogModels: [],
+        detectedModels: [],
+      });
     }
     if (!status.loggedIn) {
-      return buildTestResponse({ ...base, ok: false, message: `${status.statusText} (${status.loginHint})`, error: status.statusText, errorKind: 'cli_not_logged_in', serviceReachable: true, effectiveModel: null });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: `${status.statusText} (${status.loginHint})`,
+        error: status.statusText,
+        errorKind: 'cli_not_logged_in',
+        serviceReachable: true,
+        effectiveModel: null,
+      });
     }
 
     try {

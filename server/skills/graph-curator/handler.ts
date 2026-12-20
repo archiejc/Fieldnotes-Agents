@@ -5,24 +5,9 @@ import { deriveKnowledgeGraph, isMentionInFocusedSlice, type StudioState } from 
 import * as schema from '../../db/schema';
 import { hydrateWorkspaceState, ProjectNotFoundError, recordUserGraphOverride } from '../../db/workspaceHydrator';
 import { resolveSkillMarkdownPath } from '../../runtimePaths';
-import {
-  buildEntityOrRelationAliasIndex,
-  bumpProjectUiState,
-  deterministicSlug,
-  normalizeTextKey,
-  recordSkillRun,
-  shortHash,
-  type DbOrTx,
-} from '../shared';
+import { buildEntityOrRelationAliasIndex, bumpProjectUiState, deterministicSlug, normalizeTextKey, recordSkillRun, shortHash, type DbOrTx } from '../shared';
 import { loadSkillMarkdown, ModelNotConfiguredError, type SkillExecutionContext, type SkillModule } from '../types';
-import {
-  GraphCuratorInputSchema,
-  GraphCuratorOutputSchema,
-  GraphGovernanceLlmSchema,
-  type GraphCuratorInput,
-  type GraphCuratorOutput,
-  type LlmGovernanceOperation,
-} from './schema';
+import { GraphCuratorInputSchema, GraphCuratorOutputSchema, GraphGovernanceLlmSchema, type GraphCuratorInput, type GraphCuratorOutput, type LlmGovernanceOperation } from './schema';
 
 export const SKILL_MD_PATH = resolveSkillMarkdownPath('graph-curator', import.meta.url);
 const normalizeBare = normalizeTextKey;
@@ -260,7 +245,10 @@ function resolveGovernedEdge(params: {
       for (const raw of [node.canonicalName, ...(node.aliases ?? [])]) {
         const lower = raw.normalize('NFKC').trim().toLowerCase();
         if (lower.length < 3) continue;
-        if (containsBoundedAlnumPhrase(normCue, lower)) { exact = true; break; }
+        if (containsBoundedAlnumPhrase(normCue, lower)) {
+      exact = true;
+      break;
+    }
         if (lower.split(/[^a-z0-9\u4e00-\u9fff]+/).filter((t) => t.length >= 4).some((t) => !GENERIC_NODE_STOP_WORDS.has(t) && containsBoundedAlnumPhrase(normCue, t))) token = true;
       }
       if (exact) exactIds.add(node.id);
@@ -335,8 +323,15 @@ type ValidatedAction =
   | { kind: 'retype_node'; targetNodeId: string; newEntityTypeId: string; newEntityTypeName: string; reason: string }
   | { kind: 'delete_node'; targetNodeId: string; targetNodeName: string; reason: string }
   | { kind: 'delete_edge'; targetEdgeId: string; fromNodeId: string; relationTypeId: string; toNodeId: string; reason: string }
-  | { kind: 'set_edge_nature'; targetEdgeId: string; fromNodeId: string; relationTypeId: string; toNodeId: string; edgeNature: EdgeNature; status: VerificationStatus; evidenceNote: string | null; judgmentReason: string | null; reason: string }
-  | { kind: 'add_edge'; targetEdgeId: string; fromNodeId: string; toNodeId: string; relationTypeId: string; mintNewRelationType: RelationTypeForGovernance | null; edgeNature: EdgeNature; status: VerificationStatus; evidenceNote: string; sliceIds: string[]; sourceIds: string[]; reason: string };
+  | {
+    kind: 'set_edge_nature'; targetEdgeId: string; fromNodeId: string; relationTypeId: string; toNodeId: string;
+    edgeNature: EdgeNature; status: VerificationStatus; evidenceNote: string | null; judgmentReason: string | null; reason: string;
+  }
+  | {
+    kind: 'add_edge'; targetEdgeId: string; fromNodeId: string; toNodeId: string; relationTypeId: string;
+    mintNewRelationType: RelationTypeForGovernance | null; edgeNature: EdgeNature; status: VerificationStatus;
+    evidenceNote: string; sliceIds: string[]; sourceIds: string[]; reason: string;
+  };
 
 const formatAmbiguousNodes = (cands: CanonicalNodeMeta[]) => cands.map((c) => `"${c.canonicalName}" [${c.id}]`).join(', ');
 const formatAmbiguousEdges = (cands: RelationTriple[]) => cands.map((e) => `[${e.id}] ${e.fromNodeId} -> ${e.toNodeId}`).join(', ');
@@ -394,7 +389,12 @@ function validateGovernanceOps(params: {
         if (rawAbsRow) {
           if (mergedInOp.has(rawAbsRow.id) || queuedAbsorbed.has(rawAbsRow.id)) continue;
           const ex = survivingNodesMap.get(rawAbsRow.id);
-          absorbedMeta = ex ? { ...ex, aliases: [...(ex.aliases ?? [])] } : { id: rawAbsRow.id, canonicalName: rawAbsRow.canonicalName, primaryTypeId: rawAbsRow.primaryTypeId, aliases: [...(rawAbsRow.aliases ?? [])], layoutX: rawAbsRow.layoutX, layoutY: rawAbsRow.layoutY };
+          absorbedMeta = ex
+            ? { ...ex, aliases: [...(ex.aliases ?? [])] }
+            : {
+              id: rawAbsRow.id, canonicalName: rawAbsRow.canonicalName, primaryTypeId: rawAbsRow.primaryTypeId,
+              aliases: [...(rawAbsRow.aliases ?? [])], layoutX: rawAbsRow.layoutX, layoutY: rawAbsRow.layoutY,
+            };
         } else {
           const absOut = resolveSurvivingNode(absRef, getSurviving(), selectedItemId);
           if (absOut.kind === 'ambiguous') return fail(`Ambiguous source node "${absRef}": matches ${formatAmbiguousNodes(absOut.candidates)}.`);
@@ -431,12 +431,20 @@ function validateGovernanceOps(params: {
         let survMeta = survivingNodesMap.get(rootId);
         if (!survMeta) {
           const rawRoot = rawNodeById.get(rootId)!;
-          survMeta = { id: rawRoot.id, canonicalName: rawRoot.canonicalName, primaryTypeId: rawRoot.primaryTypeId, aliases: [...(rawRoot.aliases ?? [])], layoutX: rawRoot.layoutX, layoutY: rawRoot.layoutY };
+          survMeta = {
+            id: rawRoot.id, canonicalName: rawRoot.canonicalName, primaryTypeId: rawRoot.primaryTypeId,
+            aliases: [...(rawRoot.aliases ?? [])], layoutX: rawRoot.layoutX, layoutY: rawRoot.layoutY,
+          };
           survivingNodesMap.set(rootId, survMeta);
         }
         mergedIntoChain.set(absorbedMeta.id, rootId);
         const finalName = op.newName?.trim() || survMeta.canonicalName;
-        const aliasSet = new Set<string>([...(survMeta.aliases ?? []), absorbedMeta.canonicalName, ...(absorbedMeta.aliases ?? []), ...(finalName !== survMeta.canonicalName ? [survMeta.canonicalName] : [])]);
+        const aliasSet = new Set<string>([
+          ...(survMeta.aliases ?? []),
+          absorbedMeta.canonicalName,
+          ...(absorbedMeta.aliases ?? []),
+          ...(finalName !== survMeta.canonicalName ? [survMeta.canonicalName] : []),
+        ]);
         aliasSet.delete(finalName);
         const mergedAliases = Array.from(aliasSet).filter(Boolean);
         survMeta.canonicalName = finalName;
@@ -495,7 +503,9 @@ function validateGovernanceOps(params: {
       const toOut = resolveSurvivingNode(op.toNodeRef, currentNodes, selectedItemId);
       if (fromOut.kind === 'ambiguous') return fail(`Ambiguous source node "${op.fromNodeRef}": matches ${formatAmbiguousNodes(fromOut.candidates)}.`);
       if (toOut.kind === 'ambiguous') return fail(`Ambiguous target node "${op.toNodeRef}": matches ${formatAmbiguousNodes(toOut.candidates)}.`);
-      if (fromOut.kind === 'not_found' || toOut.kind === 'not_found') return fail(`Could not resolve both endpoint nodes ("${op.fromNodeRef ?? '?'}" -> "${op.toNodeRef ?? '?'}") for adding a relation.`);
+      if (fromOut.kind === 'not_found' || toOut.kind === 'not_found') {
+        return fail(`Could not resolve both endpoint nodes ("${op.fromNodeRef ?? '?'}" -> "${op.toNodeRef ?? '?'}") for adding a relation.`);
+      }
       if (fromOut.node.id === toOut.node.id) return fail(`Cannot add a self-loop relation on "${fromOut.node.canonicalName}".`);
       const relRef = op.relationTypeRef?.trim();
       if (!relRef) return fail('Please specify the relation type to connect the two entities.');
@@ -560,46 +570,43 @@ function validateGovernanceOps(params: {
 // --- Transaction Persistence Helpers ---
 
 async function writeOverrideForAction(tx: DbOrTx, projectId: string, act: ValidatedAction): Promise<UserGraphOverrideRecord> {
+  const record = (fields: Omit<Parameters<typeof recordUserGraphOverride>[1], 'projectId' | 'reason'>) =>
+    recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], { projectId, reason: act.reason, ...fields });
   if (act.kind === 'merge_node') {
-    return recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], {
-      projectId, overrideKind: 'merge_node', targetNodeId: act.absorbedId, mergedIntoNodeId: act.survivorId,
-      payload: { aliases: act.mergedAliases, ...(act.finalSurvivorName ? { newName: act.finalSurvivorName } : {}) }, reason: act.reason,
+    return record({
+      overrideKind: 'merge_node', targetNodeId: act.absorbedId, mergedIntoNodeId: act.survivorId,
+      payload: { aliases: act.mergedAliases, ...(act.finalSurvivorName ? { newName: act.finalSurvivorName } : {}) },
     });
   }
   if (act.kind === 'rename_node') {
-    return recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], {
-      projectId, overrideKind: 'rename_node', targetNodeId: act.targetNodeId, payload: { newName: act.newName, aliases: act.updatedAliases }, reason: act.reason,
-    });
+    return record({ overrideKind: 'rename_node', targetNodeId: act.targetNodeId, payload: { newName: act.newName, aliases: act.updatedAliases } });
   }
   if (act.kind === 'retype_node') {
-    return recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], {
-      projectId, overrideKind: 'retype_node', targetNodeId: act.targetNodeId, payload: { newEntityTypeId: act.newEntityTypeId }, reason: act.reason,
-    });
+    return record({ overrideKind: 'retype_node', targetNodeId: act.targetNodeId, payload: { newEntityTypeId: act.newEntityTypeId } });
   }
   if (act.kind === 'delete_node') {
-    return recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], {
-      projectId, overrideKind: 'delete_node', targetNodeId: act.targetNodeId, reason: act.reason,
-    });
+    return record({ overrideKind: 'delete_node', targetNodeId: act.targetNodeId });
   }
+  const edgeBase = { targetEdgeId: act.targetEdgeId, fromNodeId: act.fromNodeId, relationTypeId: act.relationTypeId, toNodeId: act.toNodeId };
   if (act.kind === 'delete_edge') {
-    return recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], {
-      projectId, overrideKind: 'delete_edge', targetEdgeId: act.targetEdgeId, fromNodeId: act.fromNodeId,
-      relationTypeId: act.relationTypeId, toNodeId: act.toNodeId, reason: act.reason,
-    });
+    return record({ overrideKind: 'delete_edge', ...edgeBase });
   }
   if (act.kind === 'set_edge_nature') {
-    return recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], {
-      projectId, overrideKind: 'set_edge_nature', targetEdgeId: act.targetEdgeId, fromNodeId: act.fromNodeId,
-      relationTypeId: act.relationTypeId, toNodeId: act.toNodeId,
-      payload: { edgeNature: act.edgeNature, status: act.status, ...(act.evidenceNote ? { evidenceNote: act.evidenceNote } : {}), ...(act.judgmentReason ? { judgmentReason: act.judgmentReason } : {}) },
-      reason: act.reason,
+    return record({
+      overrideKind: 'set_edge_nature', ...edgeBase,
+      payload: {
+        edgeNature: act.edgeNature, status: act.status,
+        ...(act.evidenceNote ? { evidenceNote: act.evidenceNote } : {}),
+        ...(act.judgmentReason ? { judgmentReason: act.judgmentReason } : {}),
+      },
     });
   }
-  return recordUserGraphOverride(tx as Parameters<typeof recordUserGraphOverride>[0], {
-    projectId, overrideKind: 'add_edge', targetEdgeId: act.targetEdgeId, fromNodeId: act.fromNodeId,
-    relationTypeId: act.relationTypeId, toNodeId: act.toNodeId,
-    payload: { edgeNature: act.edgeNature, status: act.status, evidenceNote: act.evidenceNote, sliceIds: act.sliceIds, sourceIds: act.sourceIds, confidence: 1.0 },
-    reason: act.reason,
+  return record({
+    overrideKind: 'add_edge', ...edgeBase,
+    payload: {
+      edgeNature: act.edgeNature, status: act.status, evidenceNote: act.evidenceNote,
+      sliceIds: act.sliceIds, sourceIds: act.sourceIds, confidence: 1.0,
+    },
   });
 }
 
@@ -620,8 +627,7 @@ async function ensureLensMembership(tx: DbOrTx, projectId: string, projHash: str
     id: `ltm-${projHash}-${activeLens.slug}-${memberKind === 'entity' ? 'ent' : 'rel'}-${shortHash(`${typeId}-${Date.now()}`, 6)}`,
     projectId, lensId: activeLens.id, memberKind,
     entityTypeId: memberKind === 'entity' ? typeId : null,
-    relationTypeId: memberKind === 'relation' ? typeId : null,
-    overrideName: null, overrideLabel: null, overrideDescription: null, overrideExamples: null, sortOrder: 99,
+    relationTypeId: memberKind === 'relation' ? typeId : null, overrideName: null, overrideLabel: null, overrideDescription: null, overrideExamples: null, sortOrder: 99,
   });
 }
 
@@ -669,7 +675,9 @@ async function applyActionToBaseGraph(params: {
       else if (nf !== t.fromNodeId || nt !== t.toNodeId) await tx.update(schema.relationTriples).set({ fromNodeId: nf, toNodeId: nt, updatedAt: now }).where(eq(schema.relationTriples.id, t.id));
     }
     // Deduplicate parallel active non-staged triples after endpoint rewrite
-    const rewritten = await tx.select().from(schema.relationTriples).where(and(eq(schema.relationTriples.projectId, projectId), eq(schema.relationTriples.active, true), eq(schema.relationTriples.isStagedPreset, false)));
+    const rewritten = await tx.select().from(schema.relationTriples).where(
+      and(eq(schema.relationTriples.projectId, projectId), eq(schema.relationTriples.active, true), eq(schema.relationTriples.isStagedPreset, false)),
+    );
     const groups = new Map<string, typeof rewritten>();
     for (const t of rewritten) { const k = `${t.fromNodeId}|${t.relationTypeId}|${t.toNodeId}`; groups.set(k, [...(groups.get(k) ?? []), t]); }
     for (const g of groups.values()) {
@@ -680,7 +688,9 @@ async function applyActionToBaseGraph(params: {
       for (const loser of losers) {
         const loserSlices = await tx.select().from(schema.tripleSlices).where(eq(schema.tripleSlices.tripleId, loser.id));
         for (const ls of loserSlices) {
-          await tx.insert(schema.tripleSlices).values({ id: `ts-${winner!.id}-${ls.sliceId}`, projectId, tripleId: winner!.id, sliceId: ls.sliceId, sourceId: ls.sourceId, sortOrder: ls.sortOrder }).onConflictDoNothing();
+          await tx.insert(schema.tripleSlices).values({
+            id: `ts-${winner!.id}-${ls.sliceId}`, projectId, tripleId: winner!.id, sliceId: ls.sliceId, sourceId: ls.sourceId, sortOrder: ls.sortOrder,
+          }).onConflictDoNothing();
         }
         await tx.update(schema.relationTriples).set({ active: false, updatedAt: now }).where(eq(schema.relationTriples.id, loser.id));
       }
@@ -689,13 +699,15 @@ async function applyActionToBaseGraph(params: {
   }
   if (act.kind === 'rename_node') {
     await tx.update(schema.canonicalNodes).set({ canonicalName: act.newName, aliases: act.updatedAliases, updatedAt: now }).where(eq(schema.canonicalNodes.id, act.targetNodeId));
-    await tx.update(schema.entityMentions).set({ canonicalName: act.newName, updatedAt: now }).where(and(eq(schema.entityMentions.projectId, projectId), eq(schema.entityMentions.canonicalNodeId, act.targetNodeId)));
+    await tx.update(schema.entityMentions).set({ canonicalName: act.newName, updatedAt: now })
+      .where(and(eq(schema.entityMentions.projectId, projectId), eq(schema.entityMentions.canonicalNodeId, act.targetNodeId)));
     return act.targetNodeId;
   }
   if (act.kind === 'retype_node') {
     await ensureLensMembership(tx, projectId, projHash, activeLens, 'entity', act.newEntityTypeId);
     await tx.update(schema.canonicalNodes).set({ primaryTypeId: act.newEntityTypeId, updatedAt: now }).where(eq(schema.canonicalNodes.id, act.targetNodeId));
-    await tx.update(schema.entityMentions).set({ entityTypeId: act.newEntityTypeId, updatedAt: now }).where(and(eq(schema.entityMentions.projectId, projectId), eq(schema.entityMentions.canonicalNodeId, act.targetNodeId)));
+    await tx.update(schema.entityMentions).set({ entityTypeId: act.newEntityTypeId, updatedAt: now })
+      .where(and(eq(schema.entityMentions.projectId, projectId), eq(schema.entityMentions.canonicalNodeId, act.targetNodeId)));
     return act.targetNodeId;
   }
   if (act.kind === 'delete_node') {
@@ -728,7 +740,11 @@ async function applyActionToBaseGraph(params: {
   });
   for (let i = 0; i < act.sliceIds.length; i++) {
     const sid = act.sliceIds[i]!, srcId = params.sliceSourceMap.get(sid) ?? act.sourceIds[0];
-    if (srcId) await tx.insert(schema.tripleSlices).values({ id: `ts-${act.targetEdgeId}-${sid}`, projectId, tripleId: act.targetEdgeId, sliceId: sid, sourceId: srcId, sortOrder: i }).onConflictDoNothing();
+    if (srcId) {
+      await tx.insert(schema.tripleSlices).values({
+        id: `ts-${act.targetEdgeId}-${sid}`, projectId, tripleId: act.targetEdgeId, sliceId: sid, sourceId: srcId, sortOrder: i,
+      }).onConflictDoNothing();
+    }
   }
   if (act.edgeNature === 'observed') await verifySuggestedEndpointMentions(tx, projectId, [act.fromNodeId, act.toNodeId], now);
   return act.targetEdgeId;
@@ -760,7 +776,8 @@ export async function runGraphCurator(rawInput: GraphCuratorInput, ctx: SkillExe
     const [allRawNodes, poolEntityTypes, poolRelationTypes, allLenses, allMemberships] = await Promise.all([
       ctx.db.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, pid)).orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
       ctx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, pid)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
-      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid)).orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
+      ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid))
+        .orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
       ctx.db.select().from(schema.ontologyLenses).where(eq(schema.ontologyLenses.projectId, pid)).orderBy(asc(schema.ontologyLenses.sortOrder), asc(schema.ontologyLenses.id)),
       ctx.db.select().from(schema.lensTypeMemberships).where(eq(schema.lensTypeMemberships.projectId, pid)).orderBy(asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
     ]);
@@ -792,7 +809,9 @@ export async function runGraphCurator(rawInput: GraphCuratorInput, ctx: SkillExe
     const survivingNodesMap = new Map<string, CanonicalNodeMeta>((hydrated.canonicalNodes ?? []).map((cn) => [cn.id, { ...cn, aliases: [...(cn.aliases ?? [])] }]));
     for (const gn of deriveKnowledgeGraph(hydrated, true).nodes) {
       if (!survivingNodesMap.has(gn.id)) {
-        survivingNodesMap.set(gn.id, { id: gn.id, canonicalName: gn.name, primaryTypeId: gn.entityTypeId, aliases: gn.aliases ? [...gn.aliases] : [], layoutX: gn.layoutX ?? 470, layoutY: gn.layoutY ?? 250 });
+        survivingNodesMap.set(gn.id, {
+          id: gn.id, canonicalName: gn.name, primaryTypeId: gn.entityTypeId, aliases: gn.aliases ? [...gn.aliases] : [], layoutX: gn.layoutX ?? 470, layoutY: gn.layoutY ?? 250,
+        });
       }
     }
     const survivingNodes = Array.from(survivingNodesMap.values());
@@ -815,7 +834,11 @@ export async function runGraphCurator(rawInput: GraphCuratorInput, ctx: SkillExe
     } else {
       ctx.emitStep?.('Compiling researcher natural-language governance instruction…');
       const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
-      const lensNotes = (hydrated.lenses ?? []).map((l) => `- Lens [${l.id}] (${l.name}): entities=[${l.entityTypes.map((e) => `${e.id}:"${e.name}"`).join(', ')}], relations=[${l.relationTypes.map((r) => `${r.id}:"${r.name}"/"${r.label}"`).join(', ')}]`);
+      const lensNotes = (hydrated.lenses ?? []).map((l) => {
+        const ents = l.entityTypes.map((e) => `${e.id}:"${e.name}"`).join(', ');
+        const rels = l.relationTypes.map((r) => `${r.id}:"${r.name}"/"${r.label}"`).join(', ');
+        return `- Lens [${l.id}] (${l.name}): entities=[${ents}], relations=[${rels}]`;
+      });
       const govPrompt = [
         `Project: ${project.title} (activeLens=${hydrated.activeLensId ?? hydrated.activeLens})`,
         `Selected Graph Item ID: ${selectedItemId ?? 'null'}`,
@@ -826,17 +849,20 @@ export async function runGraphCurator(rawInput: GraphCuratorInput, ctx: SkillExe
         `All Raw Nodes Including Previously Merged (${allRawNodes.length}):`,
         ...allRawNodes.filter((r) => r.mergedIntoId !== null).map((r) => `- [${r.id}] "${r.canonicalName}" (mergedInto=${r.mergedIntoId})`), '',
         `Governed Active Edges (${hydrated.relations.length}):`,
-        ...hydrated.relations.map((r) => `- [${r.id}] (${r.edgeNature ?? 'observed'}, ${r.status}): ${r.fromNodeId} -[${r.relationTypeId}:${poolRelationTypes.find((x) => x.id === r.relationTypeId)?.name ?? r.relationTypeId}]-> ${r.toNodeId} | slices=[${r.sliceIds.join(', ')}] | ${r.evidenceNote}`), '',
+        ...hydrated.relations.map((r) => {
+          const rName = poolRelationTypes.find((x) => x.id === r.relationTypeId)?.name ?? r.relationTypeId;
+          return `- [${r.id}] (${r.edgeNature ?? 'observed'}, ${r.status}): ${r.fromNodeId} -[${r.relationTypeId}:${rName}]-> ${r.toNodeId} | slices=[${r.sliceIds.join(', ')}] | ${r.evidenceNote}`;
+        }), '',
         `Shared Entity Types: ${poolEntityTypes.map((e) => `${e.id}:"${e.name}"`).join(', ')}`,
         `Shared Relation Types: ${poolRelationTypes.map((r) => `${r.id}:"${r.name}" (${r.fromTypeId}->${r.toTypeId})`).join(', ')}`,
         ...(lensNotes.length > 0 ? ['Per-Lens Display Names:', ...lensNotes] : []),
       ].filter((l): l is string => l !== null).join('\n');
 
       const llmRes = await ctx.modelRouter.generateStructured({
-        slot: 'fast_extract', schemaName: 'graph_governance_plan', outputSchema: GraphGovernanceLlmSchema,
-        systemInstruction: skillDoc.body, userPrompt: govPrompt,
+        slot: 'fast_extract', schemaName: 'graph_governance_plan', outputSchema: GraphGovernanceLlmSchema, systemInstruction: skillDoc.body, userPrompt: govPrompt,
       });
-      rawProviderId = llmRes.providerId; usedModelId = llmRes.modelId;
+      rawProviderId = llmRes.providerId;
+      usedModelId = llmRes.modelId;
       llmNeedsClarification = llmRes.data.needsClarification;
       llmClarificationQuestion = llmRes.data.clarificationQuestion;
       llmReplyText = llmRes.data.replyText;
@@ -923,12 +949,7 @@ export async function runGraphCurator(rawInput: GraphCuratorInput, ctx: SkillExe
 }
 
 export const graphCuratorSkill: SkillModule<GraphCuratorInput, GraphCuratorOutput> = {
-  name: 'graph-curator',
-  slot: 'fast_extract',
-  skillMdPath: SKILL_MD_PATH,
-  inputSchema: GraphCuratorInputSchema,
-  outputSchema: GraphCuratorOutputSchema,
-  run: runGraphCurator,
+  name: 'graph-curator', slot: 'fast_extract', skillMdPath: SKILL_MD_PATH, inputSchema: GraphCuratorInputSchema, outputSchema: GraphCuratorOutputSchema, run: runGraphCurator,
 };
 
 export const skill = graphCuratorSkill;

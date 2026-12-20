@@ -284,7 +284,13 @@ export function FormulaBlock({
   return (
     <div data-testid={testId ?? `slice-formula-${id}`} className="relative rounded-[8px] bg-[var(--subtle)] border border-[var(--border)] py-[28px] px-[24px] overflow-x-auto fn-scroll">
       {!hideInlineToggle && (
-        <button type="button" onClick={toggle} data-testid={`toggle-latex-source-${id}`} aria-pressed={show} className="absolute top-2.5 right-3 h-[26px] px-2.5 rounded-[6px] bg-[var(--surface)] border border-[var(--border)] text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors">
+        <button
+          type="button"
+          onClick={toggle}
+          data-testid={`toggle-latex-source-${id}`}
+          aria-pressed={show}
+          className="absolute top-2.5 right-3 h-[26px] px-2.5 rounded-[6px] bg-[var(--surface)] border border-[var(--border)] text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+        >
           <Code2 className="w-3 h-3" aria-hidden="true" />
           {show ? (isEn ? 'Rendered Math' : '查看渲染公式') : (isEn ? 'Raw LaTeX' : '查看 LaTeX')}
         </button>

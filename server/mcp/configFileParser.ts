@@ -20,6 +20,22 @@ export async function writeFileAtomic(filePath: string, content: string, mode = 
   }
 }
 
+const stripBomCheckNul = (raw: string, kind: string, filePath: string): string => {
+  if (raw.includes('\0')) throw new Error(`Invalid NUL byte detected in ${kind} file: ${filePath}`);
+  return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+};
+const skipToEol = (s: string, i: number, end = s.length): number => {
+  while (i < end && s[i] !== '\n') i += 1;
+  return i;
+};
+const readTextOrEmpty = async (filePath: string): Promise<string | null> => {
+  try {
+    return await fs.readFile(filePath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    throw err;
+  }
+};
 /** Strips `//` and `/* *\/` comments plus trailing commas outside JSON strings. */
 function stripJsoncCommentsAndTrailingCommas(input: string, filePath: string): string {
   const withoutComments: string[] = [];
@@ -38,8 +54,7 @@ function stripJsoncCommentsAndTrailingCommas(input: string, filePath: string): s
       inString = true;
       withoutComments.push(ch);
     } else if (ch === '/' && input[i + 1] === '/') {
-      i += 2;
-      while (i < input.length && input[i] !== '\n') i += 1;
+      i = skipToEol(input, i + 2);
       if (i < input.length) withoutComments.push('\n');
     } else if (ch === '/' && input[i + 1] === '*') {
       const closeIdx = input.indexOf('*/', i + 2);
@@ -65,10 +80,17 @@ function stripJsoncCommentsAndTrailingCommas(input: string, filePath: string): s
       out += ch;
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
-      else if (ch === '"') { inString = false; lastNonWs = '"'; }
+      else if (ch === '"') {
+        inString = false;
+        lastNonWs = '"';
+      }
       continue;
     }
-    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
     if (ch === ',') {
       let nextIdx = i + 1;
       while (nextIdx < stripped.length && /\s/.test(stripped[nextIdx]!)) nextIdx += 1;
@@ -83,8 +105,7 @@ function stripJsoncCommentsAndTrailingCommas(input: string, filePath: string): s
 
 /** Losslessly parses JSON/JSONC expecting a top-level plain object; never masks syntax errors. */
 export function parseJsoncObjectOrThrow(raw: string, filePath: string): Record<string, unknown> {
-  if (raw.includes('\0')) throw new Error(`Invalid NUL byte detected in JSON/JSONC file: ${filePath}`);
-  const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  const clean = stripBomCheckNul(raw, 'JSON/JSONC', filePath);
   if (!clean.trim()) return {};
   const sanitized = stripJsoncCommentsAndTrailingCommas(clean, filePath);
   if (!sanitized.trim()) return {};
@@ -108,12 +129,8 @@ export async function mergeMcpJsonConfigFile(
   patch: Record<string, unknown>,
   opts: { dryRun?: boolean; onDryRun?: (targetPath: string) => void } = {},
 ): Promise<Record<string, unknown>> {
-  let current: Record<string, unknown> = {};
-  try {
-    current = parseJsoncObjectOrThrow(await fs.readFile(filePath, 'utf8'), filePath);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
-  }
+  const raw = await readTextOrEmpty(filePath);
+  const current = raw === null ? {} : parseJsoncObjectOrThrow(raw, filePath);
   const next: Record<string, unknown> = { ...current };
   for (const [key, val] of Object.entries(patch)) {
     const existing = current[key];
@@ -128,15 +145,17 @@ export async function mergeMcpJsonConfigFile(
       next[key] = val;
     }
   }
-  if (opts.dryRun) { opts.onDryRun?.(filePath); return next; }
+  if (opts.dryRun) {
+    opts.onDryRun?.(filePath);
+    return next;
+  }
   await writeFileAtomic(filePath, `${JSON.stringify(next, null, 2)}\n`, 0o600);
   return next;
 }
 
 /** Validates TOML v1.0 syntax using `smol-toml` and returns the parsed object tree. */
 export function validateTomlSyntaxOrThrow(raw: string, filePath: string): Record<string, unknown> {
-  if (raw.includes('\0')) throw new Error(`Invalid NUL byte detected in TOML file: ${filePath}`);
-  const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  const clean = stripBomCheckNul(raw, 'TOML', filePath);
   if (!clean.trim()) return {};
   try {
     return parseToml(clean) as Record<string, unknown>;
@@ -173,7 +192,10 @@ function skipTomlStringAt(source: string, i: number, end: number): number | null
   const isTriple = i + 2 < end && source[i + 1] === ch && source[i + 2] === ch;
   let cursor = i + (isTriple ? 3 : 1);
   while (cursor < end) {
-    if (isBasic && source[cursor] === '\\') { cursor += cursor + 1 < end ? 2 : 1; continue; }
+    if (isBasic && source[cursor] === '\\') {
+      cursor += cursor + 1 < end ? 2 : 1;
+      continue;
+    }
     if (!isTriple) {
       if (source[cursor] === ch) return cursor + 1;
     } else if (cursor + 2 < end && source[cursor] === ch && source[cursor + 1] === ch && source[cursor + 2] === ch) {
@@ -209,7 +231,10 @@ function readDottedTomlKey(source: string, start: number, end: number, strict: b
         const c = source[cursor++]!;
         if (escaped) escaped = false;
         else if (c === '\\') escaped = true;
-        else if (c === '"') { closed = true; break; }
+        else if (c === '"') {
+          closed = true;
+          break;
+        }
       }
       if (!closed) {
         if (strict) throw new Error('Unterminated double-quoted TOML table key.');
@@ -252,7 +277,7 @@ function parseTopLevelTableHeaderAt(source: string, bracketOffset: number) {
     cursor += 1;
   }
   cursor = skipHorizontalSpace(source, cursor);
-  if (source[cursor] === '#') while (cursor < source.length && source[cursor] !== '\n') cursor += 1;
+  if (source[cursor] === '#') cursor = skipToEol(source, cursor);
   else {
     if (source[cursor] === '\r') cursor += 1;
     if (cursor < source.length && source[cursor] !== '\n') throw new Error('Unexpected trailing tokens after TOML table header.');
@@ -274,12 +299,28 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
     const ch = source[i]!;
     if (ch === '\n') {
       if (tables.length && lineHasContent && depth.array === 0 && depth.inline === 0) tables[tables.length - 1]!.ownEndOffset = i + 1;
-      i += 1; currentLineStart = i; atLineStart = true; lineHasContent = false; continue;
+      i += 1;
+      currentLineStart = i;
+      atLineStart = true;
+      lineHasContent = false;
+      continue;
     }
-    if (ch === ' ' || ch === '\t' || ch === '\r') { i += 1; continue; }
-    if (ch === '#') { atLineStart = false; while (i < n && source[i] !== '\n') i += 1; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+    if (ch === '#') {
+      atLineStart = false;
+      i = skipToEol(source, i, n);
+      continue;
+    }
     const strEnd = skipTomlStringAt(source, i, n);
-    if (strEnd !== null) { atLineStart = false; lineHasContent = true; i = strEnd; continue; }
+    if (strEnd !== null) {
+      atLineStart = false;
+      lineHasContent = true;
+      i = strEnd;
+      continue;
+    }
     if (atLineStart && depth.array === 0 && depth.inline === 0 && ch === '[') {
       const header = parseTopLevelTableHeaderAt(source, i);
       tables.push({
@@ -289,9 +330,13 @@ export function scanTopLevelTomlTables(source: string): ScannedTomlTable[] {
         isArrayOfTables: header.isArrayOfTables,
         segments: header.segments,
       });
-      atLineStart = false; lineHasContent = false; i = header.nextOffset; continue;
+      atLineStart = false;
+      lineHasContent = false;
+      i = header.nextOffset;
+      continue;
     }
-    atLineStart = false; lineHasContent = true;
+    atLineStart = false;
+    lineHasContent = true;
     stepTomlDepth(ch, depth);
     i += 1;
   }
@@ -334,9 +379,12 @@ function findInlineOrDottedFieldnotesRangesInSlice(
   while (i < rangeEnd) {
     while (i < rangeEnd && (source[i] === ' ' || source[i] === '\t' || source[i] === '\r')) i += 1;
     if (i >= rangeEnd) break;
-    if (source[i] === '\n') { currentLineStart = ++i; continue; }
+    if (source[i] === '\n') {
+      currentLineStart = ++i;
+      continue;
+    }
     if (source[i] === '#') {
-      while (i < rangeEnd && source[i] !== '\n') i += 1;
+      i = skipToEol(source, i, rangeEnd);
       if (i < rangeEnd && source[i] === '\n') currentLineStart = ++i;
       continue;
     }
@@ -350,12 +398,22 @@ function findInlineOrDottedFieldnotesRangesInSlice(
       const ch = source[i]!;
       if (ch === '\n') {
         i += 1;
-        if (depth.array === 0 && depth.inline === 0) { stmtEnd = i; currentLineStart = i; break; }
+        if (depth.array === 0 && depth.inline === 0) {
+          stmtEnd = i;
+          currentLineStart = i;
+          break;
+        }
         continue;
       }
-      if (ch === '#') { while (i < rangeEnd && source[i] !== '\n') i += 1; continue; }
+      if (ch === '#') {
+        i = skipToEol(source, i, rangeEnd);
+        continue;
+      }
       const strEnd = skipTomlStringAt(source, i, rangeEnd);
-      if (strEnd !== null) { i = strEnd; continue; }
+      if (strEnd !== null) {
+        i = strEnd;
+        continue;
+      }
       stepTomlDepth(ch, depth);
       i += 1;
     }
@@ -376,12 +434,7 @@ export async function upsertValidatedCodexTomlFile(
   tomlSnippet: string,
   opts: { dryRun?: boolean; onDryRun?: (targetPath: string) => void; preserveExistingSection?: boolean } = {},
 ): Promise<'created' | 'updated' | 'skipped'> {
-  let existing = '';
-  try {
-    existing = await fs.readFile(filePath, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
-  }
+  const existing = (await readTextOrEmpty(filePath)) ?? '';
 
   const existingParsed = validateTomlSyntaxOrThrow(existing, filePath);
   const bom = existing.charCodeAt(0) === 0xfeff ? '\uFEFF' : '';
@@ -414,7 +467,8 @@ export async function upsertValidatedCodexTomlFile(
     for (const table of tables) {
       if (!table.isArrayOfTables && table.segments.length === 1 && table.segments[0] === 'mcp_servers') {
         const nlIdx = cleanExisting.indexOf('\n', table.headerLineStart);
-        removals.push(...findInlineOrDottedFieldnotesRangesInSlice(cleanExisting, nlIdx === -1 ? table.ownEndOffset : Math.min(nlIdx + 1, table.ownEndOffset), table.ownEndOffset, 'mcp_servers', false));
+        const start = nlIdx === -1 ? table.ownEndOffset : Math.min(nlIdx + 1, table.ownEndOffset);
+        removals.push(...findInlineOrDottedFieldnotesRangesInSlice(cleanExisting, start, table.ownEndOffset, 'mcp_servers', false));
       }
     }
   }
@@ -445,7 +499,10 @@ export async function upsertValidatedCodexTomlFile(
   if (!isDeepStrictEqual(stripFieldnotesMcpSubtree(nextParsed), stripFieldnotesMcpSubtree(existingParsed))) {
     throw new Error(`Refusing to write Codex TOML config (${filePath}): round-trip check detected unintended modification to existing sections.`);
   }
-  if (opts.dryRun) { opts.onDryRun?.(filePath); return hasFieldnotesSection ? 'updated' : 'created'; }
+  if (opts.dryRun) {
+    opts.onDryRun?.(filePath);
+    return hasFieldnotesSection ? 'updated' : 'created';
+  }
   await writeFileAtomic(filePath, next, 0o600);
   return hasFieldnotesSection ? 'updated' : 'created';
 }

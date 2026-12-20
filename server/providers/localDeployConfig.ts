@@ -318,8 +318,15 @@ export async function probeLocalDeployEndpoint(opts: LocalDeployProbeOptions): P
           try {
             const hRes = await fetchWithTimeout(healthUrl);
             if (hRes.ok) return buildStatus('health_endpoint', hRes.status, await readResponseModels(hRes));
-            if (hRes.status === 401 || hRes.status === 403 || hRes.status >= 500) return classifyHttpFailure('health_endpoint', hRes.status, 'on /health');
-            return fail('health_endpoint', 'endpoint_not_found', `Endpoint not found (HTTP ${res.status} on /models and HTTP ${hRes.status} on /health). Verify the Base URL path (e.g. /v1).`, { reachable: true, httpStatus: hRes.status });
+            if (hRes.status === 401 || hRes.status === 403 || hRes.status >= 500) {
+              return classifyHttpFailure('health_endpoint', hRes.status, 'on /health');
+            }
+            return fail(
+              'health_endpoint',
+              'endpoint_not_found',
+              `Endpoint not found (HTTP ${res.status} on /models and HTTP ${hRes.status} on /health). Verify the Base URL path (e.g. /v1).`,
+              { reachable: true, httpStatus: hRes.status },
+            );
           } catch (healthErr) {
             const isAbort = isAbortOrTimeoutError(healthErr);
             const msg = isAbort
@@ -436,7 +443,10 @@ export async function resolveAndProbeLocalDeploy(
         isCustomBaseUrl: false,
         configSource: isAuto || (isPrimary && autoConfig.baseUrl === defaultPrimary) ? 'pi_config' : 'kapitsa_default',
         availableModels,
-        defaultModel: overrideModel || (isAuto ? autoConfig.defaultModel : isPrimary ? probe.detectedModels[0] || autoConfig.defaultModel : availableModels[0]) || availableModels[0] || autoConfig.defaultModel || null,
+        defaultModel:
+          overrideModel
+          || (isAuto ? autoConfig.defaultModel : isPrimary ? probe.detectedModels[0] || autoConfig.defaultModel : availableModels[0])
+          || availableModels[0] || autoConfig.defaultModel || null,
         autoDetectedModel: isAuto ? autoConfig.defaultModel : autoConfig.defaultModel ?? (isPrimary ? probe.detectedModels[0] : availableModels[0]) ?? null,
         autoDetectedBaseUrl: isAuto ? c.baseUrl : autoConfig.baseUrl ?? c.baseUrl,
       });

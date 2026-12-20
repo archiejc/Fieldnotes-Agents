@@ -154,7 +154,11 @@ export function buildTestResponse(
     checkedAt,
     ...(rest.capability !== undefined ? { capability: rest.capability } : {}),
     ...(rest.requestedModel !== undefined ? { requestedModel: rest.requestedModel } : {}),
-    ...(rest.effectiveModel !== undefined ? { effectiveModel: rest.effectiveModel } : {}),
+    ...(rest.effectiveModel !== undefined
+      ? { effectiveModel: rest.effectiveModel }
+      : !ok
+        ? { effectiveModel: null }
+        : {}),
     ...(rest.downgradeReason !== undefined ? { downgradeReason: rest.downgradeReason } : {}),
     ...(rest.errorKind !== undefined ? { errorKind: rest.errorKind } : {}),
     ...(rest.httpStatus !== undefined ? { httpStatus: rest.httpStatus } : {}),
@@ -171,7 +175,11 @@ export function buildTestResponse(
 
 export function classifyProviderErrorKind(
   message: string,
-  extra?: { code?: string; isUnsupportedModel?: boolean; authPattern?: RegExp },
+  extra?: {
+    code?: string;
+    isUnsupportedModel?: boolean;
+    authPattern?: RegExp;
+  },
 ): TestProviderErrorKind {
   if (extra?.code === 'MODEL_NOT_FOUND' || extra?.isUnsupportedModel) return 'model_not_found';
   if (/timed?\s*out/i.test(message)) return 'timeout';

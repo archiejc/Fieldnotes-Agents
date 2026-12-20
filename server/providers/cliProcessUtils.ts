@@ -299,7 +299,10 @@ export async function runManagedCliExec(
       const finish = (code: number | null, signalCode: NodeJS.Signals | null, errnoCode?: string, extraErrText?: string) => {
         if (settled) return;
         settled = true;
-        if (input.onStdoutLine && lineBuf.trim()) { input.onStdoutLine(lineBuf.trim()); lineBuf = ''; }
+        if (input.onStdoutLine && lineBuf.trim()) {
+          input.onStdoutLine(lineBuf.trim());
+          lineBuf = '';
+        }
         clearTimeout(timer);
         if (postKillTimer) clearTimeout(postKillTimer);
         input.signal?.removeEventListener('abort', onAbort);
@@ -321,8 +324,17 @@ export async function runManagedCliExec(
           postKillTimer.unref?.();
         }
       };
-      const onAbort = () => { aborted = true; clearTimeout(timer); terminateChildWithGrace(child, graceMs); armKill(); };
-      const timer = setTimeout(() => { timedOut = true; terminateChildWithGrace(child, graceMs); armKill(); }, timeoutMs);
+      const onAbort = () => {
+        aborted = true;
+        clearTimeout(timer);
+        terminateChildWithGrace(child, graceMs);
+        armKill();
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminateChildWithGrace(child, graceMs);
+        armKill();
+      }, timeoutMs);
       if (input.signal) {
         if (input.signal.aborted) onAbort();
         else input.signal.addEventListener('abort', onAbort, { once: true });
@@ -519,7 +531,11 @@ export class AcpStdioSession {
 
   private failPending(id: number, err: Error, closeNow: boolean): void {
     const entry = this.pending.get(id);
-    if (entry) { clearTimeout(entry.timer); this.pending.delete(id); entry.reject(err); }
+    if (entry) {
+      clearTimeout(entry.timer);
+      this.pending.delete(id);
+      entry.reject(err);
+    }
     if (closeNow) this.close(true);
   }
 
@@ -534,7 +550,11 @@ export class AcpStdioSession {
 
   private handleLine(rawLine: string): void {
     let parsed: Record<string, unknown>;
-    try { parsed = JSON.parse(rawLine) as Record<string, unknown>; } catch { return; }
+    try {
+      parsed = JSON.parse(rawLine) as Record<string, unknown>;
+    } catch {
+      return;
+    }
     if (typeof parsed.method === 'string' && parsed.id === undefined) {
       const params = parsed.params && typeof parsed.params === 'object' ? (parsed.params as Record<string, unknown>) : {};
       this.onNotification?.(parsed.method, params);
@@ -582,12 +602,23 @@ export class AcpStdioSession {
         this.failPending(id, new AcpSessionError('timeout', `${this.label} "${method}" timed out after ${timeoutMs}ms.`, { rawStderr: this.stderrText }), closeOnTimeout);
       }, timeoutMs);
       if (signal) {
-        if (signal.aborted) { clearTimeout(timer); this.close(true); reject(makeAbort()); return; }
+        if (signal.aborted) {
+          clearTimeout(timer);
+          this.close(true);
+          reject(makeAbort());
+          return;
+        }
         signal.addEventListener('abort', onAbort, { once: true });
       }
       this.pending.set(id, {
-        resolve: (val) => { signal?.removeEventListener('abort', onAbort); resolve(val); },
-        reject: (err) => { signal?.removeEventListener('abort', onAbort); reject(err); },
+        resolve: (val) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(val);
+        },
+        reject: (err) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
         timer,
       });
       this.child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`, 'utf8');

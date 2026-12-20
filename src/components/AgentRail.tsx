@@ -14,55 +14,62 @@ import { resolveActiveConversationEngine, resolveEmbeddingDisplay } from '../dom
 import { useTheme } from '../domain/theme';
 import { WORKBENCH_TOKENS_DARK } from '../lib/designTokens';
 import { SidekickModelSetupCard } from './SidekickModelSetupCard';
+import { CLS_DISABLED } from './setupSharedUi';
 
 export interface AgentWorkingState {
-  prompt: string;
-  promptPersisted?: boolean;
-  steps: string[];
-  skillChain?: string[];
-  activeStepIdx: number;
-  activeSkill?: string;
-  streamingText?: string;
-  pageUpdate?: PageUpdateNotice | null;
+  prompt: string
+  promptPersisted?: boolean
+  steps: string[]
+  skillChain?: string[]
+  activeStepIdx: number
+  activeSkill?: string
+  streamingText?: string
+  pageUpdate?: PageUpdateNotice | null
 }
 
 export interface AgentRailProps {
-  projectId?: string;
-  isCase04Seed?: boolean;
-  stage: StageId;
-  contextLabel: string;
-  messages: AgentMessage[];
-  graph: DerivedKnowledgeGraph;
-  open: boolean;
-  workingState: AgentWorkingState | null;
-  recentPageUpdate: PageUpdateNotice | null;
-  artifactHistory?: GeneratedArtifact[];
-  modelStatus?: ModelOnboardingStatus | null;
-  modelSetupOpen?: boolean;
-  setupRequiredSlot?: TaskModelSlot | null;
-  prefillDraft?: { id: number; text: string } | null;
-  onOpenReportWorkbench?: (artifactId?: string) => void;
-  onOpenModelSetup?: () => void;
-  onOpenPluginConnect?: () => void;
-  onCloseModelSetup?: () => void;
-  onModelStatusUpdated?: (next: ModelOnboardingStatus) => void;
-  onRewriteArtifactSection?: (artifact: GeneratedArtifact, sectionIndex: number, instruction: string) => void;
-  onExportProjectJson?: () => void;
-  onToggleOpen: (nextOpen: boolean) => void;
-  onSendMessage: (text: string) => void;
-  onTriggerAction: (action: AgentActionChip) => void;
-  onTraceGraphItem: (itemId: string) => void;
-  onTriggerGapAction: (gap: EvidenceGapAction) => void;
+  projectId?: string
+  isCase04Seed?: boolean
+  stage: StageId
+  contextLabel: string
+  messages: AgentMessage[]
+  graph: DerivedKnowledgeGraph
+  open: boolean
+  workingState: AgentWorkingState | null
+  recentPageUpdate: PageUpdateNotice | null
+  artifactHistory?: GeneratedArtifact[]
+  modelStatus?: ModelOnboardingStatus | null
+  modelSetupOpen?: boolean
+  setupRequiredSlot?: TaskModelSlot | null
+  prefillDraft?: { id: number, text: string } | null
+  onOpenReportWorkbench?: (artifactId?: string) => void
+  onOpenModelSetup?: () => void
+  onOpenPluginConnect?: () => void
+  onCloseModelSetup?: () => void
+  onModelStatusUpdated?: (next: ModelOnboardingStatus) => void
+  onRewriteArtifactSection?: (artifact: GeneratedArtifact, sectionIndex: number, instruction: string) => void
+  onExportProjectJson?: () => void
+  onToggleOpen: (nextOpen: boolean) => void
+  onSendMessage: (text: string) => void
+  onTriggerAction: (action: AgentActionChip) => void
+  onTraceGraphItem: (itemId: string) => void
+  onTriggerGapAction: (gap: EvidenceGapAction) => void
 }
 
-export interface ActiveEngineSummary { compactLabel: string; shortLabel: string; fullLabel: string; configured: boolean; }
+export interface ActiveEngineSummary {
+  compactLabel: string
+  shortLabel: string
+  fullLabel: string
+  configured: boolean
+}
 
 export const MATRIX_CALM_HEX = '#5282D1';
 export const MATRIX_CREST_HEX = '#1871FF';
 export const MATRIX_CUTOUT_HEX = '#EEF7FF';
 
 type PromptTuple = readonly [zhLabel: string, zhPrompt: string, enLabel: string, enPrompt: string];
-const pickPrompts = (rows: ReadonlyArray<PromptTuple>, isEn: boolean) => rows.map(([zl, zp, el, ep]) => ({ label: isEn ? el : zl, prompt: isEn ? ep : zp }));
+const pickPrompts = (rows: ReadonlyArray<PromptTuple>, isEn: boolean) =>
+  rows.map(([zl, zp, el, ep]) => ({ label: isEn ? el : zl, prompt: isEn ? ep : zp }));
 
 const SEED_PROMPTS: Record<StageId, ReadonlyArray<PromptTuple>> = {
   sources: [
@@ -132,11 +139,14 @@ const STAGE_PLACEHOLDER: Record<StageId, readonly [string, string]> = {
   synthesis: ['定向精修报告章节、核查摘录引用溯源，或改写研究框架…', 'Refine report sections, audit excerpt citations, or rewrite the synthesis…'],
 };
 
-const DISABLED_CLS = 'disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed';
-const MINI_BTN_CLS = 'min-h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer transition-colors';
-const STEP_ROW_CLS = 'w-full text-left py-1.5 px-1 border-b border-[var(--border-subtle)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-body)] hover:text-[var(--ink)] flex items-center gap-1.5 cursor-pointer transition-colors';
-const USER_BUBBLE_CLS = 'self-end max-w-[88%] rounded-[8px] bg-[var(--subtle-hover)] text-[var(--ink)] px-3 py-2 space-y-1.5 text-[13px] leading-[1.55]';
-const ASSISTANT_BUBBLE_CLS = 'self-start w-full bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]';
+const CLS_MINI_BTN = 'min-h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 cursor-pointer';
+const CLS_STEP_ROW = 'w-full text-left py-1.5 px-1 border-b border-[var(--border-subtle)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-body)] hover:text-[var(--ink)] flex items-center gap-1.5 cursor-pointer';
+const CLS_USER_BUBBLE = 'self-end max-w-[88%] rounded-[8px] bg-[var(--subtle-hover)] text-[var(--ink)] px-3 py-2 space-y-1.5 text-[13px] leading-[1.55]';
+const CLS_ASST_BUBBLE = 'self-start w-full bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] rounded-[8px] px-3 py-2.5 space-y-2 text-[13px] leading-[1.58]';
+const CLS_ICON_BOX = 'rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] inline-flex items-center justify-center cursor-pointer';
+const CLS_QUICK_BTN = `h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] ${CLS_DISABLED} text-[11px] font-medium text-[var(--ink-secondary)] whitespace-nowrap cursor-pointer shrink-0`;
+const CLS_PAUSE_BTN = 'w-[16px] h-[16px] rounded-[4px] bg-[var(--subtle)] hover:bg-[var(--accent-tint)] border border-[var(--border)] hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--accent-text)] inline-flex items-center justify-center shrink-0 cursor-pointer p-0';
+const CLS_REWRITE_BTN = 'min-h-[22px] px-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[10.5px] font-medium text-[var(--ink-secondary)] inline-flex items-center gap-1 shrink-0 cursor-pointer';
 
 const isSuppressedAction = (act: AgentActionChip) => {
   const label = (act.label ?? '').trim();
@@ -153,7 +163,7 @@ export function lerpMatrixWaveHex(u: number, isDark = false): string {
   return `#${h(r0 + (r1 - r0) * t)}${h(g0 + (g1 - g0) * t)}${h(b0 + (b1 - b0) * t)}`;
 }
 
-export function computeMatrixWaveCell(u: number, isDark = false): { side: number; offset: number; rx: number; color: string } {
+export function computeMatrixWaveCell(u: number, isDark = false): { side: number, offset: number, rx: number, color: string } {
   const uc = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
   const side = Number((WAVE_CELL - (WAVE_T_MIN + Math.pow(uc, 1.7) * (WAVE_T_MAX - WAVE_T_MIN))).toFixed(3));
   const offset = Number(((WAVE_CELL - side) / 2).toFixed(3));
@@ -174,19 +184,31 @@ export function formatActiveEngineSummary(modelStatus: ModelOnboardingStatus | n
 
 const MatrixWaveSvg = React.memo(
   function MatrixWaveSvg({ colRefs, cellRefs, isDark }: {
-    colRefs: React.MutableRefObject<Array<SVGRectElement | null>>;
-    cellRefs: React.MutableRefObject<Array<SVGRectElement | null>>;
-    isDark: boolean;
+    colRefs: React.MutableRefObject<Array<SVGRectElement | null>>
+    cellRefs: React.MutableRefObject<Array<SVGRectElement | null>>
+    isDark: boolean
   }) {
     const cutoutHex = isDark ? WORKBENCH_TOKENS_DARK.matrixCutout : MATRIX_CUTOUT_HEX;
     const calmHex = isDark ? WORKBENCH_TOKENS_DARK.matrixCalm : MATRIX_CALM_HEX;
     const cols: React.ReactNode[] = [];
     const cells: React.ReactNode[] = [];
     for (let c = 0; c < WAVE_COLS; c += 1) {
-      cols.push(<rect key={`c-${c}`} ref={(el) => { colRefs.current[c] = el; }} x={c * WAVE_CELL} y={0} width={10.18} height={WAVE_ROWS * WAVE_CELL} fill={lerpMatrixWaveHex(colWave(c, WAVE_INIT_CX), isDark)} />);
+      cols.push(
+        <rect
+          key={`c-${c}`} ref={(el) => { colRefs.current[c] = el; }}
+          x={c * WAVE_CELL} y={0} width={10.18} height={WAVE_ROWS * WAVE_CELL}
+          fill={lerpMatrixWaveHex(colWave(c, WAVE_INIT_CX), isDark)}
+        />,
+      );
       for (let r = 0; r < WAVE_ROWS; r += 1) {
         const cell = computeMatrixWaveCell(cellWave(c, r, WAVE_INIT_CX), isDark);
-        cells.push(<rect key={`k-${c}-${r}`} ref={(el) => { cellRefs.current[c * WAVE_ROWS + r] = el; }} x={Number((c * WAVE_CELL + cell.offset).toFixed(3))} y={Number((r * WAVE_CELL + cell.offset).toFixed(3))} width={cell.side} height={cell.side} rx={cell.rx} fill={cutoutHex} />);
+        cells.push(
+          <rect
+            key={`k-${c}-${r}`} ref={(el) => { cellRefs.current[c * WAVE_ROWS + r] = el; }}
+            x={Number((c * WAVE_CELL + cell.offset).toFixed(3))} y={Number((r * WAVE_CELL + cell.offset).toFixed(3))}
+            width={cell.side} height={cell.side} rx={cell.rx} fill={cutoutHex}
+          />,
+        );
       }
     }
     return (
@@ -248,17 +270,28 @@ function SidekickMatrixRipple({ paused }: { paused: boolean }) {
   }, [paused, reduced, isDark]);
 
   return (
-    <div data-testid="sidekick-matrix-ripple" style={{ height: '18px', background: isDark ? WORKBENCH_TOKENS_DARK.matrixCutout : MATRIX_CUTOUT_HEX, borderBottom: 'none', overflow: 'hidden' }} className="w-full h-[18px] bg-[var(--accent-tint)] overflow-hidden shrink-0">
+    <div
+      data-testid="sidekick-matrix-ripple"
+      style={{ height: '18px', background: isDark ? WORKBENCH_TOKENS_DARK.matrixCutout : MATRIX_CUTOUT_HEX, borderBottom: 'none', overflow: 'hidden' }}
+      className="w-full h-[18px] bg-[var(--accent-tint)] overflow-hidden shrink-0"
+    >
       <MatrixWaveSvg colRefs={colRefs} cellRefs={cellRefs} isDark={isDark} />
     </div>
   );
 }
 
-function SidekickThinkingWaveCard({ workingState, engineCompactLabel, isEn }: { workingState: AgentWorkingState; engineCompactLabel: string; isEn: boolean }) {
+function SidekickThinkingWaveCard({ workingState, engineCompactLabel, isEn }: {
+  workingState: AgentWorkingState, engineCompactLabel: string, isEn: boolean
+}) {
   const [paused, setPaused] = useState(false);
   const statusTitle = workingState.steps[workingState.activeStepIdx] ?? (isEn ? 'Thinking…' : '正在推理…');
+  const pauseLabel = paused ? (isEn ? 'Resume wave animation' : '恢复波形动画') : (isEn ? 'Pause wave animation' : '暂停波形动画');
   return (
-    <div role="status" aria-live="polite" data-testid="sidekick-working-card" style={{ width: '242px', maxWidth: '78%', height: '46px' }} className="self-start shrink-0 box-border rounded-[8px] border border-[var(--border)] bg-[var(--surface)] shadow-none overflow-hidden flex flex-col">
+    <div
+      role="status" aria-live="polite" data-testid="sidekick-working-card"
+      style={{ width: '242px', maxWidth: '78%', height: '46px' }}
+      className="self-start shrink-0 box-border rounded-[8px] border border-[var(--border)] bg-[var(--surface)] shadow-none overflow-hidden flex flex-col"
+    >
       {workingState.activeSkill && <span className="sr-only">{workingState.activeSkill}</span>}
       <SidekickMatrixRipple paused={paused} />
       <div style={{ height: '26px', padding: '0 7px 0 9px' }} className="w-full h-[26px] bg-[var(--surface)] flex items-center justify-between gap-1.5 shrink-0">
@@ -266,11 +299,11 @@ function SidekickThinkingWaveCard({ workingState, engineCompactLabel, isEn }: { 
           <span className="text-[11.5px] font-semibold text-[var(--ink)] truncate">{statusTitle}</span>
           <span className="text-[10.5px] text-[var(--ink-secondary)] shrink-0 max-w-[82px] truncate">· {engineCompactLabel}</span>
         </div>
-        <button type="button" data-testid="sidekick-matrix-pause-btn" aria-pressed={paused}
-          aria-label={paused ? (isEn ? 'Resume wave animation' : '恢复波形动画') : (isEn ? 'Pause wave animation' : '暂停波形动画')}
-          title={paused ? (isEn ? 'Resume' : '恢复') : (isEn ? 'Pause' : '暂停')}
-          onClick={() => setPaused((p) => !p)} style={{ width: '16px', height: '16px' }}
-          className="w-[16px] h-[16px] rounded-[4px] bg-[var(--subtle)] hover:bg-[var(--accent-tint)] border border-[var(--border)] hover:border-[var(--accent-border)] text-[var(--ink-secondary)] hover:text-[var(--accent-text)] inline-flex items-center justify-center shrink-0 cursor-pointer p-0 transition-colors">
+        <button
+          type="button" data-testid="sidekick-matrix-pause-btn" aria-pressed={paused}
+          aria-label={pauseLabel} title={paused ? (isEn ? 'Resume' : '恢复') : (isEn ? 'Pause' : '暂停')}
+          onClick={() => setPaused((p) => !p)} style={{ width: '16px', height: '16px' }} className={CLS_PAUSE_BTN}
+        >
           {paused ? <Play className="w-2 h-2" aria-hidden="true" /> : <Pause className="w-2 h-2" aria-hidden="true" />}
         </button>
       </div>
@@ -278,7 +311,7 @@ function SidekickThinkingWaveCard({ workingState, engineCompactLabel, isEn }: { 
   );
 }
 
-const UpdatedBadge = ({ summary, isEn }: { summary: string; isEn: boolean }) => (
+const UpdatedBadge = ({ summary, isEn }: { summary: string, isEn: boolean }) => (
   <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success-text)] text-[11.5px] font-semibold">
     <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
     <span>{`${isEn ? 'Updated' : '已更新'} · ${sanitizeAgentUiText(summary, isEn)}`}</span>
@@ -286,15 +319,17 @@ const UpdatedBadge = ({ summary, isEn }: { summary: string; isEn: boolean }) => 
 );
 
 const NextStepsList = ({ isEn, items, testId, className = 'pt-1 space-y-0.5' }: {
-  isEn: boolean;
-  items: ReadonlyArray<{ key: string; label: string; title?: string; onClick: () => void; truncate?: boolean }>;
-  testId?: string;
-  className?: string;
+  isEn: boolean
+  items: ReadonlyArray<{ key: string, label: string, title?: string, onClick: () => void, truncate?: boolean }>
+  testId?: string
+  className?: string
 }) => (
   <div data-testid={testId} className={className}>
-    <span className="block text-[11.5px] font-semibold text-[var(--ink-secondary)] pb-1 border-b border-[var(--border-subtle)]">{isEn ? 'Next Steps' : '下一步建议'}</span>
+    <span className="block text-[11.5px] font-semibold text-[var(--ink-secondary)] pb-1 border-b border-[var(--border-subtle)]">
+      {isEn ? 'Next Steps' : '下一步建议'}
+    </span>
     {items.map((item) => (
-      <button key={item.key} type="button" title={item.title} onClick={item.onClick} className={STEP_ROW_CLS}>
+      <button key={item.key} type="button" title={item.title} onClick={item.onClick} className={CLS_STEP_ROW}>
         <span aria-hidden="true" className="text-[var(--ink-secondary)] shrink-0">→</span>
         <span className={item.truncate ? 'truncate' : undefined}>{item.label}</span>
       </button>
@@ -303,16 +338,24 @@ const NextStepsList = ({ isEn, items, testId, className = 'pt-1 space-y-0.5' }: 
 );
 
 const buildArtifactMd = (a: GeneratedArtifact) =>
-  a.markdownContent?.trim() ? a.markdownContent : `${[`# ${a.title}`, '', `> ${a.subtitle}`, '', ...a.sections.flatMap((s) => [`## ${s.heading}`, '', s.body, ''])].join('\n').trim()}\n`;
+  a.markdownContent?.trim()
+    ? a.markdownContent
+    : `${[`# ${a.title}`, '', `> ${a.subtitle}`, '', ...a.sections.flatMap((s) => [`## ${s.heading}`, '', s.body, ''])].join('\n').trim()}\n`;
 
 function SidekickDeliverableCard({
   projectId, artifact, markdown, artifactHistory, graph, onTraceGraphItem,
   onOpenReportWorkbench, onTriggerGapAction, onRewriteSection, onExportProjectJson,
 }: {
-  projectId?: string; artifact: GeneratedArtifact; markdown: string; artifactHistory?: GeneratedArtifact[];
-  onOpenReportWorkbench?: AgentRailProps['onOpenReportWorkbench']; graph: DerivedKnowledgeGraph;
-  onTraceGraphItem: (id: string) => void; onTriggerGapAction: (gap: EvidenceGapAction) => void;
-  onRewriteSection?: (a: GeneratedArtifact, idx: number, instruction: string) => void; onExportProjectJson?: () => void;
+  projectId?: string
+  artifact: GeneratedArtifact
+  markdown: string
+  artifactHistory?: GeneratedArtifact[]
+  onOpenReportWorkbench?: AgentRailProps['onOpenReportWorkbench']
+  graph: DerivedKnowledgeGraph
+  onTraceGraphItem: (id: string) => void
+  onTriggerGapAction: (gap: EvidenceGapAction) => void
+  onRewriteSection?: (a: GeneratedArtifact, idx: number, instruction: string) => void
+  onExportProjectJson?: () => void
 }) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -320,7 +363,9 @@ function SidekickDeliverableCard({
 
   const matchingVersions = useMemo(() => {
     const byKey = new Map<string, GeneratedArtifact>();
-    for (const item of (artifactHistory ?? []).filter((a) => a.kind === artifact.kind)) byKey.set(item.id ?? `v-${item.versionNo ?? 1}-${item.title}`, item);
+    for (const item of (artifactHistory ?? []).filter((a) => a.kind === artifact.kind)) {
+      byKey.set(item.id ?? `v-${item.versionNo ?? 1}-${item.title}`, item);
+    }
     const selfKey = artifact.id ?? `v-${artifact.versionNo ?? 1}-${artifact.title}`;
     if (!byKey.has(selfKey)) byKey.set(selfKey, artifact);
     return Array.from(byKey.values()).sort((a, b) => (a.versionNo ?? 1) - (b.versionNo ?? 1));
@@ -345,11 +390,23 @@ function SidekickDeliverableCard({
   const { uniqueCitedNodes, uniqueCitedEdges } = useMemo(() => {
     const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
     const edgeById = new Map(graph.edges.map((e) => [e.id, e]));
-    const sn = new Set<string>(); const se = new Set<string>();
-    const nodes: DerivedKnowledgeGraph['nodes'] = []; const edges: DerivedKnowledgeGraph['edges'] = [];
+    const sn = new Set<string>();
+    const se = new Set<string>();
+    const nodes: DerivedKnowledgeGraph['nodes'] = [];
+    const edges: DerivedKnowledgeGraph['edges'] = [];
     for (const sec of activeArtifact.sections) {
-      for (const nid of sec.citedNodeIds) if (!sn.has(nid) && nodeById.has(nid)) { sn.add(nid); nodes.push(nodeById.get(nid)!); }
-      for (const eid of sec.citedEdgeIds) if (!se.has(eid) && edgeById.has(eid)) { se.add(eid); edges.push(edgeById.get(eid)!); }
+      for (const nid of sec.citedNodeIds) {
+        if (!sn.has(nid) && nodeById.has(nid)) {
+          sn.add(nid);
+          nodes.push(nodeById.get(nid)!);
+        }
+      }
+      for (const eid of sec.citedEdgeIds) {
+        if (!se.has(eid) && edgeById.has(eid)) {
+          se.add(eid);
+          edges.push(edgeById.get(eid)!);
+        }
+      }
     }
     return { uniqueCitedNodes: nodes, uniqueCitedEdges: edges };
   }, [activeArtifact.sections, graph.edges, graph.nodes]);
@@ -361,7 +418,9 @@ function SidekickDeliverableCard({
   const serverMdUrl = projectId && activeArtifact.id ? getArtifactMarkdownUrl(projectId, activeArtifact.id) : null;
   const handleDownload = () => void downloadArtifactMarkdown(projectId ?? '', activeArtifact.id, activeMd, filename);
   const handleCopy = async () => {
-    try { await navigator.clipboard?.writeText(activeMd); } catch { /* ignore */ }
+    try {
+      await navigator.clipboard?.writeText(activeMd);
+    } catch { /* ignore */ }
     setCopied(true);
     if (typeof window !== 'undefined') window.setTimeout(() => setCopied(false), 1600);
   };
@@ -369,8 +428,10 @@ function SidekickDeliverableCard({
   return (
     <div data-testid="sidekick-deliverable-card" className="mt-2 rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2.5 text-[var(--ink)]">
       {onOpenReportWorkbench && (
-        <button type="button" onClick={() => onOpenReportWorkbench(activeArtifact.id)}
-          className="w-full h-[30px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--accent-text)] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+        <button
+          type="button" onClick={() => onOpenReportWorkbench(activeArtifact.id)}
+          className={`w-full h-[30px] px-2.5 text-[12px] font-medium text-[var(--accent-text)] gap-1.5 ${CLS_ICON_BOX}`}
+        >
           <FileText className="w-3.5 h-3.5" aria-hidden="true" />
           <span>{t('在宽屏综合报告工作台查看', 'Open in Widescreen Report Workbench')}</span>
         </button>
@@ -380,13 +441,23 @@ function SidekickDeliverableCard({
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[13px] font-semibold leading-snug text-[var(--ink)]">{activeArtifact.title}</h3>
             {matchingVersions.length > 1 ? (
-              <div role="group" aria-label={t('研究产物版本', 'Deliverable versions')} data-testid="deliverable-version-switcher" className="inline-flex items-center gap-0.5 p-0.5 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)]">
+              <div
+                role="group" aria-label={t('研究产物版本', 'Deliverable versions')}
+                data-testid="deliverable-version-switcher"
+                className="inline-flex items-center gap-0.5 p-0.5 rounded-[6px] bg-[var(--subtle)] border border-[var(--border)]"
+              >
                 {matchingVersions.map((ver, idx) => {
                   const vNum = ver.versionNo ?? idx + 1;
                   const active = idx === selectedVerIdx;
+                  const verCls = active
+                    ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] font-semibold text-[var(--accent-text)]'
+                    : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)]';
                   return (
-                    <button key={ver.id ?? `v-${vNum}`} type="button" aria-pressed={active} data-testid={`deliverable-version-v${vNum}`} onClick={() => setSelectedVerIdx(idx)}
-                      className={`px-2 py-0.5 rounded-[4px] border text-[10.5px] tabular-nums cursor-pointer transition-colors ${active ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] font-semibold text-[var(--accent-text)]' : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)]'}`}>
+                    <button
+                      key={ver.id ?? `v-${vNum}`} type="button" aria-pressed={active}
+                      data-testid={`deliverable-version-v${vNum}`} onClick={() => setSelectedVerIdx(idx)}
+                      className={`px-2 py-0.5 rounded-[4px] border text-[10.5px] tabular-nums cursor-pointer transition-colors ${verCls}`}
+                    >
                       v{vNum}
                     </button>
                   );
@@ -396,25 +467,40 @@ function SidekickDeliverableCard({
           </div>
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] text-[var(--success-text)] text-[11px] font-medium">
             <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
-            <span>{t(`基于 ${activeArtifact.groundedEdgeCount} 条关联 · ${activeArtifact.groundedNodeCount} 个实体溯源`, `Grounded in ${activeArtifact.groundedEdgeCount} relations · ${activeArtifact.groundedNodeCount} entities`)}</span>
+            <span>
+              {t(
+                `基于 ${activeArtifact.groundedEdgeCount} 条关联 · ${activeArtifact.groundedNodeCount} 个实体溯源`,
+                `Grounded in ${activeArtifact.groundedEdgeCount} relations · ${activeArtifact.groundedNodeCount} entities`,
+              )}
+            </span>
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1 shrink-0">
-          <button type="button" onClick={() => void handleCopy()} className={`${MINI_BTN_CLS} text-[var(--ink-body)]`}>
+          <button type="button" onClick={() => void handleCopy()} className={`${CLS_MINI_BTN} text-[var(--ink-body)]`}>
             {copied ? <Check className="w-3 h-3 text-[var(--success-text)]" aria-hidden="true" /> : <Copy className="w-3 h-3 text-[var(--ink-secondary)]" aria-hidden="true" />}
             <span>{copied ? t('已复制', 'Copied') : t('复制 MD', 'Copy MD')}</span>
           </button>
           {serverMdUrl ? (
-            <a href={serverMdUrl} download={filename} data-testid="deliverable-download-md" onClick={(e) => { e.preventDefault(); handleDownload(); }} aria-label={t('下载 Markdown', 'Download Markdown')} title={t('下载带溯源的 Markdown', 'Download grounded Markdown')} className={MINI_BTN_CLS}>
+            <a
+              href={serverMdUrl} download={filename} data-testid="deliverable-download-md"
+              onClick={(e) => {
+                e.preventDefault();
+                handleDownload();
+              }}
+              aria-label={t('下载 Markdown', 'Download Markdown')} title={t('下载带溯源的 Markdown', 'Download grounded Markdown')} className={CLS_MINI_BTN}
+            >
               <Download className="w-3 h-3" aria-hidden="true" /><span>MD</span>
             </a>
           ) : (
-            <button type="button" data-testid="deliverable-download-md" onClick={handleDownload} aria-label={t('下载 Markdown', 'Download Markdown')} title={t('下载 Markdown', 'Download Markdown')} className={MINI_BTN_CLS}>
+            <button
+              type="button" data-testid="deliverable-download-md" onClick={handleDownload}
+              aria-label={t('下载 Markdown', 'Download Markdown')} title={t('下载 Markdown', 'Download Markdown')} className={CLS_MINI_BTN}
+            >
               <Download className="w-3 h-3" aria-hidden="true" /><span>MD</span>
             </button>
           )}
           {onExportProjectJson && (
-            <button type="button" data-testid="deliverable-export-json" onClick={onExportProjectJson} title={t('导出完整项目 JSON 备份', 'Export full project JSON backup')} className={MINI_BTN_CLS}>
+            <button type="button" data-testid="deliverable-export-json" onClick={onExportProjectJson} title={t('导出完整项目 JSON 备份', 'Export full project JSON backup')} className={CLS_MINI_BTN}>
               <FileJson className="w-3 h-3" aria-hidden="true" /><span>JSON</span>
             </button>
           )}
@@ -428,31 +514,66 @@ function SidekickDeliverableCard({
           return (
             <div key={`${idx}-${sec.heading}`} className="p-2.5 space-y-1.5">
               <div className="flex items-start justify-between gap-2">
-                <button type="button" aria-expanded={isExp} onClick={() => setExpandedIdx(isExp ? null : idx)} className="flex-1 min-w-0 text-left flex items-start justify-between gap-2 cursor-pointer group">
+                <button
+                  type="button" aria-expanded={isExp} onClick={() => setExpandedIdx(isExp ? null : idx)}
+                  className="flex-1 min-w-0 text-left flex items-start justify-between gap-2 cursor-pointer group"
+                >
                   <div className="min-w-0 space-y-0.5">
                     <p className="text-[12px] font-semibold text-[var(--ink)] group-hover:text-[var(--accent-text)]">{sec.heading}</p>
                     <p className={`text-[11.5px] text-[var(--ink-secondary)] leading-snug ${!isExp ? 'line-clamp-2' : ''}`}>{sec.takeaway}</p>
                   </div>
-                  {isExp ? <ChevronUp className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 mt-0.5" aria-hidden="true" /> : <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 mt-0.5" aria-hidden="true" />}
+                  {isExp
+                    ? <ChevronUp className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 mt-0.5" aria-hidden="true" />
+                    : <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0 mt-0.5" aria-hidden="true" />}
                 </button>
                 {onRewriteSection && (
-                  <button type="button" data-testid={`rewrite-section-btn-${idx}`} onClick={() => { setRewriteIdx(isRewriting ? null : idx); setRewriteDraft(''); }}
-                    title={t('行内改写此章节', 'Rewrite this section inline')}
-                    className="min-h-[22px] px-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[10.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors">
+                  <button
+                    type="button" data-testid={`rewrite-section-btn-${idx}`} title={t('行内改写此章节', 'Rewrite this section inline')}
+                    onClick={() => {
+                      setRewriteIdx(isRewriting ? null : idx);
+                      setRewriteDraft('');
+                    }}
+                    className={CLS_REWRITE_BTN}
+                  >
                     <Edit3 className="w-2.5 h-2.5" aria-hidden="true" /><span>{t('改写', 'Rewrite')}</span>
                   </button>
                 )}
               </div>
               <div className="fn-accordion" data-open={isExp ? 'true' : 'false'}>
-                <div className="fn-accordion-inner"><p className="pt-1.5 border-t border-[var(--border-subtle)] text-[12px] leading-relaxed text-[var(--ink-body)]">{sec.body}</p></div>
+                <div className="fn-accordion-inner">
+                  <p className="pt-1.5 border-t border-[var(--border-subtle)] text-[12px] leading-relaxed text-[var(--ink-body)]">{sec.body}</p>
+                </div>
               </div>
               {isRewriting && (
-                <form onSubmit={(e) => { e.preventDefault(); const c = rewriteDraft.trim(); if (!c) return; onRewriteSection?.(activeArtifact, idx, c); setRewriteDraft(''); setRewriteIdx(null); }} className="pt-1.5 flex items-center gap-1.5">
-                  <input type="text" value={rewriteDraft} onChange={(e) => setRewriteDraft(e.target.value)}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const c = rewriteDraft.trim();
+                    if (!c) return;
+                    onRewriteSection?.(activeArtifact, idx, c);
+                    setRewriteDraft('');
+                    setRewriteIdx(null);
+                  }}
+                  className="pt-1.5 flex items-center gap-1.5"
+                >
+                  <input
+                    type="text" value={rewriteDraft} onChange={(e) => setRewriteDraft(e.target.value)}
                     placeholder={t(`针对「${sec.heading}」的改写要求（如：强化硬件故障根因分析）…`, `Rewrite instruction for "${sec.heading}" (e.g. emphasize hardware fault root cause)…`)}
                     aria-label={t(`改写「${sec.heading}」的要求`, `Rewrite instruction for ${sec.heading}`)}
-                    className="flex-1 min-w-0 h-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]" />
-                  <button type="submit" disabled={!rewriteDraft.trim()} className={`min-h-[28px] px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)] ${DISABLED_CLS} text-[var(--accent-text)] text-[11px] font-semibold cursor-pointer transition-colors`}>{t('应用', 'Apply')}</button>
+                    className={[
+                      'flex-1 min-w-0 h-7 rounded-[6px] border border-[var(--border)] bg-[var(--surface)]',
+                      'px-2.5 text-[11.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]',
+                    ].join(' ')}
+                  />
+                  <button
+                    type="submit" disabled={!rewriteDraft.trim()}
+                    className={[
+                      'min-h-[28px] px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]',
+                      `${CLS_DISABLED} text-[var(--accent-text)] text-[11px] font-semibold cursor-pointer transition-colors`,
+                    ].join(' ')}
+                  >
+                    {t('应用', 'Apply')}
+                  </button>
                 </form>
               )}
             </div>
@@ -464,19 +585,35 @@ function SidekickDeliverableCard({
         <div data-testid="deliverable-entities-summary">
           <div className="flex items-center justify-between gap-2 py-1 px-0.5 border-b border-[var(--border-subtle)]">
             <span className="text-[11.5px] font-medium text-[var(--ink-secondary)] truncate">
-              {uniqueCitedNodes.length > 0 ? t(`关联实体 · ${uniqueCitedNodes.length} 个`, `Grounded entities · ${uniqueCitedNodes.length}`) : t(`关联关系 · ${uniqueCitedEdges.length} 条`, `Grounded relations · ${uniqueCitedEdges.length}`)}
+              {uniqueCitedNodes.length > 0
+                ? t(`关联实体 · ${uniqueCitedNodes.length} 个`, `Grounded entities · ${uniqueCitedNodes.length}`)
+                : t(`关联关系 · ${uniqueCitedEdges.length} 条`, `Grounded relations · ${uniqueCitedEdges.length}`)}
             </span>
-            <button type="button" data-testid="deliverable-entities-toggle" aria-expanded={entitiesExpanded} onClick={() => setEntitiesExpanded((v) => !v)} className="text-[11px] font-medium text-[var(--accent-text)] hover:underline shrink-0 cursor-pointer">
+            <button
+              type="button" data-testid="deliverable-entities-toggle" aria-expanded={entitiesExpanded}
+              onClick={() => setEntitiesExpanded((v) => !v)}
+              className="text-[11px] font-medium text-[var(--accent-text)] hover:underline shrink-0 cursor-pointer"
+            >
               {entitiesExpanded ? t('收起 ▴', 'Collapse ▴') : t('展开 ▾', 'Expand ▾')}
             </button>
           </div>
           {entitiesExpanded && (
             <div data-testid="deliverable-entities-list" className="mt-1.5 max-h-[148px] overflow-y-auto fn-scroll space-y-1 pr-0.5">
               {uniqueCitedNodes.map((node) => (
-                <button key={node.id} type="button" data-testid="deliverable-entity-chip" title={node.name} onClick={() => onTraceGraphItem(node.id)} className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-hover)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer transition-colors">{node.name}</button>
+                <button
+                  key={node.id} type="button" data-testid="deliverable-entity-chip" title={node.name} onClick={() => onTraceGraphItem(node.id)}
+                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[var(--surface)] border border-[var(--border)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] cursor-pointer"
+                >
+                  {node.name}
+                </button>
               ))}
               {uniqueCitedEdges.map((edge) => (
-                <button key={edge.id} type="button" data-testid="deliverable-relation-chip" title={edge.relationLabel} onClick={() => onTraceGraphItem(edge.id)} className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[var(--subtle)] border border-[var(--border)] hover:border-[var(--accent)] text-[11px] font-medium text-[var(--accent-text)] cursor-pointer transition-colors">{edge.relationLabel}</button>
+                <button
+                  key={edge.id} type="button" data-testid="deliverable-relation-chip" title={edge.relationLabel} onClick={() => onTraceGraphItem(edge.id)}
+                  className="block shrink-0 min-h-[26px] leading-[1.35] w-full text-left truncate px-2 py-1 rounded-[5px] bg-[var(--subtle)] border border-[var(--border)] hover:border-[var(--accent)] text-[11px] font-medium text-[var(--accent-text)] cursor-pointer"
+                >
+                  {edge.relationLabel}
+                </button>
               ))}
             </div>
           )}
@@ -484,7 +621,10 @@ function SidekickDeliverableCard({
       )}
 
       {activeArtifact.evidenceGaps.length > 0 && (
-        <NextStepsList isEn={isEn} items={activeArtifact.evidenceGaps.slice(0, 3).map((gap) => ({ key: gap.id, label: gap.label, title: gap.detail, truncate: true, onClick: () => onTriggerGapAction(gap) }))} />
+        <NextStepsList
+          isEn={isEn}
+          items={activeArtifact.evidenceGaps.slice(0, 3).map((gap) => ({ key: gap.id, label: gap.label, title: gap.detail, truncate: true, onClick: () => onTriggerGapAction(gap) }))}
+        />
       )}
     </div>
   );
@@ -524,8 +664,14 @@ export function AgentRail({
     if (threadOpen && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [messages.length, workingState?.activeStepIdx, workingState?.prompt, workingState?.streamingText, threadOpen, isSetupCardVisible]);
 
-  const expandDock = () => { onToggleOpen(true); if (typeof window !== 'undefined') window.setTimeout(() => textareaRef.current?.focus(), 60); };
-  const minimizeDock = () => { if (isSetupCardVisible) onCloseModelSetup?.(); if (open) onToggleOpen(false); };
+  const expandDock = () => {
+    onToggleOpen(true);
+    if (typeof window !== 'undefined') window.setTimeout(() => textareaRef.current?.focus(), 60);
+  };
+  const minimizeDock = () => {
+    if (isSetupCardVisible) onCloseModelSetup?.();
+    if (open) onToggleOpen(false);
+  };
   const submitDraft = () => {
     const clean = draft.trim();
     if (!clean || workingState) return;
@@ -539,8 +685,10 @@ export function AgentRail({
     onSendMessage(t(`改写「${art.title}」的「${heading}」章节：${instruction}`, `Rewrite section "${heading}" of "${art.title}": ${instruction}`));
   };
   const setupCardEl = (
-    <SidekickModelSetupCard modelStatus={modelStatus} requiredSlot={setupRequiredSlot}
-      onStatusUpdated={onModelStatusUpdated} onOpenPluginConnect={onOpenPluginConnect} onClose={onCloseModelSetup} />
+    <SidekickModelSetupCard
+      modelStatus={modelStatus} requiredSlot={setupRequiredSlot}
+      onStatusUpdated={onModelStatusUpdated} onOpenPluginConnect={onOpenPluginConnect} onClose={onCloseModelSetup}
+    />
   );
 
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
@@ -549,133 +697,213 @@ export function AgentRail({
   const engineSummary = useMemo(() => formatActiveEngineSummary(modelStatus, locale), [modelStatus, locale]);
   const embeddingDisplay = useMemo(() => resolveEmbeddingDisplay(modelStatus, locale), [modelStatus, locale]);
   const stageMeta = getStagesForLocale(locale).find((s) => s.id === stage);
-  const hasMessageNextSteps = useMemo(() => messages.some((m) => (m.actions ?? []).some((a) => !isSuppressedAction(a)) || Boolean(m.artifact?.evidenceGaps?.length)), [messages]);
+  const hasMessageNextSteps = useMemo(
+    () => messages.some((m) => (m.actions ?? []).some((a) => !isSuppressedAction(a)) || Boolean(m.artifact?.evidenceGaps?.length)),
+    [messages],
+  );
   const visibleAnchors = contextExpanded ? graph.nodes : graph.nodes.slice(0, 4);
+  const asideCls = threadOpen
+    ? 'fixed inset-y-[52px] right-0 z-40 w-[min(340px,100vw)] lg:static lg:inset-auto lg:z-auto lg:w-[300px] xl:w-[336px] shrink-0 h-[calc(100dvh-52px)] lg:h-full flex flex-col'
+    : 'hidden lg:flex lg:w-[44px] shrink-0 h-full flex-col';
+
+  const activeThreadView = (
+  <div className="fn-reveal flex flex-col h-full min-h-0">
+    <div className="px-3.5 h-[44px] border-b border-[var(--border)] bg-[var(--rail-bg)] flex items-center justify-between gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="text-[13px] font-semibold text-[var(--ink)] shrink-0">Sidekick</span>
+        <span className="text-[12px] text-[var(--ink-secondary)] truncate">· {stageMeta ? `${stageMeta.step} ${stageMeta.label}` : contextLabel}</span>
+        {modelStatus && engineSummary.configured && <span data-testid="sidekick-active-model-badge" className="sr-only">{engineSummary.shortLabel}</span>}
+        {modelStatus && <span data-testid="sidekick-embedding-status" className="sr-only">{embeddingDisplay.badgeLabel}</span>}
+      </div>
+      <button
+        type="button" data-testid="sidekick-collapse-btn" onClick={minimizeDock}
+        aria-label={t('收起 Sidekick', 'Minimize Sidekick')} title={t('收起右侧 Sidekick 栏', 'Collapse Sidekick Dock')}
+        className={`h-[26px] w-[26px] text-[var(--ink-secondary)] hover:text-[var(--ink)] shrink-0 ${CLS_ICON_BOX}`}
+      >
+        <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
+    </div>
+
+    {recentPageUpdate && (
+      <div className="px-3.5 py-1.5 border-b border-[var(--border)] bg-[var(--success-tint)] text-[var(--success-text)] text-[12px] font-medium flex items-start gap-1.5 shrink-0">
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+        <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug" title={recentPageUpdate.summary}>{recentPageUpdate.summary}</span>
+      </div>
+    )}
+
+    <div className="fn-accordion flex-1 min-h-0 flex flex-col" data-open={threadOpen ? 'true' : 'false'}>
+      <div className="fn-accordion-inner flex-1 min-h-0 flex flex-col">
+        {graph.nodes.length > 0 && (
+          <div data-testid="sidekick-context-anchors" className="px-3 py-2 border-b border-[var(--border)] bg-[var(--rail-bg)] space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold text-[var(--ink-secondary)]">
+                {t(`上下文锚点 · ${graph.nodes.length} 个实体`, `Context Anchors · ${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'}`)}
+              </span>
+              {graph.nodes.length > 4 && (
+                <button
+                  type="button" data-testid="sidekick-context-toggle" aria-expanded={contextExpanded}
+                  onClick={() => setContextExpanded((p) => !p)}
+                  className="text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  {contextExpanded ? t('收起 ▴', 'Collapse ▴') : t('展开全部 ▾', 'Show all ▾')}
+                </button>
+              )}
+            </div>
+            <div className={`flex flex-wrap items-center justify-start gap-1.5 ${contextExpanded ? 'max-h-[156px] overflow-y-auto fn-scroll pr-0.5' : ''}`}>
+              {visibleAnchors.map((node) => (
+                <button
+                  key={node.id} type="button" onClick={() => onTraceGraphItem(node.id)}
+                  className={[
+                    'px-2 py-0.5 rounded-[5px] bg-[var(--surface)] border border-[var(--border)]',
+                    'hover:border-[var(--border-hover)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)]',
+                    'text-left cursor-pointer transition-colors max-w-full truncate',
+                  ].join(' ')}
+                >
+                  {node.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3 py-2.5 flex flex-col gap-2">
+          {messages.map((msg, idx) => {
+            const visibleActions = (msg.actions ?? []).filter((act) => !isSuppressedAction(act));
+            return (
+              <div key={`${idx}-${msg.id}`} className={msg.role === 'user' ? CLS_USER_BUBBLE : CLS_ASST_BUBBLE}>
+                {msg.pageUpdate && <UpdatedBadge summary={msg.pageUpdate.summary} isEn={isEn} />}
+                <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                {isSetupCardVisible && idx === latestSetupMsgIdx && setupCardEl}
+                {msg.artifact && (
+                  <div className="space-y-2">
+                    <SidekickDeliverableCard
+                      projectId={projectId} artifact={msg.artifact} markdown={msg.artifactMarkdown ?? buildArtifactMd(msg.artifact)}
+                      artifactHistory={artifactHistory} graph={graph} onTraceGraphItem={onTraceGraphItem}
+                      onOpenReportWorkbench={onOpenReportWorkbench} onTriggerGapAction={onTriggerGapAction}
+                      onRewriteSection={fallbackRewrite} onExportProjectJson={onExportProjectJson}
+                    />
+                  </div>
+                )}
+                {visibleActions.length > 0 && (
+                  <NextStepsList
+                    isEn={isEn}
+                    items={visibleActions.map((act) => ({
+                      key: act.id, label: sanitizeAgentUiText(act.label.replace(/\s*→\s*$/, ''), isEn),
+                      truncate: true, onClick: () => onTriggerAction(act),
+                    }))}
+                  />
+                )}
+              </div>
+            );
+          })}
+
+          {isSetupCardVisible && latestSetupMsgIdx === -1 && setupCardEl}
+
+          {!workingState && !hasMessageNextSteps && nextSteps.length > 0 && (
+            <NextStepsList
+              isEn={isEn} testId="sidekick-next-steps" className="pt-1.5 space-y-0.5"
+              items={nextSteps.map((step) => ({ key: step.label, label: sanitizeAgentUiText(step.label, isEn), onClick: () => onSendMessage(step.prompt) }))}
+            />
+          )}
+
+          {workingState && (
+            <>
+              {!workingState.promptPersisted && (
+                <div className={CLS_USER_BUBBLE}><p className="whitespace-pre-wrap break-words">{workingState.prompt}</p></div>
+              )}
+              <SidekickThinkingWaveCard workingState={workingState} engineCompactLabel={engineSummary.compactLabel} isEn={isEn} />
+              {(workingState.streamingText || workingState.pageUpdate) && (
+                <div className={CLS_ASST_BUBBLE}>
+                  {workingState.pageUpdate && <UpdatedBadge summary={workingState.pageUpdate.summary} isEn={isEn} />}
+                  {workingState.streamingText && (
+                    <p data-testid="sidekick-streaming-text" className="text-[13px] leading-[1.58] text-[var(--ink)] whitespace-pre-wrap break-words">
+                      {workingState.streamingText}
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+
+    <div className="border-t border-[var(--border)] bg-[var(--rail-bg)] px-3 py-2.5 space-y-2 shrink-0">
+      <div data-testid="sidekick-quick-actions" className="flex flex-wrap items-center gap-1.5">
+        {quickPrompts.map((item) => (
+          <button key={item.label} type="button" disabled={Boolean(workingState)} onClick={() => onSendMessage(item.prompt)} className={CLS_QUICK_BTN}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        submitDraft();
+      }}>
+        <label htmlFor="sidekick-floating-input" className="sr-only">{t('向 Sidekick 提问当前页面内容', 'Ask Sidekick about the current view')}</label>
+        <div className="flex items-end gap-2 rounded-[8px] border border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--accent)] px-2.5 py-1.5 transition-colors">
+          <textarea
+            ref={textareaRef} id="sidekick-floating-input" rows={2} value={draft} disabled={Boolean(workingState)}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (!e.nativeEvent.isComposing && e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                submitDraft();
+              }
+            }}
+            placeholder={STAGE_PLACEHOLDER[stage][isEn ? 1 : 0]}
+            className={[
+              'flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5]',
+              'text-[var(--ink)] placeholder:text-[var(--ink-secondary)] focus:outline-none py-0.5 disabled:text-[var(--disabled-ink)] disabled:opacity-100',
+            ].join(' ')}
+          />
+          <button
+            type="submit" disabled={!draft.trim() || Boolean(workingState)}
+            aria-label={t('发送消息给 Sidekick', 'Send message to Sidekick')} title={t('发送 (Enter)', 'Send (Enter)')}
+            className={[
+              'h-8 w-8 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]',
+              `text-[var(--accent-text)] ${CLS_DISABLED} inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors`,
+            ].join(' ')}
+          >
+            {workingState ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <ArrowUp className="w-4 h-4" aria-hidden="true" />}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+  );
 
   return (
-    <aside aria-label={t('Sidekick 指令与对话栏', 'Sidekick command and thread bar')} data-testid="sidekick-right-dock"
-      className={threadOpen ? 'fixed inset-y-[52px] right-0 z-40 w-[min(340px,100vw)] lg:static lg:inset-auto lg:z-auto lg:w-[300px] xl:w-[336px] shrink-0 h-[calc(100dvh-52px)] lg:h-full flex flex-col' : 'hidden lg:flex lg:w-[44px] shrink-0 h-full flex-col'}>
+    <aside aria-label={t('Sidekick 指令与对话栏', 'Sidekick command and thread bar')} data-testid="sidekick-right-dock" className={asideCls}>
       <div ref={dockRef} className="fn-dock-shell lg-dock w-full h-full flex flex-col bg-[var(--rail-bg)] border-l border-[var(--border)] rounded-none overflow-hidden">
         {!threadOpen ? (
           <div className="flex flex-col items-center py-3 px-1.5 gap-3 h-full">
-            <button type="button" onClick={expandDock} aria-label={t('展开 Sidekick 输入栏', 'Expand Sidekick composer')} title={t('展开右侧 Sidekick 栏', 'Expand Sidekick Dock')} className="h-8 w-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] inline-flex items-center justify-center text-[var(--ink)] cursor-pointer transition-colors">
+            <button
+              type="button" onClick={expandDock} className={`h-8 w-8 text-[var(--ink)] ${CLS_ICON_BOX}`}
+              aria-label={t('展开 Sidekick 输入栏', 'Expand Sidekick composer')} title={t('展开右侧 Sidekick 栏', 'Expand Sidekick Dock')}
+            >
               <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
             </button>
-            <button type="button" onClick={expandDock} aria-label={t('展开 Sidekick 对话记录', 'Expand Sidekick thread')} className="flex flex-col items-center gap-1.5 py-2 px-0.5 rounded-[6px] hover:bg-[var(--subtle-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink)] transition-colors cursor-pointer">
+            <button
+              type="button" onClick={expandDock} aria-label={t('展开 Sidekick 对话记录', 'Expand Sidekick thread')}
+              className="flex flex-col items-center gap-1.5 py-2 px-0.5 rounded-[6px] hover:bg-[var(--subtle-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer"
+            >
               <span className="[writing-mode:vertical-rl] text-[11.5px] font-medium tracking-wider">Sidekick</span>
-              {userTurnCount > 0 && <span data-testid="sidekick-collapsed-count-badge" className="px-1 py-0.5 rounded-[4px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[10.5px] leading-none whitespace-nowrap font-semibold text-[var(--accent-text)] tabular-nums">{messages.length}</span>}
+              {userTurnCount > 0 && (
+                <span
+                  data-testid="sidekick-collapsed-count-badge"
+                  className={[
+                    'px-1 py-0.5 rounded-[4px] border border-[var(--accent-border)] bg-[var(--accent-tint)]',
+                    'text-[10.5px] leading-none whitespace-nowrap font-semibold text-[var(--accent-text)] tabular-nums',
+                  ].join(' ')}
+                >
+                  {messages.length}
+                </span>
+              )}
             </button>
           </div>
         ) : (
-          <div className="fn-reveal flex flex-col h-full min-h-0">
-            <div className="px-3.5 h-[44px] border-b border-[var(--border)] bg-[var(--rail-bg)] flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[13px] font-semibold text-[var(--ink)] shrink-0">Sidekick</span>
-                <span className="text-[12px] text-[var(--ink-secondary)] truncate">· {stageMeta ? `${stageMeta.step} ${stageMeta.label}` : contextLabel}</span>
-                {modelStatus && engineSummary.configured && <span data-testid="sidekick-active-model-badge" className="sr-only">{engineSummary.shortLabel}</span>}
-                {modelStatus && <span data-testid="sidekick-embedding-status" className="sr-only">{embeddingDisplay.badgeLabel}</span>}
-              </div>
-              <button type="button" data-testid="sidekick-collapse-btn" onClick={minimizeDock} aria-label={t('收起 Sidekick', 'Minimize Sidekick')} title={t('收起右侧 Sidekick 栏', 'Collapse Sidekick Dock')} className="h-[26px] w-[26px] rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors">
-                <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {recentPageUpdate && (
-              <div className="px-3.5 py-1.5 border-b border-[var(--border)] bg-[var(--success-tint)] text-[var(--success-text)] text-[12px] font-medium flex items-start gap-1.5 shrink-0">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug" title={recentPageUpdate.summary}>{recentPageUpdate.summary}</span>
-              </div>
-            )}
-
-            <div className="fn-accordion flex-1 min-h-0 flex flex-col" data-open={threadOpen ? 'true' : 'false'}>
-              <div className="fn-accordion-inner flex-1 min-h-0 flex flex-col">
-                {graph.nodes.length > 0 && (
-                  <div data-testid="sidekick-context-anchors" className="px-3 py-2 border-b border-[var(--border)] bg-[var(--rail-bg)] space-y-1.5 shrink-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11.5px] font-semibold text-[var(--ink-secondary)]">{t(`上下文锚点 · ${graph.nodes.length} 个实体`, `Context Anchors · ${graph.nodes.length} ${graph.nodes.length === 1 ? 'entity' : 'entities'}`)}</span>
-                      {graph.nodes.length > 4 && (
-                        <button type="button" data-testid="sidekick-context-toggle" aria-expanded={contextExpanded} onClick={() => setContextExpanded((p) => !p)} className="text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer shrink-0 whitespace-nowrap">
-                          {contextExpanded ? t('收起 ▴', 'Collapse ▴') : t('展开全部 ▾', 'Show all ▾')}
-                        </button>
-                      )}
-                    </div>
-                    <div className={`flex flex-wrap items-center justify-start gap-1.5 ${contextExpanded ? 'max-h-[156px] overflow-y-auto fn-scroll pr-0.5' : ''}`}>
-                      {visibleAnchors.map((node) => (
-                        <button key={node.id} type="button" onClick={() => onTraceGraphItem(node.id)} className="px-2 py-0.5 rounded-[5px] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-hover)] hover:bg-[var(--subtle)] text-[11px] font-medium text-[var(--ink-body)] text-left cursor-pointer transition-colors max-w-full truncate">{node.name}</button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto fn-scroll px-3 py-2.5 flex flex-col gap-2">
-                  {messages.map((msg, idx) => {
-                    const visibleActions = (msg.actions ?? []).filter((act) => !isSuppressedAction(act));
-                    return (
-                      <div key={`${idx}-${msg.id}`} className={msg.role === 'user' ? USER_BUBBLE_CLS : ASSISTANT_BUBBLE_CLS}>
-                        {msg.pageUpdate && <UpdatedBadge summary={msg.pageUpdate.summary} isEn={isEn} />}
-                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                        {isSetupCardVisible && idx === latestSetupMsgIdx && setupCardEl}
-                        {msg.artifact && (
-                          <div className="space-y-2">
-                            <SidekickDeliverableCard projectId={projectId} artifact={msg.artifact} markdown={msg.artifactMarkdown ?? buildArtifactMd(msg.artifact)}
-                              artifactHistory={artifactHistory} graph={graph} onTraceGraphItem={onTraceGraphItem} onOpenReportWorkbench={onOpenReportWorkbench}
-                              onTriggerGapAction={onTriggerGapAction} onRewriteSection={fallbackRewrite} onExportProjectJson={onExportProjectJson} />
-                          </div>
-                        )}
-                        {visibleActions.length > 0 && (
-                          <NextStepsList isEn={isEn} items={visibleActions.map((act) => ({ key: act.id, label: sanitizeAgentUiText(act.label.replace(/\s*→\s*$/, ''), isEn), truncate: true, onClick: () => onTriggerAction(act) }))} />
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {isSetupCardVisible && latestSetupMsgIdx === -1 && setupCardEl}
-
-                  {!workingState && !hasMessageNextSteps && nextSteps.length > 0 && (
-                    <NextStepsList isEn={isEn} testId="sidekick-next-steps" className="pt-1.5 space-y-0.5"
-                      items={nextSteps.map((step) => ({ key: step.label, label: sanitizeAgentUiText(step.label, isEn), onClick: () => onSendMessage(step.prompt) }))} />
-                  )}
-
-                  {workingState && (
-                    <>
-                      {!workingState.promptPersisted && <div className={USER_BUBBLE_CLS}><p className="whitespace-pre-wrap break-words">{workingState.prompt}</p></div>}
-                      <SidekickThinkingWaveCard workingState={workingState} engineCompactLabel={engineSummary.compactLabel} isEn={isEn} />
-                      {(workingState.streamingText || workingState.pageUpdate) && (
-                        <div className={ASSISTANT_BUBBLE_CLS}>
-                          {workingState.pageUpdate && <UpdatedBadge summary={workingState.pageUpdate.summary} isEn={isEn} />}
-                          {workingState.streamingText && <p data-testid="sidekick-streaming-text" className="text-[13px] leading-[1.58] text-[var(--ink)] whitespace-pre-wrap break-words">{workingState.streamingText}</p>}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="border-t border-[var(--border)] bg-[var(--rail-bg)] px-3 py-2.5 space-y-2 shrink-0">
-              <div data-testid="sidekick-quick-actions" className="flex flex-wrap items-center gap-1.5">
-                {quickPrompts.map((item) => (
-                  <button key={item.label} type="button" disabled={Boolean(workingState)} onClick={() => onSendMessage(item.prompt)}
-                    className={`h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] hover:text-[var(--ink)] ${DISABLED_CLS} text-[11px] font-medium text-[var(--ink-secondary)] whitespace-nowrap cursor-pointer transition-colors shrink-0`}>
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-              <form onSubmit={(e) => { e.preventDefault(); submitDraft(); }}>
-                <label htmlFor="sidekick-floating-input" className="sr-only">{t('向 Sidekick 提问当前页面内容', 'Ask Sidekick about the current view')}</label>
-                <div className="flex items-end gap-2 rounded-[8px] border border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--accent)] px-2.5 py-1.5 transition-colors">
-                  <textarea ref={textareaRef} id="sidekick-floating-input" rows={2} value={draft} disabled={Boolean(workingState)} onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) { e.preventDefault(); submitDraft(); } }}
-                    placeholder={STAGE_PLACEHOLDER[stage][isEn ? 1 : 0]}
-                    className="flex-1 min-w-0 max-h-[96px] bg-transparent border-0 resize-none text-[13px] leading-[1.5] text-[var(--ink)] placeholder:text-[var(--ink-secondary)] focus:outline-none py-0.5 disabled:text-[var(--disabled-ink)] disabled:opacity-100" />
-                  <button type="submit" disabled={!draft.trim() || Boolean(workingState)} aria-label={t('发送消息给 Sidekick', 'Send message to Sidekick')} title={t('发送 (Enter)', 'Send (Enter)')}
-                    className={`h-8 w-8 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)] text-[var(--accent-text)] ${DISABLED_CLS} inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors`}>
-                    {workingState ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <ArrowUp className="w-4 h-4" aria-hidden="true" />}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
+          activeThreadView
         )}
       </div>
     </aside>

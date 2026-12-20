@@ -12,110 +12,59 @@ import type { BlobStorageAdapter } from '../storage/blobStorage';
 import { updateProjectStageAndUi } from '../orchestrator/orchShared';
 
 export interface FieldNotesToolAnnotations {
-  readOnlyHint: boolean;
-  destructiveHint: boolean;
-  idempotentHint: boolean;
-  openWorldHint: boolean;
+  readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean;
 }
 export interface FieldNotesToolDefinition {
-  name: string;
-  description: string;
-  skillName: string;
-  mutatesWorkspace: boolean;
-  annotations: FieldNotesToolAnnotations;
-  inputZodSchema: z.ZodType<Record<string, unknown>>;
-  jsonSchema: Record<string, unknown>;
+  name: string; description: string; skillName: string; mutatesWorkspace: boolean;
+  annotations: FieldNotesToolAnnotations; inputZodSchema: z.ZodType<Record<string, unknown>>; jsonSchema: Record<string, unknown>;
 }
 export interface ExecutedToolRecord {
-  toolName: string;
-  skillName: string;
-  mutatesWorkspace: boolean;
-  ok: boolean;
-  summary: string;
-  error?: string;
+  toolName: string; skillName: string; mutatesWorkspace: boolean; ok: boolean; summary: string; error?: string;
 }
 export interface CommittedWriteRecord {
-  toolName: string;
-  skillName: string;
-  dedupeKey: string;
-  outcome: { ok: boolean; result: Record<string, unknown> };
+  toolName: string; skillName: string; dedupeKey: string; outcome: { ok: boolean; result: Record<string, unknown> };
 }
 export interface SkillToolDispatcherCallbacks {
-  onStepProgress?: (stepLabel: string, skill: string) => void;
-  onStatePatch?: (workspace: StudioState) => void;
-  onPageUpdate?: (pageUpdate: PageUpdateNotice) => void;
-  onTokenDelta?: (delta: string) => void;
+  onStepProgress?: (stepLabel: string, skill: string) => void; onStatePatch?: (workspace: StudioState) => void;
+  onPageUpdate?: (pageUpdate: PageUpdateNotice) => void; onTokenDelta?: (delta: string) => void;
 }
 export interface CreateToolDispatcherParams {
-  db: AppDatabase;
-  blobStorage: BlobStorageAdapter;
-  modelRouter: ModelRouterInterface;
-  skillRegistry: SkillRegistry;
-  projectId: string;
-  stage?: StageId;
-  userMsgId?: string | null;
-  readOnlyTurn?: boolean;
-  readOnlyReason?: string | null;
-  signal?: AbortSignal;
-  callbacks?: SkillToolDispatcherCallbacks;
+  db: AppDatabase; blobStorage: BlobStorageAdapter; modelRouter: ModelRouterInterface; skillRegistry: SkillRegistry;
+  projectId: string; stage?: StageId; userMsgId?: string | null; readOnlyTurn?: boolean; readOnlyReason?: string | null;
+  signal?: AbortSignal; callbacks?: SkillToolDispatcherCallbacks;
 }
 export interface ToolDispatcherState {
-  executedTools: ExecutedToolRecord[];
-  executedSkills: string[];
-  latestWorkspace: StudioState | null;
+  executedTools: ExecutedToolRecord[]; executedSkills: string[]; latestWorkspace: StudioState | null;
   latestPageUpdate: PageUpdateNotice | null;
   latestArtifact: { artifactId: string; artifact: GeneratedArtifact; artifactMarkdown: string } | null;
   collectedActions: AgentActionChip[];
 }
 
+const optStr = () => z.string().nullable().optional();
+const optBool = () => z.boolean().nullable().optional();
+const optStrArr = () => z.array(z.string()).nullable().optional();
 const EmptyObjSchema = z.object({});
 const ListCuratedSlicesArgsSchema = z.object({
   modality: z.enum(['document', 'audio', 'video', 'image', 'text']).nullable().optional(),
-  onlyFocused: z.boolean().nullable().optional(),
-  keyword: z.string().nullable().optional(),
-  limit: z.number().int().min(1).max(30).nullable().optional(),
+  onlyFocused: optBool(), keyword: optStr(), limit: z.number().int().min(1).max(30).nullable().optional(),
 });
-const RunCurationScoperArgsSchema = z.object({
-  mode: z.enum(['nl_query', 'reset_all']),
-  instruction: z.string().nullable().optional(),
-});
-const SwitchResearchLensArgsSchema = z.object({
-  lensIdOrSlug: z.string(),
-  targetStage: z.enum(['ontology', 'studio']).nullable().optional(),
-});
+const RunCurationScoperArgsSchema = z.object({ mode: z.enum(['nl_query', 'reset_all']), instruction: optStr() });
+const SwitchResearchLensArgsSchema = z.object({ lensIdOrSlug: z.string(), targetStage: z.enum(['ontology', 'studio']).nullable().optional() });
 const RunOntologyArchitectArgsSchema = z.object({
-  mode: z.enum(['induce_lenses', 'evolve_dimension']),
-  instruction: z.string().nullable().optional(),
-  entityName: z.string().nullable().optional(),
+  mode: z.enum(['induce_lenses', 'evolve_dimension']), instruction: optStr(), entityName: optStr(),
   color: z.enum(['teal', 'lapis', 'amber', 'crimson', 'plum', 'forest']).nullable().optional(),
-  description: z.string().nullable().optional(),
-  relationName: z.string().nullable().optional(),
-  fromTypeId: z.string().nullable().optional(),
-  toTypeId: z.string().nullable().optional(),
+  description: optStr(), relationName: optStr(), fromTypeId: optStr(), toTypeId: optStr(),
 });
 const RunKgExtractorArgsSchema = z.object({
-  mode: z.enum(['full', 'incremental']).nullable().optional(),
-  entityTypeIds: z.array(z.string()).nullable().optional(),
-  relationTypeIds: z.array(z.string()).nullable().optional(),
+  mode: z.enum(['full', 'incremental']).nullable().optional(), entityTypeIds: optStrArr(), relationTypeIds: optStrArr(),
 });
-const RunEpistemicAuditorArgsSchema = z.object({
-  instruction: z.string().nullable().optional(),
-  focusItemId: z.string().nullable().optional(),
-  readOnly: z.boolean().nullable().optional(),
-});
-const RunGraphCuratorArgsSchema = z.object({
-  instruction: z.string(),
-  selectedGraphItemId: z.string().nullable().optional(),
-});
+const RunEpistemicAuditorArgsSchema = z.object({ instruction: optStr(), focusItemId: optStr(), readOnly: optBool() });
+const RunGraphCuratorArgsSchema = z.object({ instruction: z.string(), selectedGraphItemId: optStr() });
 const RunGroundedSynthesizerArgsSchema = z.object({
   artifactKind: z.enum(['framework', 'design', 'contradictions', 'timeline', 'custom']),
-  instruction: z.string(),
-  targetSectionIndex: z.number().int().min(0).nullable().optional(),
+  instruction: z.string(), targetSectionIndex: z.number().int().min(0).nullable().optional(),
 });
-const IngestPresetSourceArgsSchema = z.object({
-  presetId: z.enum(['PRESET-IMG-RELAY', 'PRESET-PDF-SENSOR']),
-  stayOnStage: z.boolean().nullable().optional(),
-});
+const IngestPresetSourceArgsSchema = z.object({ presetId: z.enum(['PRESET-IMG-RELAY', 'PRESET-PDF-SENSOR']), stayOnStage: optBool() });
 const NavigateStageArgsSchema = z.object({
   stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   graphFilter: z.enum(['all', 'tension_hypothesis', 'confirmed']).nullable().optional(),
@@ -137,25 +86,33 @@ type ToolSpec = [name: string, skillName: string, mutates: boolean, destructive:
 
 const TOOL_SPECS: ReadonlyArray<ToolSpec> = [
   ['inspect_workspace', 'workspace-inspector', false, false, true, EmptyObjSchema,
-    'Read-only inspection of current project stage, sources, focused/total slice counts, ontology lenses, knowledge graph totals, latest artifact, and registered FieldNotes SKILL.md capabilities. Call this first during planning/discussion or before chaining skills.'],
+    'Read-only inspection of current project stage, sources, focused/total slice counts, ontology lenses, '
+    + 'knowledge graph totals, latest artifact, and registered FieldNotes SKILL.md capabilities. '
+    + 'Call this first during planning/discussion or before chaining skills.'],
   ['list_curated_slices', 'multimodal-slicer', false, false, true, ListCuratedSlicesArgsSchema,
     'Read-only search over Stage 01 curated evidence slices. Filter by modality (document/audio/video/image/text), onlyFocused, or keyword.'],
   ['inspect_ontology_and_graph', 'ontology-architect', false, false, true, EmptyObjSchema,
     'Read-only inspection of the active ontology lens, entity types, relation types, canonical KG nodes, edges (observed/tension/hypothesis), and evidence gaps.'],
   ['run_curation_scoper', 'curation-scoper', true, false, false, RunCurationScoperArgsSchema,
-    'Stage 01 Skill (curation-scoper): Scope/filter focused field slices by modality, theme, source, keywords, or semantic meaning, or restore all slices ("reset_all"). Mutates workspace focused slice set.'],
+    'Stage 01 Skill (curation-scoper): Scope/filter focused field slices by modality, theme, source, keywords, '
+    + 'or semantic meaning, or restore all slices ("reset_all"). Mutates workspace focused slice set.'],
   ['switch_research_lens', 'ontology-architect', true, false, true, SwitchResearchLensArgsSchema,
     'Deterministically switch the active 02 Ontology / 03 Graph research lens projection by ID or slug without re-running extraction.'],
   ['run_ontology_architect', 'ontology-architect', true, true, false, RunOntologyArchitectArgsSchema,
-    'Stage 02 Skill (ontology-architect): Either induce 3 complementary research lenses ("induce_lenses") over focused Stage 01 slices, or evolve the schema ("evolve_dimension") with a custom entity/relation dimension. Requires focused slices (Curate-First gate). Pair with run_kg_extractor_resolver and run_epistemic_auditor after inducing/evolving.'],
+    'Stage 02 Skill (ontology-architect): Either induce 3 complementary research lenses ("induce_lenses") over focused Stage 01 slices, '
+    + 'or evolve the schema ("evolve_dimension") with a custom entity/relation dimension. Requires focused slices (Curate-First gate). '
+    + 'Pair with run_kg_extractor_resolver and run_epistemic_auditor after inducing/evolving.'],
   ['run_kg_extractor_resolver', 'kg-extractor-resolver', true, true, false, RunKgExtractorArgsSchema,
     'Stage 02->03 Skill (kg-extractor-resolver): Extract grounded canonical nodes, mentions, and observed triples from focused slices under the shared ontology pool ("full" or "incremental").'],
   ['run_epistemic_auditor', 'epistemic-auditor', true, false, false, RunEpistemicAuditorArgsSchema,
-    'Stage 03 Skill (epistemic-auditor): Audit cross-source contradictions, causal hypotheses, isolated claims, and missing field evidence gaps. Defaults to readOnly=true; pass readOnly=false only when persisting newly inferred tensions/hypotheses after graph builds.'],
+    'Stage 03 Skill (epistemic-auditor): Audit cross-source contradictions, causal hypotheses, isolated claims, and missing field evidence gaps. '
+    + 'Defaults to readOnly=true; pass readOnly=false only when persisting newly inferred tensions/hypotheses after graph builds.'],
   ['run_graph_curator', 'graph-curator', true, true, false, RunGraphCuratorArgsSchema,
     'Stage 03 Skill (graph-curator): Govern the Knowledge Graph by recording user_graph_overrides (merge nodes, rename, retype, confirm hypothesis, delete node/edge, add edge).'],
   ['run_grounded_synthesizer', 'grounded-synthesizer', true, false, false, RunGroundedSynthesizerArgsSchema,
-    'Stage 03 / Stage 04 Skill (grounded-synthesizer): Draft or rewrite a citation-verified Markdown deliverable (executive report, status survey, bid assessment, framework, design brief, contradictions, timeline, or custom synthesis) grounded strictly in workspace nodes/edges.'],
+    'Stage 03 / Stage 04 Skill (grounded-synthesizer): Draft or rewrite a citation-verified Markdown deliverable '
+    + '(executive report, status survey, bid assessment, framework, design brief, contradictions, timeline, or custom synthesis) '
+    + 'grounded strictly in workspace nodes/edges.'],
   ['ingest_preset_source', 'multimodal-slicer', true, false, true, IngestPresetSourceArgsSchema,
     'Stage 01 Skill (multimodal-slicer preset): Ingest a staged Case #04 field preset (PRESET-IMG-RELAY or PRESET-PDF-SENSOR) into the workspace.'],
   ['navigate_stage', 'workspace-projector', true, false, true, NavigateStageArgsSchema,
@@ -287,7 +244,10 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         sources: ws.sources.map((s) => ({ id: s.id, title: s.title, modality: s.modality, included: s.included, meta: s.meta, summary: s.summary.slice(0, 200) })),
         sliceStats: { total: ws.slices.length, focused: focused.length },
         lenses: (ws.lenses ?? []).map((l) => ({ id: l.id, slug: l.slug ?? l.id, name: l.name, entityTypeCount: l.entityTypes.length, relationTypeCount: l.relationTypes.length })),
-        graphStats: { nodeCount: graph.nodes.length, edgeCount: graph.edges.length, selectedGraphItemId: ws.selectedGraphItemId ?? null, evidenceGapCount: ws.latestArtifact?.evidenceGaps?.length ?? 0 },
+        graphStats: {
+          nodeCount: graph.nodes.length, edgeCount: graph.edges.length,
+          selectedGraphItemId: ws.selectedGraphItemId ?? null, evidenceGapCount: ws.latestArtifact?.evidenceGaps?.length ?? 0,
+        },
         latestArtifactId: ws.latestArtifact?.id ?? null,
         skills: skillRegistry.listSkillMetadata().map((s) => ({ name: s.name, slot: s.slot, stage: s.stage, description: s.description })),
       });
@@ -320,16 +280,19 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         entityTypes: ws.entityTypes.map((et) => ({ id: et.id, name: et.name, color: et.color, description: et.description })),
         relationTypes: ws.relationTypes.map((rt) => ({ id: rt.id, name: rt.name, label: rt.label, fromTypeId: rt.fromTypeId, toTypeId: rt.toTypeId })),
         nodes: graph.nodes.slice(0, 30).map((n) => ({ id: n.id, name: n.name, entityTypeId: n.entityTypeId, mentionCount: n.mentions?.length ?? 0 })),
-        edges: graph.edges.slice(0, 35).map((e) => ({ id: e.id, fromNodeId: e.fromNodeId, toNodeId: e.toNodeId, relationTypeId: e.relationTypeId, edgeNature: e.edgeNature ?? 'observed', evidenceNote: e.evidenceNote.slice(0, 160) })),
+        edges: graph.edges.slice(0, 35).map((e) => ({
+          id: e.id, fromNodeId: e.fromNodeId, toNodeId: e.toNodeId,
+          relationTypeId: e.relationTypeId, edgeNature: e.edgeNature ?? 'observed', evidenceNote: e.evidenceNote.slice(0, 160),
+        })),
         evidenceGaps: ws.latestArtifact?.evidenceGaps ?? [],
       });
     },
     async run_curation_scoper(def, raw, key, ctx) {
       const args = RunCurationScoperArgsSchema.parse(raw);
-      const out = await skillRegistry.getSkill('curation-scoper').run(
-        args.mode === 'reset_all' ? { prompt: null, explicitFilters: { mode: 'reset_all' }, persistMessage: false } : { prompt: args.instruction?.trim() || 'Focus relevant slices', persistMessage: false },
-        ctx,
-      );
+      const input = args.mode === 'reset_all'
+        ? { prompt: null, explicitFilters: { mode: 'reset_all' as const }, persistMessage: false }
+        : { prompt: args.instruction?.trim() || 'Focus relevant slices', persistMessage: false };
+      const out = await skillRegistry.getSkill('curation-scoper').run(input, ctx);
       await publishWorkspace(out.workspace, out.pageUpdate, 'sources');
       if (out.assistantMessage.actions) state.collectedActions.push(...out.assistantMessage.actions);
       return recordOutcome(def, key, `Scoped Stage 01 slices (${out.focusedSliceCount}/${out.totalSliceCount} focused).`, true, {
@@ -344,14 +307,19 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       const targetStage: StageId = args.targetStage ?? 'ontology';
       const pageUpdate: PageUpdateNotice = { stage: targetStage, summary: `Switched active lens (${switched.elapsedMs.toFixed(1)} ms).` };
       await publishWorkspace(switched.workspace, pageUpdate, targetStage);
-      return recordOutcome(def, key, `Switched active lens to "${args.lensIdOrSlug}".`, true, { activeLens: switched.workspace.activeLens, elapsedMs: switched.elapsedMs, summary: pageUpdate.summary });
+      return recordOutcome(def, key, `Switched active lens to "${args.lensIdOrSlug}".`, true, {
+        activeLens: switched.workspace.activeLens, elapsedMs: switched.elapsedMs, summary: pageUpdate.summary,
+      });
     },
     async run_ontology_architect(def, raw, key, ctx) {
       const args = RunOntologyArchitectArgsSchema.parse(raw);
       const out = await skillRegistry.getSkill('ontology-architect').run({
         mode: args.mode, prompt: args.instruction?.trim() || null, messageId: userMsgId ?? null,
         explicitEvolution: args.mode === 'evolve_dimension' && (args.entityName || args.relationName)
-          ? { entityName: args.entityName ?? null, color: args.color ?? null, description: args.description ?? null, relationName: args.relationName ?? null, fromTypeId: args.fromTypeId ?? null, toTypeId: args.toTypeId ?? null }
+          ? {
+              entityName: args.entityName ?? null, color: args.color ?? null, description: args.description ?? null,
+              relationName: args.relationName ?? null, fromTypeId: args.fromTypeId ?? null, toTypeId: args.toTypeId ?? null,
+            }
           : null,
       }, ctx);
       lastEntityTypeIds = args.mode === 'evolve_dimension' ? out.addedEntityTypeIds : out.unionEntityTypeIds;
@@ -377,7 +345,11 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       const retained = outcomeStatus === 'retained_base';
       await publishWorkspace(out.workspace, didMutate ? out.pageUpdate : undefined, didMutate ? 'studio' : undefined);
       state.collectedActions.push(...out.actions);
-      const summary = didMutate ? `Extracted ${out.canonicalNodesCreated} nodes, ${out.observedTriplesInserted} triples.` : retained ? 'Retained existing knowledge graph baseline (no valid candidate batches).' : 'No valid extraction output produced on empty graph (no_output).';
+      const summary = didMutate
+        ? `Extracted ${out.canonicalNodesCreated} nodes, ${out.observedTriplesInserted} triples.`
+        : retained
+          ? 'Retained existing knowledge graph baseline (no valid candidate batches).'
+          : 'No valid extraction output produced on empty graph (no_output).';
       return recordOutcome(def, key, summary, didMutate, {
         mode: out.mode, mutated: didMutate, retainedBaseline: retained, outcomeStatus,
         canonicalNodesCreated: out.canonicalNodesCreated, mentionsInserted: out.mentionsInserted, observedTriplesInserted: out.observedTriplesInserted, replyText: out.replyText,
@@ -409,14 +381,21 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     },
     async run_grounded_synthesizer(def, raw, key, ctx) {
       const args = RunGroundedSynthesizerArgsSchema.parse(raw);
-      const out = await skillRegistry.getSkill('grounded-synthesizer').run({ artifactKind: args.artifactKind as DeliverableKind, prompt: args.instruction, targetSectionIndex: args.targetSectionIndex ?? null, messageId: userMsgId ?? null }, ctx);
+      const out = await skillRegistry.getSkill('grounded-synthesizer').run({
+        artifactKind: args.artifactKind as DeliverableKind, prompt: args.instruction,
+        targetSectionIndex: args.targetSectionIndex ?? null, messageId: userMsgId ?? null,
+      }, ctx);
       const meta = out as { mutated?: boolean; preservedBaseline?: boolean; synthesisOutcome?: string };
       const didMutate = typeof meta.mutated === 'boolean' ? meta.mutated : Boolean(out.artifactId && out.versionNo > 0 && !meta.preservedBaseline);
       const synthesisOutcome = meta.synthesisOutcome ?? (didMutate ? 'created_or_updated' : out.artifactId ? 'retained_base' : 'no_output');
       if (didMutate && out.artifactId && out.versionNo > 0) state.latestArtifact = { artifactId: out.artifactId, artifact: out.artifact, artifactMarkdown: out.artifactMarkdown };
       await publishWorkspace(out.workspace, didMutate ? out.pageUpdate : undefined, didMutate ? (stage === 'synthesis' ? 'synthesis' : 'studio') : undefined);
       state.collectedActions.push(...out.actions);
-      const summary = didMutate ? `Synthesized ${args.artifactKind} deliverable (v${out.versionNo}).` : synthesisOutcome === 'retained_base' ? `Retained existing baseline for ${args.artifactKind} deliverable.` : `No deliverable saved for ${args.artifactKind} request.`;
+      const summary = didMutate
+        ? `Synthesized ${args.artifactKind} deliverable (v${out.versionNo}).`
+        : synthesisOutcome === 'retained_base'
+          ? `Retained existing baseline for ${args.artifactKind} deliverable.`
+          : `No deliverable saved for ${args.artifactKind} request.`;
       return recordOutcome(def, key, summary, didMutate, {
         artifactId: out.artifactId, title: out.artifact.title, versionNo: out.versionNo, sectionCount: out.artifact.sections.length, mutated: didMutate, synthesisOutcome, replyText: out.replyText,
       });
@@ -425,15 +404,23 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       const args = IngestPresetSourceArgsSchema.parse(raw);
       callbacks?.onStepProgress?.(`Ingesting preset ${args.presetId}…`, def.skillName);
       const res = await ingestCase04Preset(db, projectId, args.presetId, { stayOnStage: Boolean(args.stayOnStage) });
-      const pageUpdate: PageUpdateNotice = { stage: args.stayOnStage ? 'studio' : 'sources', summary: res.alreadyIngested ? `Preset ${args.presetId} already active.` : `Ingested preset ${args.presetId}.` };
+      const pageUpdate: PageUpdateNotice = {
+        stage: args.stayOnStage ? 'studio' : 'sources',
+        summary: res.alreadyIngested ? `Preset ${args.presetId} already active.` : `Ingested preset ${args.presetId}.`,
+      };
       await publishWorkspace(res.workspace, res.alreadyIngested ? undefined : pageUpdate);
-      return recordOutcome(def, key, pageUpdate.summary, !res.alreadyIngested, { presetId: args.presetId, alreadyIngested: res.alreadyIngested, sourceCount: res.workspace.sources.length, sliceCount: res.workspace.slices.length });
+      return recordOutcome(def, key, pageUpdate.summary, !res.alreadyIngested, {
+        presetId: args.presetId, alreadyIngested: res.alreadyIngested,
+        sourceCount: res.workspace.sources.length, sliceCount: res.workspace.slices.length,
+      });
     },
     async navigate_stage(def, raw, key) {
       const args = NavigateStageArgsSchema.parse(raw);
       callbacks?.onStepProgress?.(`Projecting workspace view -> ${args.stage}…`, def.skillName);
       const filter: GraphCanvasFilter | null | undefined =
-        args.graphFilter === 'all' ? null : args.graphFilter === 'tension_hypothesis' ? { kind: 'edgeNature', nature: 'hypothesis' } : args.graphFilter === 'confirmed' ? { kind: 'edgeNature', nature: 'observed' } : undefined;
+        args.graphFilter === 'all' ? null
+          : args.graphFilter === 'tension_hypothesis' ? { kind: 'edgeNature', nature: 'hypothesis' }
+            : args.graphFilter === 'confirmed' ? { kind: 'edgeNature', nature: 'observed' } : undefined;
       await updateProjectStageAndUi(db, projectId, args.stage, filter !== undefined ? { graphCanvasFilter: filter } : {});
       const pageUpdate: PageUpdateNotice = { stage: args.stage, summary: `Switched view to ${args.stage}.` };
       await publishWorkspace(await hydrateEnrichedWorkspace(db, projectId), pageUpdate);

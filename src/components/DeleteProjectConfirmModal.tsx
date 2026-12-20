@@ -84,7 +84,13 @@ export function DeleteProjectConfirmModal({
               </p>
             </div>
           </div>
-          <button type="button" aria-label={isEn ? 'Close dialog' : '关闭弹窗'} disabled={busy} onClick={onCancel} className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed">
+          <button
+            type="button"
+            aria-label={isEn ? 'Close dialog' : '关闭弹窗'}
+            disabled={busy}
+            onClick={onCancel}
+            className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
+          >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
@@ -99,10 +105,23 @@ export function DeleteProjectConfirmModal({
           </p>
         )}
         <div className="flex items-center justify-end gap-2 pt-1">
-          <button ref={cancelBtnRef} type="button" data-testid="delete-project-cancel-btn" disabled={busy} onClick={onCancel} className={`h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] transition-colors cursor-pointer ${DISABLED_BTN}`}>
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            data-testid="delete-project-cancel-btn"
+            disabled={busy}
+            onClick={onCancel}
+            className={`h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] transition-colors cursor-pointer ${DISABLED_BTN}`}
+          >
             {isEn ? 'Cancel' : '取消'}
           </button>
-          <button type="button" data-testid="delete-project-confirm-btn" disabled={busy} onClick={onConfirm} className={`h-[36px] px-4 rounded-[6px] bg-[var(--danger)] hover:bg-[var(--danger-hover)] border border-[var(--danger)] hover:border-[var(--danger-hover)] text-[13px] font-semibold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer ${DISABLED_BTN}`}>
+          <button
+            type="button"
+            data-testid="delete-project-confirm-btn"
+            disabled={busy}
+            onClick={onConfirm}
+            className={`h-[36px] px-4 rounded-[6px] bg-[var(--danger)] hover:bg-[var(--danger-hover)] border border-[var(--danger)] hover:border-[var(--danger-hover)] text-[13px] font-semibold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer ${DISABLED_BTN}`}
+          >
             <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>{busy ? (isEn ? 'Deleting…' : '删除中…') : (isEn ? 'Delete Project' : '确认删除')}</span>
           </button>

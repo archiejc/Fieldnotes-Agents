@@ -113,16 +113,28 @@ export function isCrossOriginRedirectError(err: unknown): boolean {
   return findCrossOriginRedirectError(err).matched;
 }
 
-export function createOriginSafeFetch(baseFetch: typeof fetch = globalThis.fetch, options?: { maxRedirects?: number }): typeof fetch {
-  const maxRedirects = typeof options?.maxRedirects === 'number' && Number.isFinite(options.maxRedirects) && options.maxRedirects >= 0 ? Math.floor(options.maxRedirects) : DEFAULT_MAX_SAME_ORIGIN_REDIRECTS;
+export function createOriginSafeFetch(
+  baseFetch: typeof fetch = globalThis.fetch,
+  options?: { maxRedirects?: number },
+): typeof fetch {
+  const maxRedirects =
+    typeof options?.maxRedirects === 'number' && Number.isFinite(options.maxRedirects) && options.maxRedirects >= 0
+      ? Math.floor(options.maxRedirects)
+      : DEFAULT_MAX_SAME_ORIGIN_REDIRECTS;
   const existingMax = (baseFetch as unknown as Record<symbol, unknown>)[ORIGIN_SAFE_FETCH_MARKER];
-  if (typeof existingMax === 'number' && (options?.maxRedirects === undefined || existingMax === maxRedirects)) return baseFetch;
+  if (typeof existingMax === 'number' && (options?.maxRedirects === undefined || existingMax === maxRedirects)) {
+    return baseFetch;
+  }
 
   const wrapped = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const isRequest = input instanceof Request;
     const rawUrl = isRequest ? input.url : input instanceof URL ? input.toString() : String(input);
     let currentUrl: URL;
-    try { currentUrl = new URL(rawUrl); } catch { throw redirectError(undefined, '<invalid-url>', '<invalid-url>', 'Invalid request URL.'); }
+    try {
+      currentUrl = new URL(rawUrl);
+    } catch {
+      throw redirectError(undefined, '<invalid-url>', '<invalid-url>', 'Invalid request URL.');
+    }
     if (!isAllowedScheme(currentUrl)) {
       throw redirectError(undefined, currentUrl.protocol || '<unsupported-scheme>', currentUrl.protocol || '<unsupported-scheme>', `Unsupported request URL scheme "${currentUrl.protocol}".`);
     }
@@ -149,7 +161,14 @@ export function createOriginSafeFetch(baseFetch: typeof fetch = globalThis.fetch
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
       const hasBody = currentBody != null && currentMethod !== 'GET' && currentMethod !== 'HEAD';
-      const hopInit: Record<string, unknown> = { ...restInit, method: currentMethod, headers: new Headers(currentHeaders), redirect: 'manual', ...(hasBody ? { body: currentBody } : {}), ...(signal ? { signal } : {}) };
+      const hopInit: Record<string, unknown> = {
+        ...restInit,
+        method: currentMethod,
+        headers: new Headers(currentHeaders),
+        redirect: 'manual',
+        ...(hasBody ? { body: currentBody } : {}),
+        ...(signal ? { signal } : {}),
+      };
       if (!hasBody) delete hopInit.duplex;
 
       const response = await baseFetch(currentUrl.toString(), hopInit as RequestInit);
@@ -158,9 +177,25 @@ export function createOriginSafeFetch(baseFetch: typeof fetch = globalThis.fetch
       if (location === null) return response;
       response.body?.cancel().catch(() => {});
 
-      if (!location.trim()) throw redirectError(response.status, currentUrl.origin, '<invalid-location>', `Empty redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`);
+      if (!location.trim()) {
+        throw redirectError(
+          response.status,
+          currentUrl.origin,
+          '<invalid-location>',
+          `Empty redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`,
+        );
+      }
       let targetUrl: URL;
-      try { targetUrl = new URL(location, currentUrl); } catch { throw redirectError(response.status, currentUrl.origin, '<invalid-location>', `Malformed redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`); }
+      try {
+        targetUrl = new URL(location, currentUrl);
+      } catch {
+        throw redirectError(
+          response.status,
+          currentUrl.origin,
+          '<invalid-location>',
+          `Malformed redirect Location header (HTTP ${response.status}) from ${currentUrl.origin}.`,
+        );
+      }
 
       const supported = isAllowedScheme(targetUrl);
       const downgrade = (currentUrl.protocol === 'https:' || initialProtocol === 'https:') && targetUrl.protocol === 'http:';
@@ -281,7 +316,11 @@ async function renderPdfPagesToJpegDataUrls(buf: Buffer, maxPages = 6): Promise<
       delete safeEnv.NODE_OPTIONS;
       await execFileAsync(
         GHOSTSCRIPT_BIN,
-        ['-dSAFER', '-dBATCH', '-dNOPAUSE', '-dQUIET', '-sDEVICE=jpeg', '-dJPEGQ=82', '-r125', '-dFirstPage=1', `-dLastPage=${maxPages}`, `-sOutputFile=${path.join(tmpDir, 'page-%03d.jpg')}`, inputPdf],
+        [
+          '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dQUIET', '-sDEVICE=jpeg', '-dJPEGQ=82',
+          '-r125', '-dFirstPage=1', `-dLastPage=${maxPages}`,
+          `-sOutputFile=${path.join(tmpDir, 'page-%03d.jpg')}`, inputPdf,
+        ],
         { timeout: 15_000, shell: false, env: safeEnv },
       );
       const files = (await fsp.readdir(tmpDir)).filter((f) => f.startsWith('page-') && f.endsWith('.jpg')).sort().slice(0, maxPages);
@@ -558,7 +597,15 @@ export class OpenAICompatibleProviderAdapter {
     const { startedAt, requestedModel } = base;
 
     if (this.config.baseUrl?.trim() && !normalizeOrigin(this.config.baseUrl)) {
-      return buildTestResponse({ ...base, ok: false, message: 'Invalid Base URL (expected http:// or https://).', errorKind: 'invalid_url', serviceReachable: false, detectedModels: [] });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: 'Invalid Base URL (expected http:// or https://).',
+        errorKind: 'invalid_url',
+        serviceReachable: false,
+        effectiveModel: null,
+        detectedModels: [],
+      });
     }
 
     let serviceReachable = false;
@@ -593,17 +640,36 @@ export class OpenAICompatibleProviderAdapter {
       }
 
       if (!modelsListed && (listStatus === 404 || listStatus === 405 || listStatus === 501) && this.config.baseUrl?.trim()) {
-      const healthProbe = await probeLocalDeployEndpoint({ baseUrl: this.config.baseUrl.trim(), apiKey: probeKey, configuredModels: [], timeoutMs: this.config.timeoutMs, fetchFn: this.getOriginSafeFetch() });
-      if (healthProbe.errorKind === 'auth_failed' || healthProbe.errorKind === 'network_unreachable' || healthProbe.errorKind === 'timeout') {
-        return buildTestResponse({
-          ...base, ok: false, message: scrubSecretFromMessage(healthProbe.statusText, probeKey), errorKind: healthProbe.errorKind, detectedModels: [],
-          ...(healthProbe.errorKind === 'auth_failed' ? { httpStatus: healthProbe.httpStatus, serviceReachable: true } : { serviceReachable: false }),
+        const healthProbe = await probeLocalDeployEndpoint({
+          baseUrl: this.config.baseUrl.trim(),
+          apiKey: probeKey,
+          configuredModels: [],
+          timeoutMs: this.config.timeoutMs,
+          fetchFn: this.getOriginSafeFetch(),
         });
-      }
-      if (healthProbe.ok) {
-        serviceReachable = true;
-        for (const m of mergeUniqueStrings(catalogModels, healthProbe.detectedModels)) if (!catalogModels.includes(m)) catalogModels.push(m);
-      }
+        if (
+          healthProbe.errorKind === 'auth_failed'
+          || healthProbe.errorKind === 'network_unreachable'
+          || healthProbe.errorKind === 'timeout'
+        ) {
+          return buildTestResponse({
+            ...base,
+            ok: false,
+            message: scrubSecretFromMessage(healthProbe.statusText, probeKey),
+            errorKind: healthProbe.errorKind,
+            effectiveModel: null,
+            detectedModels: [],
+            ...(healthProbe.errorKind === 'auth_failed'
+              ? { httpStatus: healthProbe.httpStatus, serviceReachable: true }
+              : { serviceReachable: false }),
+          });
+        }
+        if (healthProbe.ok) {
+          serviceReachable = true;
+          for (const m of mergeUniqueStrings(catalogModels, healthProbe.detectedModels)) {
+            if (!catalogModels.includes(m)) catalogModels.push(m);
+          }
+        }
       } else if (!modelsListed && listStatus !== undefined) {
         serviceReachable = true;
       } else if (!modelsListed && listError && !this.config.baseUrl?.trim()) {
@@ -627,11 +693,23 @@ export class OpenAICompatibleProviderAdapter {
       if (isEmbedding) {
         const embRes = await this.embedTextsWithMeta(effectiveTarget, ['connectivity check']);
         if (embRes.vectors.length !== 1 || !embRes.vectors[0]?.length) throw new Error('Embedding probe returned empty vector output.');
-        if (embRes.returnedModel) { returnedModel = embRes.returnedModel; effectiveModel = embRes.returnedModel; }
+        if (embRes.returnedModel) {
+          returnedModel = embRes.returnedModel;
+          effectiveModel = embRes.returnedModel;
+        }
       } else {
-        const completion = await client.chat.completions.create({ model: effectiveTarget, messages: [{ role: 'user', content: 'Reply with OK' }], max_tokens: 8 });
-        if (!Array.isArray(completion.choices) || completion.choices.length === 0) throw new Error('Chat completion probe returned empty choices.');
-        if (typeof completion.model === 'string' && completion.model.trim()) { returnedModel = completion.model.trim(); effectiveModel = returnedModel; }
+        const completion = await client.chat.completions.create({
+          model: effectiveTarget,
+          messages: [{ role: 'user', content: 'Reply with OK' }],
+          max_tokens: 8,
+        });
+        if (!Array.isArray(completion.choices) || completion.choices.length === 0) {
+          throw new Error('Chat completion probe returned empty choices.');
+        }
+        if (typeof completion.model === 'string' && completion.model.trim()) {
+          returnedModel = completion.model.trim();
+          effectiveModel = returnedModel;
+        }
       }
       serviceReachable = true;
 

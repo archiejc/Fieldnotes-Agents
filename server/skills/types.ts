@@ -252,9 +252,21 @@ function scanYaml(val: string, splitCommas: boolean): string[] {
       continue;
     }
     if (!splitCommas && ch === '#' && (i === 0 || /\s/.test(val[i - 1]!))) break;
-    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
-    if (splitCommas && (ch === '[' || ch === '{')) { depth++; cur += ch; continue; }
-    if (splitCommas && (ch === ']' || ch === '}')) { if (depth > 0) depth--; cur += ch; continue; }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (splitCommas && (ch === '[' || ch === '{')) {
+      depth++;
+      cur += ch;
+      continue;
+    }
+    if (splitCommas && (ch === ']' || ch === '}')) {
+      if (depth > 0) depth--;
+      cur += ch;
+      continue;
+    }
     if (splitCommas && ch === ',' && depth === 0) {
       if (cur.trim()) parts.push(cur.trim());
       cur = '';
@@ -311,7 +323,10 @@ function formatBlockScalar(style: '|' | '>', chomp: '-' | '+' | undefined, rawLi
     let emptyRun = 0;
     for (const bl of lines) {
       if (bl === '') {
-        if (para.length > 0) { segs.push(para.join(' ')); para = []; }
+        if (para.length > 0) {
+          segs.push(para.join(' '));
+          para = [];
+        }
         emptyRun++;
       } else {
         if (emptyRun > 0 && segs.length > 0) segs.push('\n'.repeat(emptyRun));
@@ -334,7 +349,10 @@ function parseSimpleYamlFrontmatter(yamlBlock: string): SkillFrontmatter {
     const line = lines[i]!;
     const trimmed = line.trim();
     const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
-    if (!trimmed || trimmed.startsWith('#') || !kv) { i++; continue; }
+    if (!trimmed || trimmed.startsWith('#') || !kv) {
+      i++;
+      continue;
+    }
 
     const key = kv[1]!;
     const rest = stripInlineYamlComment(kv[2]!);
@@ -346,7 +364,10 @@ function parseSimpleYamlFrontmatter(yamlBlock: string): SkillFrontmatter {
       let baseIndent: number | null = null;
       for (i++; i < lines.length; i++) {
         const next = lines[i]!;
-        if (next.trim() === '') { blockLines.push(''); continue; }
+        if (next.trim() === '') {
+          blockLines.push('');
+          continue;
+        }
         const indentMatch = /^(\s+)/.exec(next);
         if (!indentMatch) break;
         baseIndent ??= indentMatch[1]!.length;

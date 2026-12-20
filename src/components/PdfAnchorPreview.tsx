@@ -39,14 +39,31 @@ interface CachedPageCanvasEntry { pageCacheKey: string; epoch: number; promise: 
 const PDF_DOC_CACHE_MAX = 6;
 const PDF_PAGE_CANVAS_CACHE_MAX = 24;
 const pdfDocCache = new Map<string, CachedPdfEntry>();
-const renderedPageCanvasCache = new Map<string, CachedPageCanvasEntry>();
+const pageCache = new Map<string, CachedPageCanvasEntry>();
 const cacheInvalidationListeners = new Set<(nextEpoch: number) => void>();
 let pdfCacheEpoch = 0;
 let pdfAuthTransitioning = false;
 
 const abortErr = (msg: string) => Object.assign(new Error(msg), { name: 'AbortError' });
+const safeTry = (fn: () => void) => {
+  try {
+    fn();
+  } catch { /* noop */ }
+};
+const fillWhite = (ctx: CanvasRenderingContext2D, c: HTMLCanvasElement, w: number, h: number) => {
+  c.width = w;
+  c.height = h;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, w, h);
+};
+const markStaleDel = <T extends { stale: boolean }>(m: Map<string, T>, k: string) => {
+  const e = m.get(k);
+  if (e) e.stale = true;
+  m.delete(k);
+};
+const PDF_ACT_CLS = 'inline-flex items-center gap-1 text-[12px] font-medium whitespace-nowrap';
 const notifyInvalidation = () => {
-  for (const fn of Array.from(cacheInvalidationListeners)) { try { fn(pdfCacheEpoch); } catch { /* noop */ } }
+  for (const fn of Array.from(cacheInvalidationListeners)) safeTry(() => fn(pdfCacheEpoch));
 };
 const buildPdfDocCacheKey = (mediaUrl: string, suffix?: string | null) => {
   const norm = resolveApiUrl(mediaUrl);
@@ -57,7 +74,11 @@ export const getPdfPreviewCacheEpoch = () => pdfCacheEpoch;
 export const isPdfPreviewAuthTransitioning = () => pdfAuthTransitioning;
 
 export function setPdfPreviewAuthTransitioning(active: boolean): void {
-  if (active) { pdfAuthTransitioning = true; clearPdfPreviewCaches(); return; }
+  if (active) {
+    pdfAuthTransitioning = true;
+    clearPdfPreviewCaches();
+    return;
+  }
   if (!pdfAuthTransitioning) return;
   pdfAuthTransitioning = false;
   pdfCacheEpoch += 1;
@@ -66,21 +87,24 @@ export function setPdfPreviewAuthTransitioning(active: boolean): void {
 
 export function subscribePdfPreviewCacheInvalidation(listener: (nextEpoch: number) => void): () => void {
   cacheInvalidationListeners.add(listener);
-  return () => { cacheInvalidationListeners.delete(listener); };
+  return () => {
+    cacheInvalidationListeners.delete(listener);
+  };
 }
 
 function dropPageCanvasEntriesForDocKey(docCacheKey: string): void {
   const prefix = `${docCacheKey}::p`;
-  for (const [k, e] of Array.from(renderedPageCanvasCache.entries())) {
-    if (k.startsWith(prefix)) { e.stale = true; renderedPageCanvasCache.delete(k); }
+  for (const k of Array.from(pageCache.keys())) {
+    if (k.startsWith(prefix)) markStaleDel(pageCache, k);
   }
 }
 
 function destroyPdfCacheEntry(entry?: CachedPdfEntry): void {
   if (!entry || entry.destroyed) return;
-  entry.destroyed = true; entry.stale = true;
+  entry.destroyed = true;
+  entry.stale = true;
   dropPageCanvasEntriesForDocKey(entry.cacheKey);
-  try { entry.abortController.abort(); } catch { /* noop */ }
+  safeTry(() => entry.abortController.abort());
   if (entry.loadingTask && typeof entry.loadingTask.destroy === 'function') {
     void Promise.resolve(entry.loadingTask.destroy()).catch(() => {});
     return;
@@ -91,7 +115,10 @@ function destroyPdfCacheEntry(entry?: CachedPdfEntry): void {
 function evictIdlePdfEntries(): void {
   for (const [k, e] of Array.from(pdfDocCache.entries())) {
     if (pdfDocCache.size <= PDF_DOC_CACHE_MAX) break;
-    if (e.activeConsumers === 0 && e.settled) { pdfDocCache.delete(k); destroyPdfCacheEntry(e); }
+    if (e.activeConsumers === 0 && e.settled) {
+      pdfDocCache.delete(k);
+      destroyPdfCacheEntry(e);
+    }
   }
 }
 
@@ -99,8 +126,8 @@ export function clearPdfPreviewCaches(): void {
   pdfCacheEpoch += 1;
   const entries = Array.from(pdfDocCache.values());
   pdfDocCache.clear();
-  for (const p of renderedPageCanvasCache.values()) p.stale = true;
-  renderedPageCanvasCache.clear();
+  for (const p of pageCache.values()) p.stale = true;
+  pageCache.clear();
   for (const e of entries) destroyPdfCacheEntry(e);
   notifyInvalidation();
 }
@@ -125,7 +152,9 @@ export async function acquirePdfDocument(mediaUrl: string, options?: AcquirePdfD
 
   for (const [k, e] of Array.from(pdfDocCache.entries())) {
     if (e.mediaUrl === normalizedUrl && k !== cacheKey) {
-      pdfDocCache.delete(k); e.stale = true; dropPageCanvasEntriesForDocKey(k);
+      pdfDocCache.delete(k);
+      e.stale = true;
+      dropPageCanvasEntriesForDocKey(k);
       if (e.activeConsumers === 0) destroyPdfCacheEntry(e);
     }
   }
@@ -133,9 +162,13 @@ export async function acquirePdfDocument(mediaUrl: string, options?: AcquirePdfD
   let entry = pdfDocCache.get(cacheKey);
   if (entry && !entry.stale && !entry.destroyed && entry.epoch === pdfCacheEpoch) {
     entry.activeConsumers += 1;
-    pdfDocCache.delete(cacheKey); pdfDocCache.set(cacheKey, entry);
+    pdfDocCache.delete(cacheKey);
+    pdfDocCache.set(cacheKey, entry);
   } else {
-    if (entry) { pdfDocCache.delete(cacheKey); if (entry.activeConsumers === 0) destroyPdfCacheEntry(entry); }
+    if (entry) {
+      pdfDocCache.delete(cacheKey);
+      if (entry.activeConsumers === 0) destroyPdfCacheEntry(entry);
+    }
     const createdEpoch = pdfCacheEpoch;
     const ac = new AbortController();
     const newEntry: CachedPdfEntry = {
@@ -181,12 +214,18 @@ export async function acquirePdfDocument(mediaUrl: string, options?: AcquirePdfD
     if (released) return;
     released = true;
     held.activeConsumers = Math.max(0, held.activeConsumers - 1);
-    if (held.stale && held.activeConsumers === 0) { destroyPdfCacheEntry(held); return; }
+    if (held.stale && held.activeConsumers === 0) {
+      destroyPdfCacheEntry(held);
+      return;
+    }
     evictIdlePdfEntries();
   };
   try {
     const doc = await held.promise;
-    if (held.destroyed) { release(); throw abortErr('PDF lease invalidated before return.'); }
+    if (held.destroyed) {
+      release();
+      throw abortErr('PDF lease invalidated before return.');
+    }
     return { doc, release };
   } catch (err) {
     release();
@@ -196,9 +235,9 @@ export async function acquirePdfDocument(mediaUrl: string, options?: AcquirePdfD
 
 async function renderPdfPageViaPdfJs(mediaUrl: string, pageNo: number, options?: { cacheKeySuffix?: string | null }): Promise<HTMLCanvasElement> {
   const pageCacheKey = `${buildPdfDocCacheKey(mediaUrl, options?.cacheKeySuffix)}::p${pageNo}`;
-  const existing = renderedPageCanvasCache.get(pageCacheKey);
+  const existing = pageCache.get(pageCacheKey);
   if (existing && !existing.stale && existing.epoch === pdfCacheEpoch) return existing.promise;
-  if (existing) { existing.stale = true; renderedPageCanvasCache.delete(pageCacheKey); }
+  if (existing) markStaleDel(pageCache, pageCacheKey);
 
   const startEpoch = pdfCacheEpoch;
   const pageEntry: CachedPageCanvasEntry = { pageCacheKey, epoch: startEpoch, promise: Promise.resolve(null as unknown as HTMLCanvasElement), stale: false };
@@ -222,19 +261,15 @@ async function renderPdfPageViaPdfJs(mediaUrl: string, pageNo: number, options?:
     }
   })().catch((err) => {
     pageEntry.stale = true;
-    if (renderedPageCanvasCache.get(pageCacheKey) === pageEntry) renderedPageCanvasCache.delete(pageCacheKey);
+    if (pageCache.get(pageCacheKey) === pageEntry) pageCache.delete(pageCacheKey);
     throw err;
   });
 
-  if (renderedPageCanvasCache.size >= PDF_PAGE_CANVAS_CACHE_MAX) {
-    const oldestKey = renderedPageCanvasCache.keys().next().value;
-    if (oldestKey) {
-      const oldest = renderedPageCanvasCache.get(oldestKey);
-      if (oldest) oldest.stale = true;
-      renderedPageCanvasCache.delete(oldestKey);
-    }
+  if (pageCache.size >= PDF_PAGE_CANVAS_CACHE_MAX) {
+    const oldestKey = pageCache.keys().next().value;
+    if (oldestKey) markStaleDel(pageCache, oldestKey);
   }
-  renderedPageCanvasCache.set(pageCacheKey, pageEntry);
+  pageCache.set(pageCacheKey, pageEntry);
   return pageEntry.promise;
 }
 
@@ -265,15 +300,27 @@ export async function openAuthenticatedPdf(mediaPathOrUrl: string, pageNo: numbe
   let previewWin: Window | null = null;
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
     previewWin = window.open('', '_blank');
-    if (previewWin) { try { previewWin.opener = null; } catch { /* noop */ } }
+    if (previewWin) safeTry(() => {
+      previewWin!.opener = null;
+    });
   }
   let objectUrl: string | null = null;
   const closeAndRevoke = () => {
-    if (previewWin && !previewWin.closed) { try { previewWin.close(); } catch { /* noop */ } }
-    if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+    if (previewWin && !previewWin.closed) safeTry(() => previewWin!.close());
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
   };
-  const unsubscribe = subscribePdfPreviewCacheInvalidation(() => { try { controller.abort(); } catch { /* noop */ } closeAndRevoke(); });
-  const assertEpoch = () => { if (getPdfPreviewCacheEpoch() !== startEpoch || controller.signal.aborted) throw abortErr('PDF open cancelled because auth identity changed.'); };
+  const unsubscribe = subscribePdfPreviewCacheInvalidation(() => {
+    safeTry(() => controller.abort());
+    closeAndRevoke();
+  });
+  const assertEpoch = () => {
+    if (getPdfPreviewCacheEpoch() !== startEpoch || controller.signal.aborted) {
+      throw abortErr('PDF open cancelled because auth identity changed.');
+    }
+  };
   try {
     const resp = await fetchWithApiAuth(mediaPathOrUrl, { signal: controller.signal });
     assertEpoch();
@@ -284,10 +331,17 @@ export async function openAuthenticatedPdf(mediaPathOrUrl: string, pageNo: numbe
     const targetUrl = `${objectUrl}#page=${safePage}`;
     assertEpoch();
     if (previewWin && !previewWin.closed) {
-      try { previewWin.location.replace(targetUrl); } catch { previewWin.location.href = targetUrl; }
+      try {
+        previewWin.location.replace(targetUrl);
+      } catch {
+        previewWin.location.href = targetUrl;
+      }
     } else if (!previewWin && typeof document !== 'undefined') {
       const a = document.createElement('a');
-      a.href = targetUrl; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.click();
+      a.href = targetUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
     }
     const revokedRef = objectUrl;
     const timer = setTimeout(() => URL.revokeObjectURL(revokedRef), options?.revokeDelayMs ?? 60_000);
@@ -311,6 +365,7 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
   const [cacheEpoch, setCacheEpoch] = useState(getPdfPreviewCacheEpoch);
   const [authTransitioning, setAuthTransitioning] = useState(isPdfPreviewAuthTransitioning);
   const [loadState, setLoadState] = useState<'idle' | 'loading' | 'ready' | 'error'>(defaultCollapsed ? 'idle' : 'loading');
+  const openLabel = <><ExternalLink className="w-3 h-3" aria-hidden="true" /><span>{isEn ? 'Open PDF' : '打开原件'}</span></>;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const loadedRef = useRef<{ key: string; bitmap: RenderSourceBitmap } | null>(null);
@@ -327,11 +382,17 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
     if (!c) return;
     const ctx = c.getContext('2d');
     if (ctx && c.width > 0 && c.height > 0) ctx.clearRect(0, 0, c.width, c.height);
-    c.width = 0; c.height = 0;
+    c.width = 0;
+    c.height = 0;
+  };
+  const resetBitmap = () => {
+    loadedRef.current = null;
+    clearCanvas();
   };
 
   useEffect(() => subscribePdfPreviewCacheInvalidation((nextEpoch) => {
-    loadedRef.current = null; clearCanvas(); setOpenError(null);
+    resetBitmap();
+    setOpenError(null);
     setAuthTransitioning(isPdfPreviewAuthTransitioning());
     setLoadState((prev) => (prev === 'idle' ? 'idle' : 'loading'));
     setCacheEpoch(nextEpoch);
@@ -348,39 +409,49 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       const sx = Math.round((x0 / 100) * natW), sy = Math.round((y0 / 100) * natH);
       const sw = Math.max(24, Math.round(((Math.min(100, bbox.x + bbox.w + padX) - x0) / 100) * natW));
       const sh = Math.max(20, Math.round(((Math.min(100, bbox.y + bbox.h + padY) - y0) / 100) * natH));
-      c.width = sw; c.height = sh;
-      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, sw, sh);
+      fillWhite(ctx, c, sw, sh);
       ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
       return;
     }
-    c.width = natW; c.height = natH;
-    ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, natW, natH);
+    fillWhite(ctx, c, natW, natH);
     ctx.drawImage(bitmap, 0, 0, natW, natH);
     if (hasValidBBox && bbox) {
       const rx = (bbox.x / 100) * natW, ry = (bbox.y / 100) * natH, rw = (bbox.w / 100) * natW, rh = (bbox.h / 100) * natH;
-      ctx.fillStyle = 'rgba(18, 88, 220, 0.10)'; ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = '#1258DC'; ctx.lineWidth = Math.max(2, Math.round(natW * 0.0025)); ctx.strokeRect(rx, ry, rw, rh);
+      ctx.fillStyle = 'rgba(18, 88, 220, 0.10)';
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = '#1258DC';
+      ctx.lineWidth = Math.max(2, Math.round(natW * 0.0025));
+      ctx.strokeRect(rx, ry, rw, rh);
     }
   };
 
   useEffect(() => {
     if (collapsed) return;
-    if (isPdfPreviewAuthTransitioning()) { loadedRef.current = null; clearCanvas(); setLoadState('loading'); return; }
-    if (loadedRef.current?.key === bitmapKey) { setLoadState('ready'); drawToCanvas(loadedRef.current.bitmap, viewMode); return; }
-    loadedRef.current = null; clearCanvas();
+    if (isPdfPreviewAuthTransitioning()) {
+      resetBitmap();
+      setLoadState('loading');
+      return;
+    }
+    if (loadedRef.current?.key === bitmapKey) {
+      setLoadState('ready');
+      drawToCanvas(loadedRef.current.bitmap, viewMode);
+      return;
+    }
+    resetBitmap();
     const ac = new AbortController();
     let cancelled = false;
     const effectEpoch = cacheEpoch, effectKey = bitmapKey;
     setLoadState('loading');
     const stillValid = () => !cancelled && !ac.signal.aborted && effectEpoch === getPdfPreviewCacheEpoch() && activeKeyRef.current === effectKey;
+    const loadPdfJs = () => renderPdfPageViaPdfJs(mediaPath, pageNo, { cacheKeySuffix });
     (async () => {
       let bitmap: RenderSourceBitmap;
       try {
-        try { bitmap = await renderPdfPageViaPdfJs(mediaPath, pageNo, { cacheKeySuffix }); }
-        catch (err) {
-          if (!cancelled && effectEpoch === getPdfPreviewCacheEpoch() && err instanceof Error && err.name === 'AbortError') {
-            bitmap = await renderPdfPageViaPdfJs(mediaPath, pageNo, { cacheKeySuffix });
-          } else throw err;
+        try {
+          bitmap = await loadPdfJs();
+        } catch (err) {
+          if (!cancelled && effectEpoch === getPdfPreviewCacheEpoch() && err instanceof Error && err.name === 'AbortError') bitmap = await loadPdfJs();
+          else throw err;
         }
       } catch (err) {
         if (cancelled || effectEpoch !== getPdfPreviewCacheEpoch() || isPdfPreviewAuthTransitioning()) return;
@@ -389,9 +460,15 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       }
       if (!stillValid()) return;
       loadedRef.current = { key: effectKey, bitmap };
-      setLoadState('ready'); drawToCanvas(bitmap, viewMode);
-    })().catch(() => { if (stillValid()) setLoadState('error'); });
-    return () => { cancelled = true; ac.abort(); };
+      setLoadState('ready');
+      drawToCanvas(bitmap, viewMode);
+    })().catch(() => {
+      if (stillValid()) setLoadState('error');
+    });
+    return () => {
+      cancelled = true;
+      ac.abort();
+    };
   }, [collapsed, bitmapKey, mediaPath, pageImagePath, pageNo, cacheKeySuffix, cacheEpoch]);
 
   useEffect(() => {
@@ -401,12 +478,13 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
   if (collapsed) {
     return (
       <div className="pt-0.5">
-        <button type="button" data-testid={`slice-pdf-expand-${sliceId}`} onClick={() => setCollapsed(false)} className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)] border border-[var(--border)] text-[12.5px] font-medium text-[var(--accent-text)] cursor-pointer whitespace-nowrap transition-colors">
+        <button type="button" data-testid={`slice-pdf-expand-${sliceId}`} onClick={() => setCollapsed(false)}
+          className="inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] bg-[var(--subtle)] hover:bg-[var(--subtle-hover)]
+            border border-[var(--border)] text-[12.5px] font-medium text-[var(--accent-text)] cursor-pointer whitespace-nowrap transition-colors">
           <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>{isEn ? `Preview PDF Page ${pageNo} Region` : `查看 PDF 第 ${pageNo} 页原文定位`}</span>
         </button>
-      </div>
-    );
+      </div>);
   }
 
   return (
@@ -420,33 +498,35 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
         </div>
         <div className="flex items-center gap-3 shrink-0">
           {hasValidBBox && loadState === 'ready' && (
-            <button type="button" data-testid={`slice-pdf-mode-${sliceId}`} onClick={() => setViewMode((p) => (p === 'crop' ? 'page' : 'crop'))} className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer whitespace-nowrap">
-              {viewMode === 'crop' ? <><Maximize2 className="w-3 h-3" aria-hidden="true" /><span>{isEn ? 'Full Page' : '查看整页定位'}</span></> : <><Minimize2 className="w-3 h-3" aria-hidden="true" /><span>{isEn ? 'Region Crop' : '聚焦局部区域'}</span></>}
+            <button type="button" data-testid={`slice-pdf-mode-${sliceId}`} onClick={() => setViewMode((p) => (p === 'crop' ? 'page' : 'crop'))}
+              className={`${PDF_ACT_CLS} text-[var(--accent-text)] hover:underline cursor-pointer`}>
+              {viewMode === 'crop'
+                ? <><Maximize2 className="w-3 h-3" aria-hidden="true" /><span>{isEn ? 'Full Page' : '查看整页定位'}</span></>
+                : <><Minimize2 className="w-3 h-3" aria-hidden="true" /><span>{isEn ? 'Region Crop' : '聚焦局部区域'}</span></>}
             </button>
           )}
           {authTransitioning ? (
-            <button type="button" disabled aria-disabled="true" data-testid={`slice-pdf-open-${sliceId}`} className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--disabled-ink)] cursor-not-allowed whitespace-nowrap">
-              <ExternalLink className="w-3 h-3" aria-hidden="true" /><span>{isEn ? 'Open PDF' : '打开原件'}</span>
+            <button type="button" disabled aria-disabled="true" data-testid={`slice-pdf-open-${sliceId}`} className={`${PDF_ACT_CLS} text-[var(--disabled-ink)] cursor-not-allowed`}>
+              {openLabel}
             </button>
           ) : (
-            <a
-              href={`${mediaUrl}#page=${pageNo}`} target="_blank" rel="noopener noreferrer" data-testid={`slice-pdf-open-${sliceId}`}
-              onClick={(e) => {
-                if (isPdfPreviewAuthTransitioning()) { e.preventDefault(); return; }
+            <a href={`${mediaUrl}#page=${pageNo}`} target="_blank" rel="noopener noreferrer" data-testid={`slice-pdf-open-${sliceId}`} onClick={(e) => {
+                if (isPdfPreviewAuthTransitioning()) return e.preventDefault();
                 if (!hasApiAuthTokenProvider()) return;
-                e.preventDefault(); setOpenError(null);
+                e.preventDefault();
+                setOpenError(null);
                 void openAuthenticatedPdf(mediaPath, pageNo).catch((err) => {
                   if (err instanceof Error && err.name === 'AbortError') return;
                   setOpenError(isEn ? 'Unable to open PDF with current credentials.' : '无法使用当前登录凭证打开原件。');
                 });
               }}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--accent-text)] hover:underline whitespace-nowrap transition-colors"
-            >
-              <ExternalLink className="w-3 h-3" aria-hidden="true" /><span>{isEn ? 'Open PDF' : '打开原件'}</span>
-            </a>
+              className={`${PDF_ACT_CLS} text-[var(--ink-secondary)] hover:text-[var(--accent-text)] hover:underline transition-colors`}
+            >{openLabel}</a>
           )}
           {defaultCollapsed && (
-            <button type="button" onClick={() => setCollapsed(true)} className="text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer whitespace-nowrap">{isEn ? 'Hide' : '收起'}</button>
+            <button type="button" onClick={() => setCollapsed(true)} className="text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] cursor-pointer whitespace-nowrap">
+              {isEn ? 'Hide' : '收起'}
+            </button>
           )}
         </div>
       </div>
@@ -457,7 +537,8 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
           <span>{isEn ? `Rendering PDF page ${pageNo}…` : `正在渲染 PDF 第 ${pageNo} 页…`}</span>
         </div>
       )}
-      <canvas ref={canvasRef} aria-label={`${sourceTitle} — ${locator}`} className={`w-full max-h-[420px] object-contain rounded-[6px] bg-[#FFFFFF] border border-[var(--border)] ${loadState === 'ready' ? 'block' : 'hidden'}`} />
+      <canvas ref={canvasRef} aria-label={`${sourceTitle} — ${locator}`}
+        className={`w-full max-h-[420px] object-contain rounded-[6px] bg-[#FFFFFF] border border-[var(--border)] ${loadState === 'ready' ? 'block' : 'hidden'}`} />
       {loadState === 'error' && (
         <div className="rounded-[6px] bg-[var(--surface)] border border-[var(--border)] px-3.5 py-3 flex items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
           <FileText className="w-4 h-4 shrink-0 text-[var(--ink-secondary)]" aria-hidden="true" />
@@ -466,6 +547,5 @@ export const PdfAnchorPreview: React.FC<PdfAnchorPreviewProps> = ({
       )}
       {openError && <p role="alert" data-testid={`slice-pdf-open-error-${sliceId}`} className="text-[12px] text-[var(--tension-text)]">{openError}</p>}
       {figureCaption && <p data-testid={`slice-figure-caption-${sliceId}`} className="text-[14px] text-[var(--ink-secondary)] leading-[1.68]"><InlineAcademicText text={figureCaption} /></p>}
-    </div>
-  );
+    </div>);
 };

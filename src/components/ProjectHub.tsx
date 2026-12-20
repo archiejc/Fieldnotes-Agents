@@ -30,7 +30,30 @@ export interface ProjectHubProps {
 }
 
 const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const MODAL_FIELD_CLS = 'w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[var(--ink)]'
+  + ' placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]';
+const MODAL_BTN_BASE = 'h-[36px] px-4 rounded-[6px] text-[13px] transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)]'
+  + ' disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed';
+const MODAL_LBL_CLS = 'block text-[12.5px] font-medium text-[var(--ink-body)]';
 const isSampleProject = (p: ProjectSummary) => p.isCase04Seed || p.id === CASE_04_PROJECT_ID;
+const stopClick = (fn: () => void) => (e: React.MouseEvent) => {
+  e.stopPropagation();
+  fn();
+};
+const HubIconBtn = ({
+  testId, cls = 'fn-hub-icon-btn', title, label, disabled, onClick, children,
+}: {
+  testId: string;
+  cls?: string;
+  title: string;
+  label: string;
+  disabled: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) => (
+  <button type="button" data-testid={testId} className={cls} title={title} aria-label={label} disabled={disabled} onClick={stopClick(onClick)}>
+    {children}
+  </button>);
 const plural = (n: number, enOne: string, enMany: string, zhUnit: string, isEn: boolean) =>
   isEn ? (n === 1 ? enOne : enMany) : zhUnit;
 
@@ -41,9 +64,7 @@ export function formatNaturalProjectDate(
   const isNew = (proj.sourceCount ?? 0) === 0 && (proj.sliceCount ?? 0) === 0 && (!proj.updatedAt || !proj.createdAt || proj.updatedAt === proj.createdAt);
   const iso = isNew ? proj.createdAt || proj.updatedAt : proj.updatedAt || proj.createdAt;
   const d = iso ? new Date(iso) : null;
-  if (!d || Number.isNaN(d.getTime())) {
-    return isNew ? (isEn ? 'Created recently' : '近期创建') : (isEn ? 'Updated recently' : '近期更新');
-  }
+  if (!d || Number.isNaN(d.getTime())) return isNew ? (isEn ? 'Created recently' : '近期创建') : (isEn ? 'Updated recently' : '近期更新');
   const m = d.getMonth() + 1, day = d.getDate();
   return isEn ? `${isNew ? 'Created' : 'Updated'} ${EN_MONTHS[m - 1] ?? m} ${day}` : `${m}月${day}日${isNew ? '创建' : '更新'}`;
 }
@@ -58,7 +79,10 @@ export function filterHubProjects(
   const filtered = q
     ? projects.filter((p) => {
         const sample = isSampleProject(p);
-        const hay = `${p.title} ${formatEditorialProjectTitle(p.title, isEn, sample)} ${p.description ?? ''} ${formatEditorialProjectDescription(p.description, sample)} ${p.caseDossierTitle ?? ''}`.toLowerCase();
+        const hay = [
+          p.title, formatEditorialProjectTitle(p.title, isEn, sample),
+          p.description ?? '', formatEditorialProjectDescription(p.description, sample), p.caseDossierTitle ?? '',
+        ].join(' ').toLowerCase();
         return hay.includes(q);
       })
     : [...projects];
@@ -68,8 +92,7 @@ export function filterHubProjects(
       return formatEditorialProjectTitle(a.title, isEn, isSampleProject(a)).localeCompare(
         formatEditorialProjectTitle(b.title, isEn, isSampleProject(b)),
         isEn ? 'en' : 'zh-Hans-CN',
-        { numeric: true, sensitivity: 'base' },
-      );
+        { numeric: true, sensitivity: 'base' },);
     }
     const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
     const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
@@ -80,16 +103,14 @@ export function filterHubProjects(
 const PlusIcon = ({ testId }: { testId: string }) => (
   <svg data-testid={testId} width="24" height="24" viewBox="0 0 20 20" aria-hidden="true">
     <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" d="M10 4.5v11M4.5 10h11" />
-  </svg>
-);
+  </svg>);
 
 const StatsPair = ({ srcCount, sliceCount, isEn }: { srcCount: number; sliceCount: number; isEn: boolean }) => (
   <div className="fn-hub-stats">
     <span><strong>{srcCount}</strong> {plural(srcCount, 'source', 'sources', '份资料', isEn)}</span>
     <span className="fn-hub-sep" aria-hidden="true">·</span>
     <span><strong>{sliceCount}</strong> {plural(sliceCount, 'excerpt', 'excerpts', '条摘录', isEn)}</span>
-  </div>
-);
+  </div>);
 
 export function ProjectHub({
   projects,
@@ -120,6 +141,8 @@ export function ProjectHub({
   const [createFailed, setCreateFailed] = useState(false);
   const [newDesc, setNewDesc] = useState('');
   const createInputRef = useRef<HTMLInputElement>(null);
+  const L = (en: string, zh: string) => (isEn ? en : zh);
+  const closeModal = () => setCreateModalOpen(false);
 
   const filteredProjects = useMemo(() => filterHubProjects(projects, searchQuery, sortMode, isEn), [projects, searchQuery, sortMode, isEn]);
 
@@ -127,21 +150,33 @@ export function ProjectHub({
     if (!createModalOpen || typeof document === 'undefined') return;
     createInputRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) { e.preventDefault(); e.stopPropagation(); setCreateModalOpen(false); }
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeModal();
+      }
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [createModalOpen, busy]);
 
-  const openCreateModal = () => { setCreateFailed(false); setCreateModalOpen(true); };
+  const openCreateModal = () => {
+    setCreateFailed(false);
+    setCreateModalOpen(true);
+  };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setCreateFailed(false);
     const title = newTitle.trim() || (isEn ? 'Untitled Research Project' : '未命名研究项目');
-    if (await onCreateProject(title, newDesc.trim() || undefined) === false) { setCreateFailed(true); return; }
-    setNewTitle(''); setNewDesc(''); setCreateModalOpen(false);
+    if (await onCreateProject(title, newDesc.trim() || undefined) === false) {
+      setCreateFailed(true);
+      return;
+    }
+    setNewTitle('');
+    setNewDesc('');
+    closeModal();
   };
 
   const metaCountLabel = isEmpty
@@ -150,13 +185,8 @@ export function ProjectHub({
   const sampleTitle = formatEditorialProjectTitle(isEn ? CASE_04_EN_PROJECT_TITLE : CASE_DOSSIER_TITLE, isEn);
 
   const renderCreateTile = (welcome: boolean) => (
-    <button
-      type="button"
-      data-testid={welcome ? 'welcome-create-first-project-card' : 'hub-create-project-card'}
-      disabled={busy}
-      onClick={openCreateModal}
-      className={`fn-hub-cobalt-card ${welcome ? 'fn-hub-cobalt-card--welcome' : ''} disabled:cursor-wait`}
-    >
+    <button type="button" data-testid={welcome ? 'welcome-create-first-project-card' : 'hub-create-project-card'} disabled={busy} onClick={openCreateModal}
+      className={`fn-hub-cobalt-card ${welcome ? 'fn-hub-cobalt-card--welcome' : ''} disabled:cursor-wait`}>
       <div className="fn-hub-cobalt-top"><PlusIcon testId={welcome ? 'welcome-cobalt-plus-icon' : 'list-cobalt-plus-icon'} /></div>
       <div>
         <h2 className="fn-hub-cobalt-title">{welcome ? (isEn ? 'Create first project' : '创建第一个项目') : (isEn ? 'New project' : '新建项目')}</h2>
@@ -166,34 +196,25 @@ export function ProjectHub({
             : (isEn ? 'Start a blank workspace for papers or field records.' : '新建空白工作区，导入文献或田野记录。')}
         </p>
       </div>
-    </button>
-  );
+    </button>);
 
   return (
     <div data-testid="project-hub-view" data-hub-mode={isEmpty ? 'empty' : 'list'} className="fn-hub-root">
       <header data-testid="project-hub-topbar" className="fn-hub-topbar">
         <div className="fn-hub-topbar-inner">
-          <button type="button" data-testid="hub-brand-cover-btn" className="fn-hub-brand" aria-label={isEn ? 'Return to FieldNotes cover' : '返回 FieldNotes 封面'} title={isEn ? 'Return to FieldNotes cover' : '返回 FieldNotes 封面'} onClick={onReturnToCover}>
-            FieldNotes
-          </button>
+          <button type="button" data-testid="hub-brand-cover-btn" className="fn-hub-brand" onClick={onReturnToCover}
+            aria-label={isEn ? 'Return to FieldNotes cover' : '返回 FieldNotes 封面'} title={isEn ? 'Return to FieldNotes cover' : '返回 FieldNotes 封面'}>FieldNotes</button>
           <div className="fn-hub-topbar-right">
             {!isEmpty && (
               <label className="fn-hub-search">
                 <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <input type="search" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} data-testid="hub-search-input" placeholder={isEn ? 'Search projects...' : '搜索项目...'} aria-label={isEn ? 'Search projects' : '搜索项目'} />
+                <input type="search" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} data-testid="hub-search-input"
+                  placeholder={isEn ? 'Search projects...' : '搜索项目...'} aria-label={isEn ? 'Search projects' : '搜索项目'} />
               </label>
             )}
-            <TopBarControls
-              locale={locale}
-              onToggleLocale={toggleLocale}
-              offline={offline}
-              modelConfigured={offline ? false : Boolean(modelConfigured)}
-              modelStatus={offline ? null : modelStatus}
-              onOpenModelSetup={onOpenModelSetup}
-              langTestId="hub-language-toggle-btn"
-              settingsTestId="hub-settings-btn"
-              settingsDotTestId="hub-settings-status-dot"
-            />
+            <TopBarControls locale={locale} onToggleLocale={toggleLocale} offline={offline} modelConfigured={offline ? false : Boolean(modelConfigured)}
+              modelStatus={offline ? null : modelStatus} onOpenModelSetup={onOpenModelSetup} langTestId="hub-language-toggle-btn" settingsTestId="hub-settings-btn"
+              settingsDotTestId="hub-settings-status-dot" />
           </div>
         </div>
       </header>
@@ -206,7 +227,8 @@ export function ProjectHub({
               {!isEmpty && (
                 <div data-testid="hub-sort-pills" className="fn-hub-sort-pills" role="group" aria-label={isEn ? 'Sort projects' : '排序方式'}>
                   {(['recent', 'name'] as HubSortMode[]).map((mode) => (
-                    <button key={mode} type="button" data-testid={`hub-sort-${mode}`} className={`fn-hub-sort-pill ${sortMode === mode ? 'is-active' : ''}`} aria-pressed={sortMode === mode} onClick={() => setSortMode(mode)}>
+                    <button key={mode} type="button" data-testid={`hub-sort-${mode}`} aria-pressed={sortMode === mode} onClick={() => setSortMode(mode)}
+                      className={`fn-hub-sort-pill ${sortMode === mode ? 'is-active' : ''}`}>
                       {mode === 'recent' ? (isEn ? 'Recently updated' : '最近更新') : (isEn ? 'Name' : '按名称')}
                     </button>
                   ))}
@@ -228,7 +250,8 @@ export function ProjectHub({
           {isEmpty ? (
             <section data-testid="hub-welcome-grid" className="fn-hub-cards-welcome" aria-label={isEn ? 'Get started' : '开始使用'}>
               {renderCreateTile(true)}
-              <button type="button" data-testid="welcome-sample-card" disabled={busy} onClick={() => void onLoadSampleCase04()} className="fn-hub-float-card fn-hub-float-card--welcome disabled:cursor-wait">
+              <button type="button" data-testid="welcome-sample-card" disabled={busy} onClick={() => void onLoadSampleCase04()}
+                className="fn-hub-float-card fn-hub-float-card--welcome disabled:cursor-wait">
                 <div>
                   <div className="fn-hub-card-top"><span>{isEn ? 'Sample project' : '示例项目'}</span></div>
                   <div className="fn-hub-card-body fn-hub-card-body--welcome">
@@ -273,20 +296,13 @@ export function ProjectHub({
                 const sampleDate = sample ? `${isEn ? 'Sample project' : '示例项目'} · ${dateLabel}` : dateLabel;
 
                 return (
-                  <article
-                    key={proj.id}
-                    data-testid={`hub-project-card-${proj.id}`}
-                    tabIndex={busy ? -1 : 0}
-                    aria-label={isEn ? `Open project ${title}` : `打开项目 ${title}`}
-                    className="fn-hub-float-card"
-                    onClick={() => !busy && void onOpenProject(proj.id, proj.activeStage)}
-                    onKeyDown={(e) => {
+                  <article key={proj.id} data-testid={`hub-project-card-${proj.id}`} tabIndex={busy ? -1 : 0} aria-label={isEn ? `Open project ${title}` : `打开项目 ${title}`}
+                    className="fn-hub-float-card" onClick={() => !busy && void onOpenProject(proj.id, proj.activeStage)} onKeyDown={(e) => {
                       if (e.target === e.currentTarget && !busy && (e.key === 'Enter' || e.key === ' ')) {
                         e.preventDefault();
                         void onOpenProject(proj.id, proj.activeStage);
                       }
-                    }}
-                  >
+                    }}>
                     <div>
                       <div className="fn-hub-card-top">
                         {isRecent ? (
@@ -309,36 +325,36 @@ export function ProjectHub({
                       {hasContent ? <StatsPair srcCount={proj.sourceCount} sliceCount={proj.sliceCount} isEn={isEn} /> : <span className="fn-hub-empty-stat">{isEn ? 'No sources yet' : '暂无资料'}</span>}
                       <div className="fn-hub-tools">
                         {cloudAuth.enabled && (isOwner && onToggleProjectVisibility ? (
-                          <button
-                            type="button"
-                            data-testid={`hub-visibility-project-${proj.id}`}
-                            className="fn-hub-icon-btn"
-                            title={isTeam ? (isEn ? 'Shared with team (click to make private)' : '团队共享中（点击改为仅自己可见）') : (isEn ? 'Private to you (click to share with team)' : '仅自己可见（点击共享给团队）')}
-                            aria-label={isTeam ? (isEn ? `Make ${title} private` : `将 ${title} 设为私密`) : (isEn ? `Share ${title} with team` : `将 ${title} 共享给团队`)}
-                            disabled={busy}
-                            onClick={(e) => { e.stopPropagation(); void onToggleProjectVisibility(proj.id, isTeam ? 'private' : 'team'); }}
-                          >
+                          <HubIconBtn testId={`hub-visibility-project-${proj.id}`} disabled={busy} title={isTeam ? (isEn ? 'Shared with team (click to make private)' : '团队共享中（点击改为仅自己可见）')
+                              : (isEn ? 'Private to you (click to share with team)' : '仅自己可见（点击共享给团队）')}
+                            label={isTeam ? (isEn ? `Make ${title} private` : `将 ${title} 设为私密`) : (isEn ? `Share ${title} with team` : `将 ${title} 共享给团队`)}
+                            onClick={() => void onToggleProjectVisibility(proj.id, isTeam ? 'private' : 'team')}>
                             {isTeam ? <Users className="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true" /> : <Lock className="w-3.5 h-3.5" aria-hidden="true" />}
-                          </button>
+                          </HubIconBtn>
                         ) : (
-                          <span className="inline-flex items-center text-[var(--accent-text)] px-1" title={proj.ownerEmail ? (isEn ? `Shared by ${proj.ownerEmail}` : `由 ${proj.ownerEmail} 共享`) : (isEn ? 'Shared with team' : '团队共享')}>
+                          <span className="inline-flex items-center text-[var(--accent-text)] px-1"
+                            title={proj.ownerEmail ? (isEn ? `Shared by ${proj.ownerEmail}` : `由 ${proj.ownerEmail} 共享`) : (isEn ? 'Shared with team' : '团队共享')}>
                             <Users className="w-3.5 h-3.5" aria-hidden="true" />
                           </span>
                         ))}
-
-                        <button type="button" data-testid={`hub-export-project-${proj.id}`} className="fn-hub-icon-btn" title={isEn ? 'Export backup' : '导出备份'} aria-label={isEn ? `Export backup for ${title}` : `导出备份 ${title}`} disabled={busy} onClick={(e) => { e.stopPropagation(); void onExportProject(proj.id); }}>
-                          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" d="M8 2.5v7.5m0 0l-3-3m3 3l3-3M3 13h10" /></svg>
-                        </button>
-
+                        <HubIconBtn testId={`hub-export-project-${proj.id}`} disabled={busy} title={isEn ? 'Export backup' : '导出备份'}
+                          label={isEn ? `Export backup for ${title}` : `导出备份 ${title}`} onClick={() => void onExportProject(proj.id)}>
+                          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+                            <path fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" d="M8 2.5v7.5m0 0l-3-3m3 3l3-3M3 13h10" />
+                          </svg>
+                        </HubIconBtn>
                         {(!cloudAuth.enabled || isOwner) && (
-                          <button type="button" data-testid={`hub-delete-project-${proj.id}`} className="fn-hub-icon-btn fn-hub-icon-btn--danger" title={isEn ? 'Delete project' : '删除项目'} aria-label={isEn ? `Delete project ${title}` : `删除项目 ${title}`} disabled={busy} onClick={(e) => { e.stopPropagation(); onRequestDeleteProject(proj.id); }}>
-                            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" d="M3.5 4.5h9M6 4.5V3.2c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.3m-5.2 0l.5 8.1c0 .5.4.9.9.9h3.6c.5 0 .9-.4.9-.9l.5-8.1" /></svg>
-                          </button>
+                          <HubIconBtn testId={`hub-delete-project-${proj.id}`} cls="fn-hub-icon-btn fn-hub-icon-btn--danger" disabled={busy}
+                            title={isEn ? 'Delete project' : '删除项目'} label={isEn ? `Delete project ${title}` : `删除项目 ${title}`} onClick={() => onRequestDeleteProject(proj.id)}>
+                            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+                              <path fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round"
+                                d="M3.5 4.5h9M6 4.5V3.2c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.3m-5.2 0l.5 8.1c0 .5.4.9.9.9h3.6c.5 0 .9-.4.9-.9l.5-8.1" />
+                            </svg>
+                          </HubIconBtn>
                         )}
                       </div>
                     </div>
-                  </article>
-                );
+                  </article>);
               })}
 
               {renderCreateTile(false)}
@@ -348,29 +364,36 @@ export function ProjectHub({
       </main>
 
       {createModalOpen && (
-        <div className="fixed inset-0 z-[55] flex items-center justify-center bg-[var(--scrim)] p-4" onClick={(e) => { if (e.target === e.currentTarget && !busy) setCreateModalOpen(false); }}>
-          <div role="dialog" aria-modal="true" aria-labelledby="hub-create-modal-title" data-testid="hub-create-project-modal" className="w-full max-w-[460px] bg-[var(--surface)] border border-[var(--border)] rounded-[8px] shadow-[var(--shadow-modal)] p-5 space-y-4">
+        <div className="fixed inset-0 z-[55] flex items-center justify-center bg-[var(--scrim)] p-4" onClick={(e) => e.target === e.currentTarget && !busy && closeModal()}>
+          <div role="dialog" aria-modal="true" aria-labelledby="hub-create-modal-title" data-testid="hub-create-project-modal"
+            className="w-full max-w-[460px] bg-[var(--surface)] border border-[var(--border)] rounded-[8px] shadow-[var(--shadow-modal)] p-5 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <h2 id="hub-create-modal-title" className="text-[16px] font-semibold text-[var(--ink)]">{isEn ? 'New research project' : '新建研究项目'}</h2>
-              <button type="button" aria-label={isEn ? 'Close dialog' : '关闭弹窗'} disabled={busy} onClick={() => setCreateModalOpen(false)} className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] transition-colors shrink-0 cursor-pointer disabled:text-[var(--disabled-ink)] disabled:cursor-not-allowed">
+              <button type="button" aria-label={isEn ? 'Close dialog' : '关闭弹窗'} disabled={busy} onClick={() => closeModal()}
+                className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center shrink-0 cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink)]
+                  hover:bg-[var(--subtle)] transition-colors disabled:text-[var(--disabled-ink)] disabled:cursor-not-allowed">
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
             <form onSubmit={(e) => void handleCreateSubmit(e)} className="space-y-3.5">
               {createFailed && <p role="alert" className="text-sm text-[var(--danger-text)]">{isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。'}</p>}
               <div className="space-y-1.5">
-                <label htmlFor="hub-create-project-input" className="block text-[12.5px] font-medium text-[var(--ink-body)]">{isEn ? 'Project title' : '项目名称'}</label>
-                <input ref={createInputRef} id="hub-create-project-input" data-testid="hub-create-project-input" type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder={isEn ? 'e.g. Urban Microclimate & Street Ventilation Study' : '例如：城市微气候与街谷通风实测'} className="w-full h-[38px] rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]" />
+                <label htmlFor="hub-create-project-input" className={MODAL_LBL_CLS}>{isEn ? 'Project title' : '项目名称'}</label>
+                <input ref={createInputRef} id="hub-create-project-input" data-testid="hub-create-project-input" type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder={isEn ? 'e.g. Urban Microclimate & Street Ventilation Study' : '例如：城市微气候与街谷通风实测'} className={`h-[38px] text-[13.5px] ${MODAL_FIELD_CLS}`} />
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="hub-create-project-desc" className="block text-[12.5px] font-medium text-[var(--ink-body)]">{isEn ? 'Summary (optional)' : '研究简介（可选）'}</label>
-                <textarea id="hub-create-project-desc" data-testid="hub-create-project-desc" rows={2} value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder={isEn ? 'Brief research question, sources, or field site…' : '简述研究问题、资料范围或田野调查对象…'} className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)] resize-none" />
+                <label htmlFor="hub-create-project-desc" className={MODAL_LBL_CLS}>{isEn ? 'Summary (optional)' : '研究简介（可选）'}</label>
+                <textarea id="hub-create-project-desc" data-testid="hub-create-project-desc" rows={2} value={newDesc} onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder={isEn ? 'Brief research question, sources, or field site…' : '简述研究问题、资料范围或田野调查对象…'} className={`py-2 text-[13px] resize-none ${MODAL_FIELD_CLS}`} />
               </div>
               <div className="flex items-center justify-end gap-2 pt-1">
-                <button type="button" data-testid="hub-create-project-cancel" disabled={busy} onClick={() => setCreateModalOpen(false)} className="h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed">
+                <button type="button" data-testid="hub-create-project-cancel" disabled={busy} onClick={() => closeModal()}
+                  className={`${MODAL_BTN_BASE} bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] font-medium text-[var(--ink-body)]`}>
                   {isEn ? 'Cancel' : '取消'}
                 </button>
-                <button type="submit" data-testid="hub-create-project-submit" disabled={busy} className="h-[36px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed">
+                <button type="submit" data-testid="hub-create-project-submit" disabled={busy}
+                  className={`${MODAL_BTN_BASE} disabled:border bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] font-semibold inline-flex items-center gap-1.5`}>
                   <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>{busy ? (isEn ? 'Creating…' : '创建中…') : (isEn ? 'Create project' : '创建项目')}</span>
                 </button>
@@ -379,6 +402,5 @@ export function ProjectHub({
           </div>
         </div>
       )}
-    </div>
-  );
+    </div>);
 }

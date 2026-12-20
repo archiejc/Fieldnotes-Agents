@@ -375,12 +375,28 @@ export class GeminiProviderAdapter {
     const { startedAt, requestedModel } = base;
 
     if (this.config.baseUrl?.trim() && !normalizeOrigin(this.config.baseUrl)) {
-      return buildTestResponse({ ...base, ok: false, message: 'Invalid Base URL (expected http:// or https://).', errorKind: 'invalid_url', serviceReachable: false, detectedModels: [] });
+      return buildTestResponse({
+        ...base,
+        ok: false,
+        message: 'Invalid Base URL (expected http:// or https://).',
+        errorKind: 'invalid_url',
+        serviceReachable: false,
+        effectiveModel: null,
+        detectedModels: [],
+      });
     }
     if (this.config.kind === 'vertex_adc' && this.config.credentialsJson?.trim()) {
       const validation = validateVertexCredentialsJson(this.config.credentialsJson);
       if (!validation.ok) {
-        return buildTestResponse({ ...base, ok: false, message: validation.message, errorKind: 'invalid_credentials_json', serviceReachable: false, detectedModels: [] });
+        return buildTestResponse({
+          ...base,
+          ok: false,
+          message: validation.message,
+          errorKind: 'invalid_credentials_json',
+          serviceReachable: false,
+          effectiveModel: null,
+          detectedModels: [],
+        });
       }
     }
 
@@ -419,7 +435,11 @@ export class GeminiProviderAdapter {
       if (isEmbeddingProbe) {
         if (opts?.exactModelRequired) {
           const cleanEmbedModel = normalizeGeminiEmbedModelId(probeModel);
-          const singleRes = await ai.models.embedContent({ model: cleanEmbedModel, contents: [{ parts: [{ text: 'connectivity check' }] }], config: { outputDimensionality: 768, taskType: 'RETRIEVAL_QUERY' } });
+          const singleRes = await ai.models.embedContent({
+            model: cleanEmbedModel,
+            contents: [{ parts: [{ text: 'connectivity check' }] }],
+            config: { outputDimensionality: 768, taskType: 'RETRIEVAL_QUERY' },
+          });
           if (!(singleRes.embeddings?.[0]?.values ?? []).length) throw new Error('Gemini embedContent returned empty vector.');
           effectiveModel = cleanEmbedModel;
         } else {
@@ -428,9 +448,25 @@ export class GeminiProviderAdapter {
         }
       } else {
         const callGen = (targetModel: string) =>
-          ai.models.generateContent({ model: targetModel, contents: 'Reply with {"ok":true}', ...(isGemini4SeriesModel(targetModel) ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } } : {}) });
-        if (opts?.exactModelRequired) await callGen(probeModel);
-        else await this.executeWithModelFallback(probeModel, !this.config.baseUrl?.trim(), async (targetModel) => { effectiveModel = targetModel; return callGen(targetModel); });
+          ai.models.generateContent({
+            model: targetModel,
+            contents: 'Reply with {"ok":true}',
+            ...(isGemini4SeriesModel(targetModel)
+              ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
+              : {}),
+          });
+        if (opts?.exactModelRequired) {
+          await callGen(probeModel);
+        } else {
+          await this.executeWithModelFallback(
+            probeModel,
+            !this.config.baseUrl?.trim(),
+            async (targetModel) => {
+              effectiveModel = targetModel;
+              return callGen(targetModel);
+            },
+          );
+        }
       }
       const latencyMs = Math.max(1, Date.now() - startedAt);
       return buildTestResponse({

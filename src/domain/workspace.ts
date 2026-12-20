@@ -26,18 +26,11 @@ export type {
 
 const PRESET_LENSES = new Set<string>(['balanced', 'safety', 'audit']);
 const PRESET_THEMES = new Set<string>(['all', 'contradiction', 'mobility', 'hardware']);
-const isPresetOntologyLensId = (id: string | null | undefined): id is Exclude<OntologyLensId, 'custom'> =>
-  Boolean(id && PRESET_LENSES.has(id));
-const isPresetSliceFocusThemeId = (id: string | null | undefined): id is SliceFocusThemeId =>
-  Boolean(id && PRESET_THEMES.has(id));
+const isPresetOntologyLensId = (id: string | null | undefined): id is Exclude<OntologyLensId, 'custom'> => Boolean(id && PRESET_LENSES.has(id));
+const isPresetSliceFocusThemeId = (id: string | null | undefined): id is SliceFocusThemeId => Boolean(id && PRESET_THEMES.has(id));
 
 const CLEARED_CURATE_FILTERS = {
-  sourceFilterId: null,
-  curateModalityFilter: null,
-  curateContentCategoryFilter: null,
-  curateSignalFilterId: null,
-  activeSliceTheme: 'all' as SliceFocusThemeId,
-  activeThemeSlug: 'all',
+  sourceFilterId: null, curateModalityFilter: null, curateContentCategoryFilter: null, curateSignalFilterId: null, activeSliceTheme: 'all' as SliceFocusThemeId, activeThemeSlug: 'all',
 };
 
 export interface StudioState {
@@ -108,42 +101,16 @@ function withSyncedArtifact(state: StudioState, agent: FieldnotesAgentService = 
 export function createInitialStudioState(agent: FieldnotesAgentService = simulatedAgentService): StudioState {
   const baseLens = ONTOLOGY_LENSES.balanced;
   const initial: StudioState = {
-    projectId: CASE_04_PROJECT_ID,
-    projectTitle: CASE_DOSSIER_TITLE,
-    caseDossierTitle: CASE_DOSSIER_TITLE,
-    isCase04Seed: true,
-    stage: 'sources',
-    sourcesSubPage: 'curation',
-    highlightedSliceId: null,
-    sources: [...INITIAL_SOURCES],
-    slices: [...INITIAL_SLICES],
+    projectId: CASE_04_PROJECT_ID, projectTitle: CASE_DOSSIER_TITLE, caseDossierTitle: CASE_DOSSIER_TITLE, isCase04Seed: true,
+    stage: 'sources', sourcesSubPage: 'curation', highlightedSliceId: null, sources: [...INITIAL_SOURCES], slices: [...INITIAL_SLICES],
     ...CLEARED_CURATE_FILTERS,
-    projectThemes: CASE_04_THEMES.map((t) => ({ ...t })),
-    sourcesSidebarCollapsed: false,
-    ontologyColdStart: false,
-    activeLens: 'balanced',
-    activeLensId: 'balanced',
-    lenses: CASE_04_LENSES.map((l) => ({ ...l, entityTypes: [...l.entityTypes], relationTypes: [...l.relationTypes] })),
-    schemaVersion: 1,
-    entityTypes: [...baseLens.entityTypes],
-    relationTypes: [...baseLens.relationTypes],
-    canonicalNodes: CASE_04_INITIAL_NODES.map((n) => ({ ...n, aliases: n.aliases ? [...n.aliases] : undefined })),
-    mentions: [...INITIAL_MENTIONS],
-    relations: [...INITIAL_RELATIONS],
-    selectedGraphItemId: 'REL-05',
-    graphCanvasFilter: null,
-    includeSuggestedInGraph: true,
-    activeArtifactKind: 'framework',
-    customSynthesisPrompt: '',
-    generatedArtifact: null,
-    latestArtifact: null,
-    artifactHistory: [],
-    dismissedNudgeIds: [],
-    agentMessages: [...INITIAL_AGENT_MESSAGES],
-    agentDrawerOpen: false,
-    addSourceModalOpen: false,
-    notice: '',
-    seq: 100,
+    projectThemes: CASE_04_THEMES.map((t) => ({ ...t })), sourcesSidebarCollapsed: false, ontologyColdStart: false, activeLens: 'balanced', activeLensId: 'balanced',
+    lenses: CASE_04_LENSES.map((l) => ({ ...l, entityTypes: [...l.entityTypes], relationTypes: [...l.relationTypes] })), schemaVersion: 1,
+    entityTypes: [...baseLens.entityTypes], relationTypes: [...baseLens.relationTypes],
+    canonicalNodes: CASE_04_INITIAL_NODES.map((n) => ({ ...n, aliases: n.aliases ? [...n.aliases] : undefined })), mentions: [...INITIAL_MENTIONS],
+    relations: [...INITIAL_RELATIONS], selectedGraphItemId: 'REL-05', graphCanvasFilter: null, includeSuggestedInGraph: true,
+    activeArtifactKind: 'framework', customSynthesisPrompt: '', generatedArtifact: null, latestArtifact: null,
+    artifactHistory: [], dismissedNudgeIds: [], agentMessages: [...INITIAL_AGENT_MESSAGES], agentDrawerOpen: false, addSourceModalOpen: false, notice: '', seq: 100,
   };
   const synced = withSyncedArtifact(initial, agent);
   return { ...synced, artifactHistory: synced.generatedArtifact ? [synced.generatedArtifact] : [] };
@@ -190,9 +157,7 @@ export function applyCurateFilters(state: StudioState, patch: CurateFilterPatch)
     if (sourceMap.get(nextSourceId)?.modality !== patch.modalityFilter) nextSourceId = null;
   }
   if (patch.contentCategoryFilter != null && nextSourceId) {
-    const hasMatch = state.slices.some(
-      (sl) => sl.sourceId === nextSourceId && getSliceContentCategory(sl, sourceMap.get(sl.sourceId)) === patch.contentCategoryFilter,
-    );
+    const hasMatch = state.slices.some((sl) => sl.sourceId === nextSourceId && getSliceContentCategory(sl, sourceMap.get(sl.sourceId)) === patch.contentCategoryFilter);
     if (!hasMatch) nextSourceId = null;
   }
 
@@ -220,13 +185,8 @@ export function applyCurateFilters(state: StudioState, patch: CurateFilterPatch)
   const hasFilter = nextSourceId !== null || nextModality !== null || nextContentCategory !== null || nextSignalId !== null || nextThemeSlug !== 'all';
   return withSyncedArtifact({
     ...state,
-    sourceFilterId: nextSourceId,
-    curateModalityFilter: nextModality,
-    curateContentCategoryFilter: nextContentCategory,
-    curateSignalFilterId: nextSignalId,
-    activeSliceTheme: nextSliceTheme,
-    activeThemeSlug: nextThemeSlug,
-    highlightedSliceId: null,
+    sourceFilterId: nextSourceId, curateModalityFilter: nextModality, curateContentCategoryFilter: nextContentCategory, curateSignalFilterId: nextSignalId,
+    activeSliceTheme: nextSliceTheme, activeThemeSlug: nextThemeSlug, highlightedSliceId: null,
     slices,
     sources: syncSourcesWithSlices(state.sources, slices),
     notice: hasFilter ? `已按当前筛选聚焦 ${inScopeCount} / ${slices.length} 条切片。` : `当前范围已包含全部 ${slices.length} 条切片。`,
@@ -266,8 +226,7 @@ export function applySliceFocusCluster(state: StudioState, themeId: SliceFocusTh
   return withSyncedArtifact({
     ...state,
     ...CLEARED_CURATE_FILTERS,
-    activeSliceTheme: isPresetSliceFocusThemeId(resolvedSlug) ? resolvedSlug : 'all',
-    activeThemeSlug: resolvedSlug,
+    activeSliceTheme: isPresetSliceFocusThemeId(resolvedSlug) ? resolvedSlug : 'all', activeThemeSlug: resolvedSlug,
     slices,
     sources: syncSourcesWithSlices(state.sources, slices),
     notice: `已聚焦主题“${meta?.label ?? themeId}”下的 ${slices.filter((sl) => sl.focused).length} 条切片。`,
@@ -328,14 +287,10 @@ export function addPresetSource(state: StudioState, presetId: string, options?: 
   return withSyncedArtifact({
     ...state,
     ...CLEARED_CURATE_FILTERS,
-    sources: [...state.sources, preset.source],
-    slices: [...state.slices, ...preset.slices],
-    mentions: [...state.mentions, ...preset.mentions],
-    relations: [...state.relations, ...preset.relations],
-    sourcesSubPage: preset.source.modality,
-    highlightedSliceId: preset.slices[0]?.id ?? null,
-    selectedGraphItemId: stayInStudio ? preset.relations[0]?.id ?? state.selectedGraphItemId : state.selectedGraphItemId,
-    stage: stayInStudio ? 'studio' : 'sources',
+    sources: [...state.sources, preset.source], slices: [...state.slices, ...preset.slices],
+    mentions: [...state.mentions, ...preset.mentions], relations: [...state.relations, ...preset.relations],
+    sourcesSubPage: preset.source.modality, highlightedSliceId: preset.slices[0]?.id ?? null,
+    selectedGraphItemId: stayInStudio ? preset.relations[0]?.id ?? state.selectedGraphItemId : state.selectedGraphItemId, stage: stayInStudio ? 'studio' : 'sources',
     addSourceModalOpen: false,
     notice: `已导入“${preset.source.title}”，生成 ${preset.slices.length} 条新切片${preset.relations.length > 0 ? `与 ${preset.relations.length} 条图谱关联` : ''}。`,
   });
@@ -349,10 +304,7 @@ const MODALITY_NOTE_META: Record<SourceModality, { ext: string; method: string; 
 };
 
 export function addCustomNoteSource(
-  state: StudioState,
-  title: string,
-  modality: SourceModality,
-  rawContent: string,
+  state: StudioState, title: string, modality: SourceModality, rawContent: string,
   agent: FieldnotesAgentService = simulatedAgentService,
 ): { state: StudioState; error: string | null } {
   const cleanTitle = title.trim();
@@ -369,15 +321,13 @@ export function addCustomNoteSource(
   const newSource: ProjectSource = {
     id: newId, title: cleanTitle, modality, included: true,
     filename: `${cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_')}${m.ext}`,
-    meta: `${modality.toUpperCase()} · Field Note`, dateRecorded: 'Just added', summary: cleanBody.slice(0, 140),
-    durationSec: m.durationSec,
+    meta: `${modality.toUpperCase()} · Field Note`, dateRecorded: 'Just added', summary: cleanBody.slice(0, 140), durationSec: m.durationSec,
     waveform: modality === 'audio' ? [30, 55, 72, 48, 64, 86, 51, 39, 68, 78, 44, 35, 62, 74, 52, 40] : undefined,
     imageUrl: modality === 'image' || modality === 'video' ? '/src/assets/images/junction_box_inspection_1795848857373.jpg' : undefined,
     regions: modality === 'image' ? [{ id: `${newId}-R1`, label: 'Box #1 · Annotated Evidence', x: 34, y: 28, w: 28, h: 34, caption: cleanBody }] : undefined,
     keyframes: modality === 'video' ? [{ id: `${newId}-KF1`, timestampSec: 4, locator: m.locator, caption: cleanBody, scene: 'alley-approach' }] : undefined,
     segments: modality !== 'image' ? [{
-      id: segId, locator: m.locator,
-      startTimeSec: isTimed ? 0 : undefined, endTimeSec: m.durationSec,
+      id: segId, locator: m.locator, startTimeSec: isTimed ? 0 : undefined, endTimeSec: m.durationSec,
       speaker: modality === 'document' ? 'Field Researcher' : undefined, text: cleanBody,
     }] : undefined,
   };
@@ -386,14 +336,12 @@ export function addCustomNoteSource(
   const newSlice: DataSlice = {
     id: `SLC-${state.slices.length + 1}`, sourceId: newId, anchorId, method: m.method, locator: m.locator,
     headline: cleanTitle, summary: cleanBody.length > 150 ? `${cleanBody.slice(0, 147)}…` : cleanBody,
-    fields: [{ label: 'Source', value: newId }, { label: 'Signals', value: extracted.signals.slice(0, 2).join(', ') }],
-    signals: extracted.signals, themes: extracted.themes,
+    fields: [{ label: 'Source', value: newId }, { label: 'Signals', value: extracted.signals.slice(0, 2).join(', ') }], signals: extracted.signals, themes: extracted.themes,
     rawQuote: modality !== 'image' ? cleanBody : undefined,
     audioRangeSec: modality === 'audio' ? [0, 24] : undefined,
     videoRangeSec: modality === 'video' ? [0, 16] : undefined,
     regionId: modality === 'image' ? anchorId : undefined,
-    keyframeId: modality === 'video' ? `${newId}-KF1` : undefined,
-    boundary: extracted.boundary, focused: true,
+    keyframeId: modality === 'video' ? `${newId}-KF1` : undefined, boundary: extracted.boundary, focused: true,
   };
 
   const autoMentions: EntityMention[] = [];
@@ -403,13 +351,10 @@ export function addCustomNoteSource(
     autoMentions.push({
       id: `M-${nextSeq}`,
       canonicalNodeId: isLamp ? 'node-lamp-07' : `node-custom-${nextSeq}`,
-      canonicalName: isLamp ? 'Lamp #07' : cleanTitle.slice(0, 28),
-      entityTypeId: et.id, sourceId: newId, locator: newSlice.locator,
+      canonicalName: isLamp ? 'Lamp #07' : cleanTitle.slice(0, 28), entityTypeId: et.id, sourceId: newId, locator: newSlice.locator,
       segmentId: modality !== 'image' ? segId : undefined,
-      regionId: modality === 'image' ? anchorId : undefined,
-      excerpt: cleanBody.slice(0, 96),
-      confidence: isLamp ? 0.92 : 0.85,
-      rationale: isLamp ? 'Routine asset reference anchored from newly added field note.' : 'New field note node staged for graph integration.',
+      regionId: modality === 'image' ? anchorId : undefined, excerpt: cleanBody.slice(0, 96),
+      confidence: isLamp ? 0.92 : 0.85, rationale: isLamp ? 'Routine asset reference anchored from newly added field note.' : 'New field note node staged for graph integration.',
       status: 'verified',
     });
   }
@@ -438,12 +383,8 @@ export function applyOntologyLens(state: StudioState, lensId: OntologyLensId | s
   const resolvedSlug = dynamicLens?.slug ?? dynamicLens?.id ?? lensId;
   return withSyncedArtifact({
     ...state,
-    ontologyColdStart: false,
-    activeLens: isPresetOntologyLensId(resolvedSlug) ? resolvedSlug : 'custom',
-    activeLensId: resolvedSlug,
-    schemaVersion: state.schemaVersion + 1,
-    entityTypes: [...lens.entityTypes],
-    relationTypes: [...lens.relationTypes],
+    ontologyColdStart: false, activeLens: isPresetOntologyLensId(resolvedSlug) ? resolvedSlug : 'custom', activeLensId: resolvedSlug, schemaVersion: state.schemaVersion + 1,
+    entityTypes: [...lens.entityTypes], relationTypes: [...lens.relationTypes],
     notice: `已应用“${lens.name}”（版本 v${state.schemaVersion + 1}），已核验决策已保留。`,
   });
 }
@@ -619,8 +560,7 @@ export function addManualRelation(
     id: `REL-${nextSeq}`, relationTypeId: params.relationTypeId, fromNodeId: params.fromNodeId, toNodeId: params.toNodeId,
     sourceIds: inferredSources.length > 0 ? inferredSources : fallbackSource ? [fallbackSource] : [],
     sliceIds: chosenSlice ? [chosenSlice.id] : Array.from(new Set([...(fromNode?.sliceIds ?? []), ...(toNode?.sliceIds ?? [])])).slice(0, 2),
-    evidenceNote: params.evidenceNote.trim() || 'Connected directly by investigator in Graph Studio.',
-    confidence: 1.0, status: 'verified', trustTier: 'routine',
+    evidenceNote: params.evidenceNote.trim() || 'Connected directly by investigator in Graph Studio.', confidence: 1.0, status: 'verified', trustTier: 'routine',
   };
   return { error: null, state: approveGraphLead({ ...state, seq: nextSeq, relations: [newTriple, ...state.relations], selectedGraphItemId: newTriple.id }, newTriple.id) };
 }
@@ -694,10 +634,8 @@ export function deriveKnowledgeGraph(state: StudioState, includeSuggested = stat
     const activeSourceIds = r.sourceIds.filter((sid) => includedSources.has(sid));
     if (r.sliceIds.length > 0 ? activeSliceIds.length === 0 : activeSourceIds.length === 0) continue;
     edges.push({
-      id: r.id, relationTypeId: rt.id, relationName: rt.name, relationLabel: rt.label,
-      fromNodeId: fromNode.id, toNodeId: toNode.id, fromName: fromNode.name, toName: toNode.name,
-      sourceIds: activeSourceIds, sliceIds: activeSliceIds, evidenceNote: r.evidenceNote,
-      confidence: r.confidence, status: r.status, trustTier: r.trustTier,
+      id: r.id, relationTypeId: rt.id, relationName: rt.name, relationLabel: rt.label, fromNodeId: fromNode.id, toNodeId: toNode.id, fromName: fromNode.name, toName: toNode.name,
+      sourceIds: activeSourceIds, sliceIds: activeSliceIds, evidenceNote: r.evidenceNote, confidence: r.confidence, status: r.status, trustTier: r.trustTier,
       edgeNature: inferDefaultEdgeNature(r, rt.name), judgmentReason: r.judgmentReason,
     });
   }
@@ -710,8 +648,7 @@ export function getActiveStageNudge(state: StudioState, agent: FieldnotesAgentSe
     state.lenses?.find((l) => l.id === key || l.slug === key)?.name ??
     (state.activeLens === 'custom' ? '自定义本体' : ONTOLOGY_LENSES[state.activeLens]?.name ?? '自定义本体');
   const nudge = agent.computeStageNudge({
-    stage: state.stage, ontologyColdStart: state.ontologyColdStart, activeLensName,
-    slices: state.slices, sources: state.sources,
+    stage: state.stage, ontologyColdStart: state.ontologyColdStart, activeLensName, slices: state.slices, sources: state.sources,
     verifiedGraph: deriveKnowledgeGraph(state, false), fullGraph: deriveKnowledgeGraph(state, true),
   });
   return nudge && !state.dismissedNudgeIds.includes(nudge.id) ? nudge : null;
@@ -727,8 +664,7 @@ export function generateArtifactFromKG(
   const fullGraph = deriveKnowledgeGraph(state, true);
   return agent.synthesizeDeliverable({
     kind, customPrompt: customPrompt ?? state.customSynthesisPrompt,
-    schemaVersion: state.schemaVersion, entityTypes: state.entityTypes, sources: state.sources,
-    verifiedGraph: options?.includeAllDiscovered ? fullGraph : deriveKnowledgeGraph(state, false),
+    schemaVersion: state.schemaVersion, entityTypes: state.entityTypes, sources: state.sources, verifiedGraph: options?.includeAllDiscovered ? fullGraph : deriveKnowledgeGraph(state, false),
     pendingLeads: options?.includeAllDiscovered ? [] : fullGraph.edges.filter((e) => e.status === 'suggested'),
   });
 }
@@ -745,7 +681,12 @@ export function formatArtifactAsMarkdown(state: StudioState, artifact: Generated
     for (const eid of sec.citedEdgeIds) {
       const edge = edgeMap.get(eid);
       if (!edge) continue;
-      const refs = edge.sliceIds.map((sid) => { const sl = sliceMap.get(sid); return sl ? `${sl.id} (${sl.locator})` : sid; }).join(', ');
+      const refs = edge.sliceIds
+        .map((sid) => {
+          const sl = sliceMap.get(sid);
+          return sl ? `${sl.id} (${sl.locator})` : sid;
+        })
+        .join(', ');
       traceParts.push(`- **${edge.id}**: ${edge.fromName} \`${edge.relationName}\` ${edge.toName}${refs ? ` — *${refs}*` : ''}`);
     }
     if (traceParts.length === 0 && sec.citedNodeIds.length > 0) {
@@ -756,7 +697,12 @@ export function formatArtifactAsMarkdown(state: StudioState, artifact: Generated
   return `${lines.join('\n').trim()}\n`;
 }
 
-const DELIVERABLE_RE = /\b(draft|summarize|summary|write|synthesize|framework|design brief|timeline|memo|report)\b|\b(generate|create)\s+(a\s+)?(brief|framework|timeline|memo|report|summary)\b|简报|总结|框架|备忘录|时间线|报告|草稿|摘要/i;
+const DELIVERABLE_RE = new RegExp(
+  '\\b(draft|summarize|summary|write|synthesize|framework|design brief|timeline|memo|report)\\b'
+  + '|\\b(generate|create)\\s+(a\\s+)?(brief|framework|timeline|memo|report|summary)\\b'
+  + '|简报|总结|框架|备忘录|时间线|报告|草稿|摘要',
+  'i',
+);
 
 export function planSidekickThinkingSteps(state: StudioState, rawPrompt: string, locale: AppLocale = 'zh'): string[] {
   const text = rawPrompt.trim();
@@ -775,7 +721,9 @@ export function planSidekickThinkingSteps(state: StudioState, rawPrompt: string,
     return isEn ? ['Reviewing the excerpts in scope…', 'Updating lenses and schema types…'] : [`正在基于当前本体评估 ${state.slices.filter((sl) => sl.focused).length} 条聚焦切片…`, '正在更新本体透镜与结构类型…'];
   }
   if (state.stage === 'synthesis') {
-    return isEn ? ['Checking entity and relation provenance…', 'Organizing the report and its citations…'] : [`正在校验 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关系溯源…`, '正在整理可溯源综合成果章节与交付物…'];
+    return isEn
+      ? ['Checking entity and relation provenance…', 'Organizing the report and its citations…']
+      : [`正在校验 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关系溯源…`, '正在整理可溯源综合成果章节与交付物…'];
   }
   return isEn ? ['Searching the knowledge graph…', 'Updating the graph and its evidence…'] : [`正在检索图谱中的 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关联…`, '正在更新知识图谱焦点与证据档案…'];
 }
@@ -840,9 +788,24 @@ export function sendAgentMessage(
   }
 
   const lower = text.toLowerCase();
-  const presetRules: ReadonlyArray<{ re: RegExp; srcId: string; presetId: string; selId: string; exists: string; added: string; sumExists: string; sumAdded: string }> = [
-    { re: /(?:add|ingest|import|include|load|bring|加|导入|补充).*(?:r-04|relay|cabinet|photo|inspection|巡检|照片)|r-04\s*(?:inspection\s*)?photo/i, srcId: 'SRC-06', presetId: 'PRESET-IMG-RELAY', selId: 'REL-07', exists: 'R-04 继电箱巡检照片已在当前工作台中，已在当前视图高亮其关联。', added: '已导入 R-04 继电箱巡检照片（SRC-06），生成 2 条视觉证据切片，并将 R-04 触点氧化直接关联至 #07 号路灯。', sumExists: 'R-04 继电箱巡检照片已在工作台中', sumAdded: '已导入 R-04 巡检照片（+2 切片，+1 关联）' },
-    { re: /(?:add|ingest|import|include|load|bring|加|导入|补充).*(?:footfall|sensor|counter|pdf|corridor|客流|人流)|footfall\s*counter/i, srcId: 'SRC-07', presetId: 'PRESET-PDF-SENSOR', selId: 'REL-08', exists: '夜间红外客流统计 PDF 已在工作台中，已为你高亮外溢关联。', added: '已导入夜间红外客流统计 PDF（SRC-07）：东巷客流下降 62% 与南街客流上升 48% 已实时同步至当前视图。', sumExists: '夜间客流统计 PDF 已在工作台中', sumAdded: '已导入夜间客流 PDF（+1 切片，+1 关联）' },
+  const presetRules: ReadonlyArray<{
+    re: RegExp; srcId: string; presetId: string; selId: string;
+    exists: string; added: string; sumExists: string; sumAdded: string;
+  }> = [
+    {
+      re: /(?:add|ingest|import|include|load|bring|加|导入|补充).*(?:r-04|relay|cabinet|photo|inspection|巡检|照片)|r-04\s*(?:inspection\s*)?photo/i,
+      srcId: 'SRC-06', presetId: 'PRESET-IMG-RELAY', selId: 'REL-07',
+      exists: 'R-04 继电箱巡检照片已在当前工作台中，已在当前视图高亮其关联。',
+      added: '已导入 R-04 继电箱巡检照片（SRC-06），生成 2 条视觉证据切片，并将 R-04 触点氧化直接关联至 #07 号路灯。',
+      sumExists: 'R-04 继电箱巡检照片已在工作台中', sumAdded: '已导入 R-04 巡检照片（+2 切片，+1 关联）',
+    },
+    {
+      re: /(?:add|ingest|import|include|load|bring|加|导入|补充).*(?:footfall|sensor|counter|pdf|corridor|客流|人流)|footfall\s*counter/i,
+      srcId: 'SRC-07', presetId: 'PRESET-PDF-SENSOR', selId: 'REL-08',
+      exists: '夜间红外客流统计 PDF 已在工作台中，已为你高亮外溢关联。',
+      added: '已导入夜间红外客流统计 PDF（SRC-07）：东巷客流下降 62% 与南街客流上升 48% 已实时同步至当前视图。',
+      sumExists: '夜间客流统计 PDF 已在工作台中', sumAdded: '已导入夜间客流 PDF（+1 切片，+1 关联）',
+    },
   ];
   for (const pr of presetRules) {
     if (pr.re.test(text)) {
@@ -890,8 +853,7 @@ export function sendAgentMessage(
         const updated = applyCurateFilters(state, { sourceFilterId: null, modalityFilter: null, signalFilterId: null, themeFilter });
         const count = updated.slices.filter((sl) => sl.focused).length;
         return attach(updated, `已筛选出 ${count} 条${desc}`, {
-          pageUpdate: { stage: 'sources', summary: summary.replace('{n}', String(count)) },
-          actions: [
+          pageUpdate: { stage: 'sources', summary: summary.replace('{n}', String(count)) }, actions: [
             { id: `ACT-${nextSeq}-r`, label: '恢复全部', actionType: 'focus_theme', payload: 'all' },
             ...(themeFilter === 'contradiction' ? [{ id: `ACT-${nextSeq}-o`, label: '进入本体框架 →', actionType: 'goto_stage' as const, payload: 'ontology' }] : []),
           ],
@@ -955,7 +917,12 @@ export function sendAgentMessage(
     if (/\b(tensions?|hypothes(?:is|es)|dashed|contradict\w*|conflicts?)\b|冲突|假设|虚线|矛盾|张力/i.test(text)) {
       const target = fullGraph.edges.find((e) => e.id === 'REL-05') ?? fullGraph.edges.find((e) => e.trustTier === 'high_stakes' || e.status === 'suggested');
       const count = fullGraph.edges.filter((e) => e.trustTier === 'high_stakes' || e.status === 'suggested' || e.relationTypeId === 'RT-CONTRADICTS' || /CONTRADICT|矛盾/.test(e.relationName)).length;
-      return attach({ ...state, graphCanvasFilter: { kind: 'edgeNature', nature: 'hypothesis' }, selectedGraphItemId: target?.id ?? state.selectedGraphItemId }, `已在图谱上高亮 ${count} 条张力/假设关联（琥珀色虚线），并在右侧证据档案中打开${target ? `“${target.fromName} ${target.relationLabel} ${target.toName}”` : '核心矛盾关联'}。`, { pageUpdate: { stage: 'studio', summary: '已高亮图谱张力与假设子图' } });
+      return attach(
+        { ...state, graphCanvasFilter: { kind: 'edgeNature', nature: 'hypothesis' }, selectedGraphItemId: target?.id ?? state.selectedGraphItemId },
+        `已在图谱上高亮 ${count} 条张力/假设关联（琥珀色虚线），并在右侧证据档案中打开`
+          + `${target ? `“${target.fromName} ${target.relationLabel} ${target.toName}”` : '核心矛盾关联'}。`,
+        { pageUpdate: { stage: 'studio', summary: '已高亮图谱张力与假设子图' } },
+      );
     }
     if (/\b(observed|solid|factual|baseline)\b|已观察|已观测|实线|事实/i.test(text)) {
       return attach({ ...state, graphCanvasFilter: { kind: 'edgeNature', nature: 'observed' } }, '已在图谱上高亮直接观测到的实线关联，并淡化未决假设连线。', { pageUpdate: { stage: 'studio', summary: '已高亮直接观测关联' } });
@@ -978,12 +945,22 @@ export function sendAgentMessage(
     const matchedNode = hitNode ? fullGraph.nodes.find((n) => n.id === hitNode[1]) : undefined;
     if (matchedNode) {
       const relCount = fullGraph.edges.filter((e) => e.fromNodeId === matchedNode.id || e.toNodeId === matchedNode.id).length;
-      return attach({ ...state, selectedGraphItemId: matchedNode.id, graphCanvasFilter: null }, `已在图谱中定位“${matchedNode.name}”（${matchedNode.entityTypeName}），并在右侧证据档案展开其 ${matchedNode.sliceIds.length} 条支撑切片与 ${relCount} 条关联。`, { pageUpdate: { stage: 'studio', summary: `已在图谱聚焦“${matchedNode.name}”` } });
+      return attach(
+        { ...state, selectedGraphItemId: matchedNode.id, graphCanvasFilter: null },
+        `已在图谱中定位“${matchedNode.name}”（${matchedNode.entityTypeName}），并在右侧证据档案展开其 ${matchedNode.sliceIds.length} 条支撑切片与 ${relCount} 条关联。`,
+        { pageUpdate: { stage: 'studio', summary: `已在图谱聚焦“${matchedNode.name}”` } },
+      );
     }
     if (/\b(explain|why|selected|this|current|refine|trust|confidence)\b|解释|为什么|这个|当前|可信/i.test(text)) {
       const selEdge = fullGraph.edges.find((e) => e.id === state.selectedGraphItemId);
       const selNode = fullGraph.nodes.find((n) => n.id === state.selectedGraphItemId);
-      if (selEdge) return attach(state, `“${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}”由来自 ${selEdge.sourceIds.length} 份素材的 ${selEdge.sliceIds.length} 条切片共同支撑（模型置信度 ${Math.round(selEdge.confidence * 100)}%）。${selEdge.evidenceNote}`);
+      if (selEdge) {
+        return attach(
+          state,
+          `“${selEdge.fromName} ${selEdge.relationLabel} ${selEdge.toName}”由来自 ${selEdge.sourceIds.length} 份素材的 `
+            + `${selEdge.sliceIds.length} 条切片共同支撑（模型置信度 ${Math.round(selEdge.confidence * 100)}%）。${selEdge.evidenceNote}`,
+        );
+      }
       if (selNode) {
         const rels = fullGraph.edges.filter((e) => e.fromNodeId === selNode.id || e.toNodeId === selNode.id);
         return attach(state, `“${selNode.name}”（${selNode.entityTypeName}）出现于 ${selNode.sourceIds.length} 份素材中，在当前图谱中连接 ${rels.length} 条关系。`);
@@ -992,12 +969,9 @@ export function sendAgentMessage(
   }
 
   const { replyText, actions } = agent.replyToInvestigator({
-    stage: state.stage, prompt: text, schemaVersion: state.schemaVersion,
-    entityTypes: state.entityTypes, relationTypes: state.relationTypes,
-    slices: state.slices, sources: state.sources,
-    verifiedGraph: deriveKnowledgeGraph(state, false),
-    pendingLeads: fullGraph.edges.filter((e) => e.status === 'suggested'),
-    seq: nextSeq,
+    stage: state.stage, prompt: text, schemaVersion: state.schemaVersion, entityTypes: state.entityTypes, relationTypes: state.relationTypes,
+    slices: state.slices, sources: state.sources, verifiedGraph: deriveKnowledgeGraph(state, false),
+    pendingLeads: fullGraph.edges.filter((e) => e.status === 'suggested'), seq: nextSeq,
   });
   return attach(state, replyText, { actions });
 }

@@ -19,7 +19,10 @@ export interface LayoutBoundsConfig {
 export interface ComputedNodePosition { id: string; layoutX: number; layoutY: number; preserved: boolean; }
 type Point = { x: number; y: number };
 
-const round1 = (v: number): number => { const r = Math.round(v * 10) / 10; return Object.is(r, -0) ? 0 : r; };
+const round1 = (v: number): number => {
+  const r = Math.round(v * 10) / 10;
+  return Object.is(r, -0) ? 0 : r;
+};
 const nodeSortKey = (n: LayoutNodeInput): string => `${n.primaryTypeId}|${n.canonicalName}|${n.id}`;
 const uniqSorted = (vals: number[]): number[] => Array.from(new Set(vals)).sort((a, b) => a - b);
 
@@ -49,7 +52,10 @@ function pickBestCandidate(
   for (const cand of candidates) {
     if (existing.some((p) => isBlocked(cand.x, cand.y, p.layoutX, p.layoutY))) continue;
     const score = Math.abs(cand.x - target.x) * 1.15 + Math.abs(cand.y - target.y);
-    if (score < bestScore) { bestScore = score; chosen = cand; }
+    if (score < bestScore) {
+      bestScore = score;
+      chosen = cand;
+    }
   }
   return chosen;
 }
@@ -79,7 +85,10 @@ function assignColumnBuckets(
       for (let alt = 0; alt < numCols; alt++) {
         if (alt === c || buckets[alt]!.length >= 6) continue;
         const p = Math.abs(alt - c) * 1.5 + buckets[alt]!.length;
-        if (p < bestPenalty) { bestPenalty = p; bestAlt = alt; }
+        if (p < bestPenalty) {
+          bestPenalty = p;
+          bestAlt = alt;
+        }
       }
       if (bestAlt === -1) break;
       buckets[bestAlt]!.push(buckets[c]!.pop()!);
@@ -105,8 +114,7 @@ export function computeLayeredGraphLayout(
   const totalCount = sortedNodes.length;
   const minDist = totalCount <= 30 ? baseMinDist : Math.max(34, Math.floor(baseMinDist * Math.sqrt(30 / totalCount)));
 
-  const overlapsCard = (x1: number, y1: number, x2: number, y2: number) =>
-    Math.abs(x1 - x2) < cardWidth && Math.abs(y1 - y2) < cardHeight;
+  const overlapsCard = (x1: number, y1: number, x2: number, y2: number) => Math.abs(x1 - x2) < cardWidth && Math.abs(y1 - y2) < cardHeight;
   const collides = (x1: number, y1: number, x2: number, y2: number) => {
     const dx = Math.abs(x1 - x2), dy = Math.abs(y1 - y2);
     return (dx < cardWidth && dy < cardHeight) || (dx < reqDx && dy < reqDy) || Math.hypot(dx, dy) < minDist;
@@ -145,7 +153,10 @@ export function computeLayeredGraphLayout(
 
   const colBuckets = assignColumnBuckets(unplaced, colXCoords.length, inDeg, outDeg);
   const idealPos = new Map<string, Point>();
-  const assignIdealYs = () => colBuckets.forEach((b, c) => b.forEach((n, i) => idealPos.set(n.id, { x: colXCoords[c]!, y: clamp(b.length === 1 ? (minY + maxY) / 2 : minY + ((maxY - minY) * i) / (b.length - 1), minY, maxY) })));
+  const assignIdealYs = () => colBuckets.forEach((b, c) => b.forEach((n, i) => {
+    const y = b.length === 1 ? (minY + maxY) / 2 : minY + ((maxY - minY) * i) / (b.length - 1);
+    idealPos.set(n.id, { x: colXCoords[c]!, y: clamp(y, minY, maxY) });
+  }));
   colBuckets.forEach((b) => b.sort((a, z) => nodeSortKey(a).localeCompare(nodeSortKey(z))));
   assignIdealYs();
 
@@ -213,7 +224,10 @@ export function computeLayeredGraphLayout(
           }
           const dist = Math.abs(gx - target.x) * 1.15 + Math.abs(gy - target.y);
           if (minRect > bestRect + 1e-6 || (Math.abs(minRect - bestRect) <= 1e-6 && (minEuclid > bestEuclid + 1e-6 || (Math.abs(minEuclid - bestEuclid) <= 1e-6 && dist < bestDist)))) {
-            bestRect = minRect; bestEuclid = minEuclid; bestDist = dist; chosen = { x: gx, y: gy };
+            bestRect = minRect;
+            bestEuclid = minEuclid;
+            bestDist = dist;
+            chosen = { x: gx, y: gy };
           }
         }
       }
@@ -251,7 +265,8 @@ export function computeLayeredGraphLayout(
       const candY = round1(clamp(cur.layoutY + clamp(fy, -10, 10), minY, maxY));
       const nextStat = evalAt(node.id, candX, candY);
       if ((!curStat.cardOv && nextStat.cardOv) || (!curStat.padCol && nextStat.padCol) || (curStat.cardOv && nextStat.minRect < curStat.minRect - 1e-6)) continue;
-      cur.layoutX = candX; cur.layoutY = candY;
+      cur.layoutX = candX;
+      cur.layoutY = candY;
     }
   }
   return nodes.map((n) => placedMap.get(n.id)!);

@@ -296,13 +296,19 @@ export function orderGraphItemsBalancedAcrossSources<
 
   for (const item of items) {
     const validSids = item.sourceIds.filter((sid) => seen.has(sid));
-    if (validSids.length === 0) { unanchored.push(item); continue; }
+    if (validSids.length === 0) {
+      unanchored.push(item);
+      continue;
+    }
     const target = validSids.length >= 2 ? crossQueues : singleQueues;
     let chosen = validSids[0]!;
     let minLen = target.get(chosen)?.length ?? 0;
     for (let i = 1; i < validSids.length; i++) {
       const len = target.get(validSids[i]!)?.length ?? 0;
-      if (len < minLen) { chosen = validSids[i]!; minLen = len; }
+      if (len < minLen) {
+        chosen = validSids[i]!;
+        minLen = len;
+      }
     }
     target.get(chosen)!.push(item);
   }

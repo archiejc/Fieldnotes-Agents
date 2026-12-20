@@ -30,6 +30,12 @@ const readViewportSize = () =>
     ? { width: 1440, height: 900, dpr: 1 }
     : { width: window.innerWidth || 1440, height: window.innerHeight || 900, dpr: Math.min(window.devicePixelRatio || 1, 2) };
 
+const useLatestRef = <T,>(value: T) => {
+  const ref = useRef(value);
+  ref.current = value;
+  return ref;
+};
+
 export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: KineticReliefCoverProps) {
   const { locale } = useLocale();
   const { resolvedTheme } = useTheme();
@@ -40,8 +46,7 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
   const [keycapHovered, setKeycapHovered] = useState(false);
   const [keycapPressed, setKeycapPressed] = useState(false);
   const [keycapBounds, setKeycapBounds] = useState<EnterKeycapScreenBounds>(() =>
-    computeEnterKeycapScreenBounds(createReliefCamera(1440, 900)),
-  );
+    computeEnterKeycapScreenBounds(createReliefCamera(1440, 900)),);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -52,16 +57,16 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
   const elapsedSecRef = useRef(0);
   const probeRef = useRef<PointerProbeState>(createInitialPointerProbe());
   const keycapMixRef = useRef({ hoverMix: 0, pressMix: 0 });
-  const themeRef = useRef(resolvedTheme); themeRef.current = resolvedTheme;
-  const reducedMotionRef = useRef(reducedMotion); reducedMotionRef.current = reducedMotion;
-  const pointerActiveRef = useRef(pointerActive); pointerActiveRef.current = pointerActive;
-  const keycapHoveredRef = useRef(keycapHovered); keycapHoveredRef.current = keycapHovered;
-  const keycapPressedRef = useRef(keycapPressed); keycapPressedRef.current = keycapPressed;
+  const themeRef = useLatestRef(resolvedTheme);
+  const reducedMotionRef = useLatestRef(reducedMotion);
+  const pointerActiveRef = useLatestRef(pointerActive);
+  const keycapHoveredRef = useLatestRef(keycapHovered);
+  const keycapPressedRef = useLatestRef(keycapPressed);
   const enteringRef = useRef(false);
   const enterElapsedSecRef = useRef(0);
   const enteredDispatchedRef = useRef(false);
   const enterFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const onEnterRef = useRef(onEnterWorkbench); onEnterRef.current = onEnterWorkbench;
+  const onEnterRef = useLatestRef(onEnterWorkbench);
 
   const paintBlankPaper = useCallback(() => {
     const ctx = canvasRef.current?.getContext('2d');
@@ -76,11 +81,13 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
   const drawCurrentFrame = useCallback(() => {
     const ctx = canvasRef.current?.getContext('2d');
     if (!ctx) return;
-    if (!fontsReadyRef.current) { paintBlankPaper(); return; }
+    if (!fontsReadyRef.current) {
+      paintBlankPaper();
+      return;
+    }
     renderKineticReliefFrame(ctx, {
       camera: cameraRef.current, dpr: dprRef.current, grid: gridRef.current,
-      timeSec: elapsedSecRef.current, probe: probeRef.current, keycap: keycapMixRef.current, theme: themeRef.current,
-    });
+      timeSec: elapsedSecRef.current, probe: probeRef.current, keycap: keycapMixRef.current, theme: themeRef.current,});
   }, [paintBlankPaper]);
 
   const rebuildGridAndDraw = useCallback(() => {
@@ -100,7 +107,8 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
     dprRef.current = dpr;
     cameraRef.current = createReliefCamera(width, height);
     setKeycapBounds(computeEnterKeycapScreenBounds(cameraRef.current));
-    if (fontsReadyRef.current) rebuildGridAndDraw(); else paintBlankPaper();
+    if (fontsReadyRef.current) rebuildGridAndDraw();
+    else paintBlankPaper();
   }, [paintBlankPaper, rebuildGridAndDraw]);
 
   const dispatchEnterOnce = useCallback(() => {
@@ -138,7 +146,10 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
       setReducedMotion(matches);
       if (matches) {
         probeRef.current = createInitialPointerProbe();
-        if (pointerActiveRef.current) { pointerActiveRef.current = false; setPointerActive(false); }
+        if (pointerActiveRef.current) {
+          pointerActiveRef.current = false;
+          setPointerActive(false);
+        }
       }
     };
     sync(mql.matches);
@@ -160,7 +171,10 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
       rebuildGridAndDraw();
     });
     window.addEventListener('resize', syncViewportAndGrid, { passive: true });
-    return () => { cancelled = true; window.removeEventListener('resize', syncViewportAndGrid); };
+    return () => {
+      cancelled = true;
+      window.removeEventListener('resize', syncViewportAndGrid);
+    };
   }, [syncViewportAndGrid, rebuildGridAndDraw]);
 
   useEffect(() => {
@@ -168,7 +182,9 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
   }, [resolvedTheme, drawCurrentFrame]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || reducedMotion) { return; }
+    if (typeof window === 'undefined' || reducedMotion) {
+      return;
+    }
     let rafId: number | null = null;
     let prevMs: number | null = null;
     const tick = (nowMs: number) => {
@@ -183,7 +199,10 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
         const u = clamp(enterElapsedSecRef.current / 0.12, 0, 1);
         keycapMixRef.current.pressMix = Math.max(keycapMixRef.current.pressMix, 1 - (1 - u) * (1 - u));
         if (fontsReadyRef.current) drawCurrentFrame();
-        if (u >= 1) { dispatchEnterOnce(); return; }
+        if (u >= 1) {
+          dispatchEnterOnce();
+          return;
+        }
       } else {
         keycapMixRef.current.pressMix += ((keycapPressedRef.current ? 1 : 0) - keycapMixRef.current.pressMix) * alpha;
         if (fontsReadyRef.current) drawCurrentFrame();
@@ -191,7 +210,9 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
-    return () => { if (rafId !== null) window.cancelAnimationFrame(rafId); };
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [reducedMotion, drawCurrentFrame, dispatchEnterOnce]);
 
   useEffect(() => {
@@ -207,58 +228,64 @@ export function KineticReliefCover({ onEnterWorkbench, initialReducedMotion }: K
 
   const clearPointerProbe = useCallback(() => {
     probeRef.current = { ...probeRef.current, active: false };
-    if (pointerActiveRef.current) { pointerActiveRef.current = false; setPointerActive(false); }
+    if (pointerActiveRef.current) {
+      pointerActiveRef.current = false;
+      setPointerActive(false);
+    }
   }, []);
 
-  const setHovered = (v: boolean) => { keycapHoveredRef.current = v; setKeycapHovered(v); };
-  const setPressed = (v: boolean) => { keycapPressedRef.current = v; setKeycapPressed(v); };
+  const setHovered = (v: boolean) => {
+    keycapHoveredRef.current = v;
+    setKeycapHovered(v);
+  };
+  const setPressed = (v: boolean) => {
+    keycapPressedRef.current = v;
+    setKeycapPressed(v);
+  };
   const releaseKeycap = (blur: boolean) => {
     if (blur) setHovered(false);
     if (!enteringRef.current) setPressed(false);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (reducedMotionRef.current) { return; }
-    if ((e.target as Element | null)?.closest('[data-testid="kinetic-cover-enter-btn"]')) { clearPointerProbe(); return; }
+    if (reducedMotionRef.current) {
+      return;
+    }
+    if ((e.target as Element | null)?.closest('[data-testid="kinetic-cover-enter-btn"]')) {
+      clearPointerProbe();
+      return;
+    }
     const rect = rootRef.current?.getBoundingClientRect();
     const { wx, wz } = screenToGroundWorld(rect ? e.clientX - rect.left : e.clientX, rect ? e.clientY - rect.top : e.clientY, cameraRef.current);
-    if (shouldYieldPointerToMonument(wx, wz)) { clearPointerProbe(); return; }
+    if (shouldYieldPointerToMonument(wx, wz)) {
+      clearPointerProbe();
+      return;
+    }
     const prev = probeRef.current;
     const snap = !prev.active && prev.strength <= 0.005;
     probeRef.current = { active: true, wx: snap ? wx : prev.wx, wz: snap ? wz : prev.wz, targetWx: wx, targetWz: wz, strength: prev.strength };
-    if (!pointerActiveRef.current) { pointerActiveRef.current = true; setPointerActive(true); }
+    if (!pointerActiveRef.current) {
+      pointerActiveRef.current = true;
+      setPointerActive(true);
+    }
   };
 
   return (
-    <div
-      ref={rootRef}
-      data-testid="kinetic-cover-root"
-      data-theme={resolvedTheme}
-      data-motion-state={reducedMotion ? 'paused' : 'running'}
-      data-reduced-motion={reducedMotion ? 'true' : 'false'}
-      data-pointer-active={pointerActive ? 'true' : 'false'}
-      onPointerMove={handlePointerMove}
-      onPointerLeave={clearPointerProbe}
-      className="fixed inset-0 z-[60] w-screen h-dvh overflow-hidden select-none bg-[var(--cover-bg)]"
-    >
+    <div ref={rootRef} data-testid="kinetic-cover-root" data-theme={resolvedTheme} data-motion-state={reducedMotion ? 'paused' : 'running'}
+      data-reduced-motion={reducedMotion ? 'true' : 'false'} data-pointer-active={pointerActive ? 'true' : 'false'} onPointerMove={handlePointerMove} onPointerLeave={clearPointerProbe}
+      className="fixed inset-0 z-[60] w-screen h-dvh overflow-hidden select-none bg-[var(--cover-bg)]">
       <canvas ref={canvasRef} data-testid="kinetic-relief-canvas" aria-hidden="true" className="block w-full h-full pointer-events-none" />
-      <button
-        type="button"
-        data-testid="kinetic-cover-enter-btn"
-        data-keycap-state={keycapPressed ? 'pressed' : keycapHovered ? 'hovered' : 'rest'}
-        aria-label={copy.enterCta}
-        title={copy.enterCta}
-        onPointerEnter={() => { clearPointerProbe(); setHovered(true); }}
-        onPointerLeave={() => releaseKeycap(true)}
-        onPointerDown={() => { clearPointerProbe(); setPressed(true); }}
-        onPointerUp={() => releaseKeycap(false)}
-        onPointerCancel={() => releaseKeycap(false)}
-        onFocus={() => setHovered(true)}
-        onBlur={() => releaseKeycap(true)}
-        onClick={triggerEnterWorkbench}
-        style={{ left: `${keycapBounds.left}px`, top: `${keycapBounds.top}px`, width: `${keycapBounds.width}px`, height: `${keycapBounds.height}px` }}
-        className="absolute z-20 bg-transparent border-0 p-0 rounded-[16px] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-4"
-      />
-    </div>
-  );
+      <button type="button" data-testid="kinetic-cover-enter-btn" data-keycap-state={keycapPressed ? 'pressed' : keycapHovered ? 'hovered' : 'rest'} aria-label={copy.enterCta}
+        title={copy.enterCta} onPointerEnter={() => {
+          clearPointerProbe();
+          setHovered(true);
+        }}
+        onPointerLeave={() => releaseKeycap(true)} onPointerDown={() => {
+          clearPointerProbe();
+          setPressed(true);
+        }}
+        onPointerUp={() => releaseKeycap(false)} onPointerCancel={() => releaseKeycap(false)} onFocus={() => setHovered(true)} onBlur={() => releaseKeycap(true)}
+        onClick={triggerEnterWorkbench} style={{ left: `${keycapBounds.left}px`, top: `${keycapBounds.top}px`, width: `${keycapBounds.width}px`, height: `${keycapBounds.height}px` }}
+        className="absolute z-20 bg-transparent border-0 p-0 rounded-[16px] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-4" />
+    </div>);
 }

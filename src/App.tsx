@@ -12,10 +12,7 @@ import {
   type OntologyLensId, type PageUpdateNotice, type SliceFocusThemeId,
   type SourceModality, type StageId,
 } from './domain/data';
-import type {
-  ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus,
-  ProjectSummary, SidekickExplicitAction, TaskModelSlot,
-} from './domain/apiTypes';
+import type { ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot } from './domain/apiTypes';
 import {
   addCustomNoteSource, addPresetSource, applyCurateFilters, applyOntologyLens,
   applySliceFocusCluster, approveAllHighStakesLeads, approveGraphLead,
@@ -48,14 +45,8 @@ import { GoogleDriveModal } from './components/GoogleDriveModal';
 import { PluginConnectModal, type UnifiedConnectMode } from './components/PluginConnectModal';
 import { SidekickModelSetupCard, type SetupChannelTab } from './components/SidekickModelSetupCard';
 import { getDriveAuthSnapshot, initDriveAuth } from './lib/googleDriveAuth';
-import {
-  LOCALE_STORAGE_KEY, LocaleProvider, formatCurationNotice, getPresetLensShortLabel,
-  resolveInitialLocale, type AppLocale,
-} from './domain/i18n';
-import {
-  formatArtifactMarkdownForLocale, localizeProjectsForLocale,
-  localizeStudioStateForLocale, toCanonicalCase04SignalId,
-} from './domain/case04En';
+import { LOCALE_STORAGE_KEY, LocaleProvider, formatCurationNotice, getPresetLensShortLabel, resolveInitialLocale, type AppLocale } from './domain/i18n';
+import { formatArtifactMarkdownForLocale, localizeProjectsForLocale, localizeStudioStateForLocale, toCanonicalCase04SignalId } from './domain/case04En';
 import { KineticReliefCover } from './components/KineticReliefCover';
 import {
   markProjectHubEnteredInSession, markProjectWorkbenchEnteredInSession, resetCoverInSession,
@@ -285,12 +276,9 @@ export function MissingBlobRestoreBanner(props: {
             </span>
           </div>
         </div>
-        <button
-          type="button" data-testid="missing-blob-dismiss-btn"
-          aria-label={isEn ? 'Dismiss missing attachment notice' : '关闭缺失附件提示'}
-          onClick={onDismiss}
-          className="h-7 w-7 shrink-0 rounded-[6px] inline-flex items-center justify-center border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] cursor-pointer transition-colors"
-        >
+        <button type="button" data-testid="missing-blob-dismiss-btn" aria-label={isEn ? 'Dismiss missing attachment notice' : '关闭缺失附件提示'} onClick={onDismiss}
+          className="h-7 w-7 shrink-0 rounded-[6px] inline-flex items-center justify-center border border-transparent cursor-pointer
+            text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] transition-colors">
           <X className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
@@ -310,25 +298,26 @@ export function MissingBlobRestoreBanner(props: {
                 {primaryLabel !== item.sourceId && <span className="text-[11.5px] text-[var(--ink-secondary)] tabular-nums"> · {item.sourceId}</span>}
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <input
-                  ref={(el) => { if (el) fileInputRefs.current[item.sourceId] = el; else delete fileInputRefs.current[item.sourceId]; }}
-                  type="file" accept={resolveRebindFileAccept(item)}
-                  data-testid={`missing-blob-file-input-${item.sourceId}`}
-                  aria-label={isEn ? `Select replacement file for ${primaryLabel} (${item.sourceId})` : `为 ${primaryLabel}（${item.sourceId}）选择附件文件`}
-                  className="sr-only"
-                  onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onRebindSource(item.sourceId, f); }}
-                />
-                <button
-                  type="button" data-testid={`missing-blob-reupload-btn-${item.sourceId}`}
-                  data-rebind-source-id={item.sourceId} disabled={busy}
+                <input ref={(el) => {
+                    if (el) fileInputRefs.current[item.sourceId] = el;
+                    else delete fileInputRefs.current[item.sourceId];
+                  }}
+                  type="file" accept={resolveRebindFileAccept(item)} data-testid={`missing-blob-file-input-${item.sourceId}`}
+                  aria-label={isEn ? `Select replacement file for ${primaryLabel} (${item.sourceId})` : `为 ${primaryLabel}（${item.sourceId}）选择附件文件`} className="sr-only" onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) void onRebindSource(item.sourceId, f);
+                  }} />
+                <button type="button" data-testid={`missing-blob-reupload-btn-${item.sourceId}`} data-rebind-source-id={item.sourceId} disabled={busy}
                   onClick={() => fileInputRefs.current[item.sourceId]?.click()}
-                  className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border-hover)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] text-[12px] font-medium text-[var(--ink)] whitespace-nowrap cursor-pointer disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed transition-colors"
-                >
+                  className="min-h-[28px] px-2.5 rounded-[6px] border border-[var(--border-hover)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)]
+                    text-[12px] font-medium text-[var(--ink)] whitespace-nowrap cursor-pointer transition-colors
+                    disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)]
+                    disabled:opacity-100 disabled:cursor-not-allowed">
                   {busy ? (isEn ? 'Uploading…' : '正在上传…') : (isEn ? 'Re-upload Attachment' : '重新上传附件')}
                 </button>
               </div>
-            </div>
-          );
+            </div>);
         })}
       </div>
       {rebindError && (
@@ -336,9 +325,14 @@ export function MissingBlobRestoreBanner(props: {
           {rebindError}
         </p>
       )}
-    </div>
-  );
+    </div>);
 }
+
+const useLatestRef = <T,>(value: T) => {
+  const ref = useRef(value);
+  ref.current = value;
+  return ref;
+};
 
 const resetSourcesScope = (ws: StudioState, highlightedSliceId: string | null): StudioState => ({
   ...ws,
@@ -347,11 +341,12 @@ const resetSourcesScope = (ws: StudioState, highlightedSliceId: string | null): 
   sources: ws.sources.map((src) => ({ ...src, included: true })),
   slices: ws.slices.map((sl) => ({ ...sl, focused: true })),
   stage: 'sources',
-  highlightedSliceId,
-});
+  highlightedSliceId,});
 
 export default function App() {
   const [locale, setLocale] = useState<AppLocale>(() => resolveInitialLocale());
+  const isEn = locale === 'en';
+  const L = (en: string, zh: string) => (isEn ? en : zh);
   const [state, setState] = useState<StudioState>(() => createInitialStudioState());
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
@@ -397,11 +392,11 @@ export default function App() {
   const curationReqSeqRef = useRef(0);
   const lensReqSeqRef = useRef(0);
   const restoredKnownSourceIdsRef = useRef<Set<string>>(new Set());
-  const stageRef = useRef<StageId>(state.stage); stageRef.current = state.stage;
-  const showCoverRef = useRef(showCover); showCoverRef.current = showCover;
-  const addSourceModalOpenRef = useRef(state.addSourceModalOpen); addSourceModalOpenRef.current = state.addSourceModalOpen;
+  const stageRef = useLatestRef<StageId>(state.stage);
+  const showCoverRef = useLatestRef(showCover);
+  const addSourceModalOpenRef = useLatestRef(state.addSourceModalOpen);
   const effectiveView: PostCoverSessionView = postCoverView === 'workbench' && activeProjectId !== null && projects.length > 0 ? 'workbench' : 'hub';
-  const effectiveViewRef = useRef<PostCoverSessionView>(effectiveView); effectiveViewRef.current = effectiveView;
+  const effectiveViewRef = useLatestRef<PostCoverSessionView>(effectiveView);
 
   const closeModelSetup = (clearSlot = true) => {
     modelSetupEdited.current = false;
@@ -410,11 +405,21 @@ export default function App() {
     setModelSetupInitialChannel(undefined);
     setModelSetupFocusTarget(null);
   };
-  const closePluginModal = () => { setPluginModalOpen(false); setPluginModalInitialMode(undefined); setPluginModalInitialHostId(undefined); };
+  const closePluginModal = () => {
+    setPluginModalOpen(false);
+    setPluginModalInitialMode(undefined);
+    setPluginModalInitialHostId(undefined);
+  };
   const openPluginModal = (mode?: UnifiedConnectMode, hostId?: SupportedPluginHostId) => {
-    closeModelSetup(false); setPluginModalInitialMode(mode); setPluginModalInitialHostId(hostId); setPluginModalOpen(true);
+    closeModelSetup(false);
+    setPluginModalInitialMode(mode);
+    setPluginModalInitialHostId(hostId);
+    setPluginModalOpen(true);
   };
 
+  const syncCurStageUrl = (stage: StageId) => {
+    if (activeProjectIdRef.current) syncProjectUrlParam(activeProjectIdRef.current, stage);
+  };
   const syncWorkbenchUrl = (projectId: string | null, stage: StageId) => {
     if (!showCoverRef.current && effectiveViewRef.current === 'workbench' && projectId && activeProjectIdRef.current === projectId) {
       syncProjectUrlParam(projectId, stage);
@@ -448,7 +453,7 @@ export default function App() {
     setActiveProjectId(nextProjectId);
   };
 
-  const isStaleProjectResponse = (reqEpoch: number, reqProjectId: string, resWs?: StudioState | null): boolean =>
+  const isStale = (reqEpoch: number, reqProjectId: string, resWs?: StudioState | null): boolean =>
     reqEpoch !== projectEpochRef.current ||
     activeProjectIdRef.current !== reqProjectId ||
     Boolean(resWs?.projectId && resWs.projectId !== reqProjectId);
@@ -496,10 +501,13 @@ export default function App() {
     setProjects((prev) =>
       prev.map((p) =>
         p.id === targetId
-          ? { ...p, title: ws.projectTitle ?? p.title, activeStage: ws.stage, sourceCount: ws.sources.length, sliceCount: ws.slices.length, nodeCount: g.nodes.length, edgeCount: g.edges.length, updatedAt: new Date().toISOString() }
+          ? {
+              ...p, title: ws.projectTitle ?? p.title, activeStage: ws.stage,
+              sourceCount: ws.sources.length, sliceCount: ws.slices.length,
+              nodeCount: g.nodes.length, edgeCount: g.edges.length, updatedAt: new Date().toISOString(),
+            }
           : p,
-      ),
-    );
+      ),);
   };
 
   const showRecentPageUpdate = (update: PageUpdateNotice | undefined) => {
@@ -507,7 +515,10 @@ export default function App() {
     setRecentPageUpdate(update);
     if (typeof window !== 'undefined') {
       if (updateBannerTimerRef.current !== null) window.clearTimeout(updateBannerTimerRef.current);
-      updateBannerTimerRef.current = window.setTimeout(() => { setRecentPageUpdate(null); updateBannerTimerRef.current = null; }, 4500);
+      updateBannerTimerRef.current = window.setTimeout(() => {
+        setRecentPageUpdate(null);
+        updateBannerTimerRef.current = null;
+      }, 4500);
     }
   };
 
@@ -519,8 +530,7 @@ export default function App() {
   const upsertActiveProject = (project: ProjectSummary) =>
     (prev: ProjectSummary[]) => [
       { ...project, isActive: true },
-      ...prev.filter((p) => p.id !== project.id).map((p) => ({ ...p, isActive: false })),
-    ];
+      ...prev.filter((p) => p.id !== project.id).map((p) => ({ ...p, isActive: false })),];
 
   const syncWorkspacePatch = (
     seqRef: { current: number },
@@ -532,7 +542,7 @@ export default function App() {
     const seq = ++seqRef.current;
     void run(reqProjectId)
       .then((res) => {
-        if (seq !== seqRef.current || isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) return;
+        if (seq !== seqRef.current || isStale(reqEpoch, reqProjectId, res.workspace)) return;
         setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace));
       })
       .catch(() => {});
@@ -574,13 +584,21 @@ export default function App() {
   };
 
   // --- Effects ---
-  useEffect(() => { modelSetupEdited.current = false; }, [modelSetupOpen]);
+  useEffect(() => {
+    modelSetupEdited.current = false;
+  }, [modelSetupOpen]);
 
   useEffect(() => {
     if (!pluginModalOpen || offlineMode || !backendConnected) return;
     let cancelled = false;
-    void getMcpInstallGuide().then((guide) => { if (!cancelled) setMcpInstallGuide(guide); }).catch(() => {});
-    return () => { cancelled = true; };
+    void getMcpInstallGuide()
+      .then((guide) => {
+        if (!cancelled) setMcpInstallGuide(guide);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [pluginModalOpen, offlineMode, backendConnected]);
 
   useEffect(() => {
@@ -609,7 +627,7 @@ export default function App() {
             if (bootAbort.signal.aborted) return;
             openFailed = true;
             syncProjectUrlParam(null);
-            setProjectError(locale === 'en' ? 'Could not open the requested project.' : '无法打开链接指定的项目。');
+            setProjectError(L('Could not open the requested project.', '无法打开链接指定的项目。'));
             markProjectHubEnteredInSession();
             setPostCoverView('hub');
           }
@@ -653,9 +671,10 @@ export default function App() {
           if (params?.has('project') || params?.has('stage')) syncProjectUrlParam(null);
           if (!showCover) markProjectHubEnteredInSession();
           setPostCoverView('hub');
-        }
-      })
-      .catch(() => { if (!bootAbort.signal.aborted) setBackendConnected(false); });
+        }})
+      .catch(() => {
+        if (!bootAbort.signal.aborted) setBackendConnected(false);
+      });
 
     return () => {
       bootAbort.abort();
@@ -697,13 +716,18 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (showCover || pendingDeleteProject) return;
       if (e.key === 'Escape') {
-        if (modelSetupOpen) { closeModelSetup(); return; }
-        if (pluginModalOpen) { closePluginModal(); return; }
+        if (modelSetupOpen) {
+          closeModelSetup();
+          return;
+        }
+        if (pluginModalOpen) {
+          closePluginModal();
+          return;
+        }
         if (effectiveView !== 'workbench') return;
         setState((prev) =>
           prev.addSourceModalOpen ? { ...prev, addSourceModalOpen: false }
-            : prev.agentDrawerOpen && !workingState ? { ...prev, agentDrawerOpen: false } : prev,
-        );
+            : prev.agentDrawerOpen && !workingState ? { ...prev, agentDrawerOpen: false } : prev,);
         return;
       }
       if (effectiveView !== 'workbench' || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || addSourceModalOpenRef.current) return;
@@ -713,29 +737,35 @@ export default function App() {
       if (idx < 0) return;
       const nextStage = STAGES[(idx + (e.key === 'ArrowLeft' ? STAGES.length - 1 : 1)) % STAGES.length]!.id;
       setState((prev) => (prev.addSourceModalOpen ? prev : { ...prev, stage: nextStage }));
-      if (activeProjectIdRef.current) syncProjectUrlParam(activeProjectIdRef.current, nextStage);
+      syncCurStageUrl(nextStage);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [workingState, modelSetupOpen, pluginModalOpen, showCover, effectiveView, pendingDeleteProject]);
 
   useEffect(() => {
-    try { window?.localStorage.setItem(LOCALE_STORAGE_KEY, locale); } catch { /* ignore */ }
+    try {
+      window?.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    } catch { /* ignore */ }
     if (typeof document !== 'undefined') {
-      document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+      document.documentElement.lang = L('en', 'zh-CN');
       document.title = effectiveView === 'hub'
-        ? (locale === 'en' ? 'FieldNotes · Research Project Hub' : 'FieldNotes · 研究项目导航')
+        ? (L('FieldNotes · Research Project Hub', 'FieldNotes · 研究项目导航'))
         : state.isCase04Seed !== false
-          ? (locale === 'en' ? 'FieldNotes · East Alley Lighting Audit' : 'FieldNotes · 东巷夜间照明')
-          : `FieldNotes · ${state.projectTitle ?? (locale === 'en' ? 'Research Workspace' : '研究工作台')}`;
+          ? (L('FieldNotes · East Alley Lighting Audit', 'FieldNotes · 东巷夜间照明'))
+          : `FieldNotes · ${state.projectTitle ?? (L('Research Workspace', '研究工作台'))}`;
     }
   }, [locale, effectiveView, state.isCase04Seed, state.projectTitle]);
 
   // --- Derived View State ---
   const displayState = useMemo(() => localizeStudioStateForLocale(state, locale), [state, locale]);
   const displayProjects = useMemo(() => localizeProjectsForLocale(projects, locale), [projects, locale]);
-  const activeMissingBlobSources = useMemo(() => deriveActiveMissingBlobSources({ activeProjectId, sources: displayState.sources, restoredMissingBlobInfo, knownRestoredSourceIds: restoredKnownSourceIdsRef.current }), [activeProjectId, displayState.sources, restoredMissingBlobInfo]);
-  const missingBlobBannerKey = useMemo(() => (!activeProjectId || activeMissingBlobSources.length === 0 ? null : `${activeProjectId}:${activeMissingBlobSources.map((s) => s.sourceId).sort().join(',')}`), [activeProjectId, activeMissingBlobSources]);
+  const activeMissingBlobSources = useMemo(
+    () => deriveActiveMissingBlobSources({ activeProjectId, sources: displayState.sources, restoredMissingBlobInfo, knownRestoredSourceIds: restoredKnownSourceIdsRef.current }),
+    [activeProjectId, displayState.sources, restoredMissingBlobInfo],);
+  const missingBlobBannerKey = useMemo(
+    () => (!activeProjectId || activeMissingBlobSources.length === 0 ? null : `${activeProjectId}:${activeMissingBlobSources.map((s) => s.sourceId).sort().join(',')}`),
+    [activeProjectId, activeMissingBlobSources],);
   const showMissingBlobBanner = Boolean(missingBlobBannerKey) && dismissedMissingBlobBannerKey !== missingBlobBannerKey;
   const previewGraph = useMemo(() => deriveKnowledgeGraph(displayState, true), [displayState]);
   const focusedSliceCount = useMemo(() => displayState.slices.filter((sl) => sl.focused).length, [displayState.slices]);
@@ -743,7 +773,9 @@ export default function App() {
   const activeExportArtifact = report.activeArtifact;
   const artifactMarkdown = useMemo(() => {
     if (!activeExportArtifact) return '';
-    return activeExportArtifact.markdownContent?.trim() ? activeExportArtifact.markdownContent : formatArtifactMarkdownForLocale(displayState, activeExportArtifact, locale, { includeAllDiscovered: true });
+    return activeExportArtifact.markdownContent?.trim()
+      ? activeExportArtifact.markdownContent
+      : formatArtifactMarkdownForLocale(displayState, activeExportArtifact, locale, { includeAllDiscovered: true });
   }, [displayState, activeExportArtifact, locale]);
 
   const sidekickContextLabel = useMemo(() => {
@@ -789,11 +821,7 @@ export default function App() {
     if (!prompt || workingState) return;
     const wantsModelSetup = explicitAction?.kind === 'open_model_setup' || MODEL_SETUP_INTENT_RE.test(prompt);
     if (wantsModelSetup) {
-      modelSetupEdited.current = false;
-      setPluginModalOpen(false);
-      setSetupRequiredSlot(null);
-      setModelSetupInitialChannel(undefined);
-      setModelSetupFocusTarget(null);
+      handleOpenModelSetup();
       setModelSetupOpen(true);
       return;
     }
@@ -845,40 +873,61 @@ export default function App() {
       try {
         await streamSidekick(reqProjectId, { prompt, stage: state.stage, selectedGraphItemId: state.selectedGraphItemId, explicitAction }, {
           onStepPlan: (p) => {
-            if (!isStaleProjectResponse(reqEpoch, reqProjectId)) setWorkingState((prev) => (prev ? { ...prev, steps: p.steps.length > 0 ? p.steps : prev.steps, skillChain: p.skillChain } : null));
+            if (!isStale(reqEpoch, reqProjectId)) setWorkingState((prev) => (prev ? { ...prev, steps: p.steps.length > 0 ? p.steps : prev.steps, skillChain: p.skillChain } : null));
           },
           onStepProgress: (p) => {
-            if (!isStaleProjectResponse(reqEpoch, reqProjectId)) setWorkingState((prev) => prev ? { ...prev, steps: p.stepLabel && p.activeStepIdx >= prev.steps.length ? [...prev.steps, p.stepLabel] : prev.steps, activeStepIdx: p.activeStepIdx, activeSkill: p.skill } : null);
+            if (isStale(reqEpoch, reqProjectId)) return;
+            setWorkingState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    steps: p.stepLabel && p.activeStepIdx >= prev.steps.length ? [...prev.steps, p.stepLabel] : prev.steps,
+                    activeStepIdx: p.activeStepIdx,
+                    activeSkill: p.skill,
+                  }
+                : null,);
           },
           onTokenDelta: (p) => {
-            if (!isStaleProjectResponse(reqEpoch, reqProjectId)) setWorkingState((prev) => (prev ? { ...prev, streamingText: `${prev.streamingText ?? ''}${p.delta}` } : null));
+            if (!isStale(reqEpoch, reqProjectId)) setWorkingState((prev) => (prev ? { ...prev, streamingText: `${prev.streamingText ?? ''}${p.delta}` } : null));
           },
           onStatePatch: (p) => {
-            if (isStaleProjectResponse(reqEpoch, reqProjectId, p.workspace)) return;
+            if (isStale(reqEpoch, reqProjectId, p.workspace)) return;
             setWorkingState((prev) => (prev ? { ...prev, promptPersisted: hasSubmittedPrompt(p.workspace.agentMessages) } : null));
             const patchedStage = normalizeWorkspaceStage(p.workspace.stage, p.workspace as unknown as Record<string, unknown>);
-            setState((prev) => { const m = mergeWorkspacePreservingUi(prev, p.workspace, patchedStage); syncSummaryFromWorkspace(m); return m; });
+            setState((prev) => {
+              const m = mergeWorkspacePreservingUi(prev, p.workspace, patchedStage);
+              syncSummaryFromWorkspace(m);
+              return m;
+            });
             syncWorkbenchUrl(reqProjectId, patchedStage);
           },
           onPageUpdate: (p) => {
-            if (isStaleProjectResponse(reqEpoch, reqProjectId)) return;
+            if (isStale(reqEpoch, reqProjectId)) return;
             showRecentPageUpdate(p);
             setWorkingState((prev) => (prev ? { ...prev, pageUpdate: p } : null));
-            if (p.stage) { const norm = normalizeWorkspaceStage(p.stage); setState((prev) => (prev.stage === norm ? prev : { ...prev, stage: norm })); syncWorkbenchUrl(reqProjectId, norm); }
+            if (p.stage) {
+              const norm = normalizeWorkspaceStage(p.stage);
+              setState((prev) => (prev.stage === norm ? prev : { ...prev, stage: norm }));
+              syncWorkbenchUrl(reqProjectId, norm);
+            }
           },
           onMessageFinal: (p) => {
-            if (isStaleProjectResponse(reqEpoch, reqProjectId, p.workspace)) return;
+            if (isStale(reqEpoch, reqProjectId, p.workspace)) return;
             receivedFinal = true;
             setWorkingState(null);
             if (p.modelStatus) setModelStatus(p.modelStatus);
             if (p.message.modelSetupCard && !p.modelStatus?.configured) openPluginModal();
             if (p.message.pageUpdate) showRecentPageUpdate(p.message.pageUpdate);
             const finalStage = normalizeWorkspaceStage(p.message.pageUpdate?.stage ?? p.workspace.stage, p.workspace as unknown as Record<string, unknown>);
-            setState((prev) => { const m = mergeWorkspaceWithFinalMessage(prev, p.workspace, p.message); syncSummaryFromWorkspace(m); return m; });
+            setState((prev) => {
+              const m = mergeWorkspaceWithFinalMessage(prev, p.workspace, p.message);
+              syncSummaryFromWorkspace(m);
+              return m;
+            });
             syncWorkbenchUrl(reqProjectId, finalStage);
           },
           onError: (p) => {
-            if (receivedFinal || errorHandled || isStaleProjectResponse(reqEpoch, reqProjectId)) return;
+            if (receivedFinal || errorHandled || isStale(reqEpoch, reqProjectId)) return;
             errorHandled = true;
             setWorkingState(null);
             if (p.modelStatus) setModelStatus(p.modelStatus);
@@ -888,7 +937,7 @@ export default function App() {
           },
         }, controller.signal);
       } catch (err) {
-        if (receivedFinal || (err as { name?: string } | null)?.name === 'AbortError' || isStaleProjectResponse(reqEpoch, reqProjectId)) return;
+        if (receivedFinal || (err as { name?: string } | null)?.name === 'AbortError' || isStale(reqEpoch, reqProjectId)) return;
         const needsSetup = isModelNotConfiguredError(err);
         if (needsSetup) {
           setSetupRequiredSlot(err.requiredSlot);
@@ -897,8 +946,8 @@ export default function App() {
         }
         if (errorHandled) return;
         const msg = err instanceof TypeError
-          ? (locale === 'en' ? 'Connection to Sidekick dropped before receiving the final reply. Please retry.' : '与 Sidekick 的连接在收到最终回复前中断，请稍后重试。')
-          : err instanceof Error ? err.message : (locale === 'en' ? 'Sidekick request failed.' : 'Sidekick 请求失败。');
+          ? (L('Connection to Sidekick dropped before receiving the final reply. Please retry.', '与 Sidekick 的连接在收到最终回复前中断，请稍后重试。'))
+          : err instanceof Error ? err.message : (L('Sidekick request failed.', 'Sidekick 请求失败。'));
         appendLocalError(msg, needsSetup);
       } finally {
         if (streamAbortRef.current === controller) setWorkingState(null);
@@ -913,7 +962,11 @@ export default function App() {
     if (projectId === activeProjectIdRef.current && state.projectId === projectId && (offlineMode || effectiveView === 'workbench')) {
       if (targetStage && state.stage !== targetStage) {
         setGraphFocusRequest(null);
-        setState((prev) => { const next = { ...prev, stage: targetStage }; syncSummaryFromWorkspace(next); return next; });
+        setState((prev) => {
+          const next = { ...prev, stage: targetStage };
+          syncSummaryFromWorkspace(next);
+          return next;
+        });
       }
       syncProjectUrlParam(projectId, targetStage ?? stageRef.current);
       return true;
@@ -940,7 +993,7 @@ export default function App() {
       setProjects((prev) => prev.map((p) => ({ ...p, isActive: p.id === res.activeProjectId })));
       return true;
     } catch {
-      setProjectError(locale === 'en' ? 'Could not open the project. Please try again.' : '无法打开项目，请重试。');
+      setProjectError(L('Could not open the project. Please try again.', '无法打开项目，请重试。'));
       try {
         const { projects: available } = await listProjects();
         setProjects(available);
@@ -960,7 +1013,7 @@ export default function App() {
   const handleCreateProject = async (title: string, description?: string) => {
     if (projectBusy) return false;
     setProjectError(null);
-    const cleanTitle = title.trim() || (locale === 'en' ? 'Untitled Research Project' : '未命名研究项目');
+    const cleanTitle = title.trim() || (L('Untitled Research Project', '未命名研究项目'));
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
     setSynthesisGraphPreviewDefault(false);
@@ -988,7 +1041,11 @@ export default function App() {
       setProjects(upsertActiveProject(res.project));
       enterWorkbench();
       return true;
-    } catch { return false; } finally { setProjectBusy(false); }
+    } catch {
+      return false;
+    } finally {
+      setProjectBusy(false);
+    }
   };
 
   const handleLoadSampleCase04 = async () => {
@@ -1013,8 +1070,10 @@ export default function App() {
       await refreshProjectsWithFallback(projectEpochRef.current, upsertActiveProject(res.project));
       enterWorkbench();
     } catch {
-      setProjectError(locale === 'en' ? 'Could not load the sample. Please try again.' : '示例加载失败，请重试。');
-    } finally { setProjectBusy(false); }
+      setProjectError(L('Could not load the sample. Please try again.', '示例加载失败，请重试。'));
+    } finally {
+      setProjectBusy(false);
+    }
   };
 
   const handleRequestDeleteProject = (projectId: string) => {
@@ -1034,7 +1093,10 @@ export default function App() {
       offlineProjects.current.delete(projectId);
       const remaining = projects.filter((p) => p.id !== projectId);
       setPendingDeleteProject(null);
-      if (remaining.length === 0) { navigateToHub(true); return; }
+      if (remaining.length === 0) {
+        navigateToHub(true);
+        return;
+      }
       const nextActive = remaining.find((p) => p.isActive) ?? remaining[0]!;
       const saved = offlineProjects.current.get(nextActive.id);
       transitionActiveProject(saved ? nextActive.id : null);
@@ -1049,12 +1111,18 @@ export default function App() {
     try {
       const res = await deleteProject(projectId);
       setPendingDeleteProject(null);
-      if (!res.activeProjectId || !res.workspace) { navigateToHub(true); return; }
+      if (!res.activeProjectId || !res.workspace) {
+        navigateToHub(true);
+        return;
+      }
       commitActivatedWorkspace(res.activeProjectId, res.workspace);
       await refreshProjectsWithFallback(projectEpochRef.current, (prev) =>
-        prev.filter((p) => p.id !== projectId).map((p) => ({ ...p, isActive: p.id === res.activeProjectId })),
-      );
-    } catch { setPendingDeleteProject({ ...target, failed: true }); } finally { setProjectBusy(false); }
+        prev.filter((p) => p.id !== projectId).map((p) => ({ ...p, isActive: p.id === res.activeProjectId })),);
+    } catch {
+      setPendingDeleteProject({ ...target, failed: true });
+    } finally {
+      setProjectBusy(false);
+    }
   };
 
   const offlineSnapshot = (projectId: string): string => {
@@ -1071,7 +1139,9 @@ export default function App() {
       setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, ...res.project } : p)));
     } catch (err) {
       setProjectError(err instanceof Error ? err.message : 'Failed to update project visibility.');
-    } finally { setProjectBusy(false); }
+    } finally {
+      setProjectBusy(false);
+    }
   };
 
   const handleExportProject = async (projectId?: string) => {
@@ -1082,7 +1152,7 @@ export default function App() {
       if (offlineMode) triggerBrowserDownload(offlineSnapshot(targetId), `${targetId}-snapshot.json`, 'application/json;charset=utf-8');
       else await downloadProjectExport(targetId);
     } catch {
-      setProjectError(locale === 'en' ? 'Could not export the project. No backup was downloaded.' : '项目导出失败，未下载备份。');
+      setProjectError(L('Could not export the project. No backup was downloaded.', '项目导出失败，未下载备份。'));
     }
   };
 
@@ -1096,7 +1166,7 @@ export default function App() {
   };
 
   const handleRestoreProjectBackup = async (req: ImportProjectRequest): Promise<void> => {
-    if (!backendConnected) throw new Error(locale === 'en' ? 'Restoring a project backup requires the local service.' : '恢复项目备份需要连接本地服务。');
+    if (!backendConnected) throw new Error(L('Restoring a project backup requires the local service.', '恢复项目备份需要连接本地服务。'));
     const res = await importProjectBackup(req);
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
@@ -1113,8 +1183,7 @@ export default function App() {
       stage: finalStage,
       summary: locale === 'en'
         ? `Restored "${res.project.title}" (${res.summary.sourceCount} sources, ${res.summary.sliceCount} excerpts${mc > 0 ? `; ${mc} media file(s) need re-upload` : ''})`
-        : `已恢复项目「${res.project.title}」（${res.summary.sourceCount} 份资料 · ${res.summary.sliceCount} 条摘录${mc > 0 ? `；其中 ${mc} 份原始附件需按需重传` : ''}）`,
-    });
+        : `已恢复项目「${res.project.title}」（${res.summary.sourceCount} 份资料 · ${res.summary.sliceCount} 条摘录${mc > 0 ? `；其中 ${mc} 份原始附件需按需重传` : ''}）`,});
   };
 
   // --- Stage 01 Uploads, Presets, Rebind, Notes & Curation ---
@@ -1129,27 +1198,28 @@ export default function App() {
     if (!reqProjectId) return false;
     curationReqSeqRef.current += 1;
     let res: T;
-    try { res = await call(reqProjectId); } catch (err) {
-      if (isStaleProjectResponse(reqEpoch, reqProjectId)) return false;
+    try {
+      res = await call(reqProjectId);
+    } catch (err) {
+      if (isStale(reqEpoch, reqProjectId)) return false;
       if (opts?.autoSetup !== false && isModelNotConfiguredError(err)) handleRequireModelSetup({ requiredSlot: err.requiredSlot, message: err.message, modelStatus: err.modelStatus });
       opts?.onError?.(err);
       if (opts?.rethrow) throw err;
       return false;
     }
-    if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) return false;
+    if (isStale(reqEpoch, reqProjectId, res.workspace)) return false;
     applyHydratedSourceUpdate(reqProjectId, res.workspace, res.slices[0]?.id ?? res.workspace.highlightedSliceId ?? null, resetScope);
     showRecentPageUpdate({ stage: 'sources', summary: formatSummary(res) });
     return true;
   };
 
   const handleUploadSourceFile = async (file: File, customTitle?: string) => {
-    if (!backendConnected) throw new Error(locale === 'en' ? 'File import requires the local service. Paste a note to work offline.' : '文件导入需要连接本地服务。离线时可改用粘贴笔记。');
+    if (!backendConnected) throw new Error(L('File import requires the local service. Paste a note to work offline.', '文件导入需要连接本地服务。离线时可改用粘贴笔记。'));
     await applyServerSourceUpdate(
       (pid) => uploadSourceFile(pid, file, customTitle),
       true,
-      (res) => locale === 'en' ? `Extracted "${res.source.title}" into ${res.slices.length} excerpts` : `已从「${res.source.title}」提取 ${res.slices.length} 条摘录`,
-      { rethrow: true, autoSetup: false },
-    );
+      (res) => L(`Extracted "${res.source.title}" into ${res.slices.length} excerpts`, `已从「${res.source.title}」提取 ${res.slices.length} 条摘录`),
+      { rethrow: true, autoSetup: false },);
   };
 
   const handleResliceSource = async (sourceId: string) => {
@@ -1159,31 +1229,37 @@ export default function App() {
       await applyServerSourceUpdate(
         (pid) => resliceSource(pid, sourceId),
         false,
-        (res) => locale === 'en' ? `Re-extracted "${res.source.title}" (${res.slices.length} excerpts)` : `已重新提取「${res.source.title}」（共 ${res.slices.length} 条摘录）`,
-      );
-    } finally { setReslicingSourceId((curr) => (curr === sourceId ? null : curr)); }
+        (res) => L(`Re-extracted "${res.source.title}" (${res.slices.length} excerpts)`, `已重新提取「${res.source.title}」（共 ${res.slices.length} 条摘录）`),);
+    } finally {
+      setReslicingSourceId((curr) => (curr === sourceId ? null : curr));
+    }
   };
 
   const handleRebindSourceBlob = async (sourceId: string, file: File) => {
     const reqProjectId = activeProjectIdRef.current;
     if (!reqProjectId) return;
-    if (!backendConnected) { setRebindError(locale === 'en' ? 'Re-uploading attachments requires the local service.' : '重新绑定原始附件需要连接本地服务。'); return; }
+    if (!backendConnected) {
+      setRebindError(L('Re-uploading attachments requires the local service.', '重新绑定原始附件需要连接本地服务。'));
+      return;
+    }
     const reqEpoch = projectEpochRef.current;
     setRebindingSourceId(sourceId);
     setRebindError(null);
     try {
       const res = await rebindSourceBlob(reqProjectId, sourceId, file);
-      if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) return;
+      if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
       setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
       setRestoredMissingBlobInfo(res.missingBlobSources.length > 0 ? { projectId: reqProjectId, sources: res.missingBlobSources } : null);
       syncSummaryFromWorkspace(res.workspace);
-      showRecentPageUpdate({ stage: stageRef.current, summary: locale === 'en' ? `Re-uploaded attachment for "${res.source.title}"` : `已为「${res.source.title}」重新绑定原始附件` });
+      showRecentPageUpdate({ stage: stageRef.current, summary: L(`Re-uploaded attachment for "${res.source.title}"`, `已为「${res.source.title}」重新绑定原始附件`) });
     } catch (err) {
-      if (!isStaleProjectResponse(reqEpoch, reqProjectId)) {
-        setRebindError(err instanceof Error && err.message.trim() ? err.message : (locale === 'en' ? 'Failed to re-upload attachment.' : '重新上传附件失败。'));
+      if (!isStale(reqEpoch, reqProjectId)) {
+        setRebindError(err instanceof Error && err.message.trim() ? err.message : (L('Failed to re-upload attachment.', '重新上传附件失败。')));
       }
-    } finally { if (projectEpochRef.current === reqEpoch) setRebindingSourceId((curr) => (curr === sourceId ? null : curr)); }
+    } finally {
+      if (projectEpochRef.current === reqEpoch) setRebindingSourceId((curr) => (curr === sourceId ? null : curr));
+    }
   };
 
   const handleAddPresetSource = async (presetId: string) => {
@@ -1191,7 +1267,7 @@ export default function App() {
       const next = addPresetSource(state, presetId, { stayOnStage: state.stage === 'studio' });
       setState(next);
       syncSummaryFromWorkspace(next);
-      if (activeProjectIdRef.current) syncProjectUrlParam(activeProjectIdRef.current, next.stage);
+      syncCurStageUrl(next.stage);
       return;
     }
     const reqEpoch = projectEpochRef.current;
@@ -1199,7 +1275,7 @@ export default function App() {
     if (!reqProjectId) return;
     curationReqSeqRef.current += 1;
     const res = await ingestSourcePreset(reqProjectId, presetId);
-    if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) return;
+    if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
     curationReqSeqRef.current += 1;
     const hydrated = normalizeWorkspaceMessages(res.workspace, state.seq);
     setState((prev) => ({ ...hydrated, seq: computeMonotonicSeq(prev.seq, hydrated.seq, hydrated.agentMessages), sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed, addSourceModalOpen: false }));
@@ -1208,14 +1284,14 @@ export default function App() {
   };
 
   const handleAddCustomNoteSource = async (title: string, modality: SourceModality, content: string): Promise<string | null> => {
-    if (!title.trim() || !content.trim()) return locale === 'en' ? 'Please fill in both the source title and body excerpt.' : '请同时填写资料标题和正文摘录内容。';
+    if (!title.trim() || !content.trim()) return L('Please fill in both the source title and body excerpt.', '请同时填写资料标题和正文摘录内容。');
     if (!backendConnected) {
       const res = addCustomNoteSource(state, title, modality, content);
       if (!res.error) {
         const next = resetSourcesScope(res.state, res.state.highlightedSliceId);
         setState(next);
         syncSummaryFromWorkspace(next);
-        if (activeProjectIdRef.current) syncProjectUrlParam(activeProjectIdRef.current, 'sources');
+        syncCurStageUrl('sources');
       }
       return res.error;
     }
@@ -1223,16 +1299,21 @@ export default function App() {
     await applyServerSourceUpdate(
       (pid) => createSourceNote(pid, { title: title.trim(), modality, content: content.trim() }),
       true,
-      (res) => locale === 'en' ? `Added "${res.source.title}" (${res.slices.length} excerpts)` : `已添加「${res.source.title}」（${res.slices.length} 条摘录）`,
-      { onError: (err) => { if (!isModelNotConfiguredError(err)) saveError = err instanceof Error ? err.message : (locale === 'en' ? 'Failed to save note source.' : '保存文本资料失败。'); } },
-    );
+      (res) => L(`Added "${res.source.title}" (${res.slices.length} excerpts)`, `已添加「${res.source.title}」（${res.slices.length} 条摘录）`),
+      {
+        onError: (err) => {
+          if (!isModelNotConfiguredError(err)) {
+            saveError = err instanceof Error ? err.message : (L('Failed to save note source.', '保存文本资料失败。'));
+          }
+        },
+      },);
     return saveError;
   };
 
   const handleBuildKnowledgeGraph = async (mode: 'full' | 'incremental' = 'full') => {
     if (buildingGraph) return;
     if (!backendConnected) {
-      setBuildGraphError(locale === 'en' ? 'Backend server is not connected. Start the local server to build the knowledge graph.' : '后端服务尚未连接，请启动本地服务后再构建知识图谱。');
+      setBuildGraphError(L('Backend server is not connected. Start the local server to build the knowledge graph.', '后端服务尚未连接，请启动本地服务后再构建知识图谱。'));
       return;
     }
     const reqEpoch = projectEpochRef.current;
@@ -1243,7 +1324,7 @@ export default function App() {
     setBuildGraphNotice(null);
     try {
       const res = await buildKnowledgeGraph(reqProjectId, { mode, runEpistemicAudit: true });
-      if (isStaleProjectResponse(reqEpoch, reqProjectId, res.workspace)) return;
+      if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
       lensReqSeqRef.current += 1;
       const studioWs: StudioState = { ...normalizeWorkspaceMessages(res.workspace, state.seq), stage: 'studio' };
@@ -1257,9 +1338,9 @@ export default function App() {
       setBuildGraphNotice(res.partialSuccess && res.warnings?.length ? `${summary} · ${res.warnings[0]}` : summary);
       showRecentPageUpdate({ stage: 'studio', summary });
     } catch (err) {
-      if (isStaleProjectResponse(reqEpoch, reqProjectId)) return;
+      if (isStale(reqEpoch, reqProjectId)) return;
       if (isModelNotConfiguredError(err)) handleRequireModelSetup({ requiredSlot: err.requiredSlot, message: err.message, modelStatus: err.modelStatus });
-      setBuildGraphError(err instanceof Error ? err.message : (locale === 'en' ? 'Failed to build knowledge graph.' : '构建知识图谱失败。'));
+      setBuildGraphError(err instanceof Error ? err.message : (L('Failed to build knowledge graph.', '构建知识图谱失败。')));
     } finally {
       if (projectEpochRef.current === reqEpoch) setBuildingGraph(false);
     }
@@ -1275,23 +1356,33 @@ export default function App() {
       ...(norm.modalityFilter !== undefined ? { modalityFilter: norm.modalityFilter } : {}),
       ...(norm.contentCategoryFilter !== undefined ? { contentCategoryFilter: norm.contentCategoryFilter } : {}),
       ...(norm.signalFilterId !== undefined ? { signalFilterId: norm.signalFilterId } : {}),
-      ...(norm.themeFilter !== undefined ? { themeFilter: norm.themeFilter } : {}),
-    });
+      ...(norm.themeFilter !== undefined ? { themeFilter: norm.themeFilter } : {}),});
   };
 
-  const handleResetFilters = () => { setState((prev) => focusAllSources(resetCurateFilters(prev), true)); syncCurationPatch({ resetFilters: true, focusAll: true }); };
-  const handleToggleSliceFocus = (sliceId: string) => { setState((prev) => toggleSliceFocus(prev, sliceId)); syncCurationPatch({ toggleSliceId: sliceId }); };
-  const handleToggleSourceInclusion = (sourceId: string) => { setState((prev) => toggleSourceInclusion(prev, sourceId)); syncCurationPatch({ toggleSourceId: sourceId }); };
-  const handleApplyLens = (lensId: OntologyLensId | string) => { setState((prev) => applyOntologyLens(prev, lensId)); syncLensSwitch(lensId); };
+  const handleResetFilters = () => {
+    setState((prev) => focusAllSources(resetCurateFilters(prev), true));
+    syncCurationPatch({ resetFilters: true, focusAll: true });
+  };
+  const handleToggleSliceFocus = (sliceId: string) => {
+    setState((prev) => toggleSliceFocus(prev, sliceId));
+    syncCurationPatch({ toggleSliceId: sliceId });
+  };
+  const handleToggleSourceInclusion = (sourceId: string) => {
+    setState((prev) => toggleSourceInclusion(prev, sourceId));
+    syncCurationPatch({ toggleSourceId: sourceId });
+  };
+  const handleApplyLens = (lensId: OntologyLensId | string) => {
+    setState((prev) => applyOntologyLens(prev, lensId));
+    syncLensSwitch(lensId);
+  };
   const handleInduceLenses = () =>
-    handleSendSidekickMessage(locale === 'en' ? 'Induce analytical lenses from focused slices' : '从聚焦切片归纳研究透镜', { kind: 'induce_lenses' });
+    handleSendSidekickMessage(L('Induce analytical lenses from focused slices', '从聚焦切片归纳研究透镜'), { kind: 'induce_lenses' });
 
   const handleRewriteArtifactSection = (artifact: GeneratedArtifact, sectionIndex: number, instruction: string) => {
-    const secTitle = artifact.sections[sectionIndex]?.heading ?? (locale === 'en' ? `Section ${sectionIndex + 1}` : `第 ${sectionIndex + 1} 节`);
+    const secTitle = artifact.sections[sectionIndex]?.heading ?? (L(`Section ${sectionIndex + 1}`, `第 ${sectionIndex + 1} 节`));
     handleSendSidekickMessage(
-      locale === 'en' ? `Rewrite "${secTitle}" in "${artifact.title}": ${instruction}` : `改写「${artifact.title}」的「${secTitle}」章节：${instruction}`,
-      { kind: 'synthesize_artifact', artifactKind: artifact.kind, parentArtifactId: artifact.id ?? null, targetSectionIndex: sectionIndex },
-    );
+      L(`Rewrite "${secTitle}" in "${artifact.title}": ${instruction}`, `改写「${artifact.title}」的「${secTitle}」章节：${instruction}`),
+      { kind: 'synthesize_artifact', artifactKind: artifact.kind, parentArtifactId: artifact.id ?? null, targetSectionIndex: sectionIndex },);
   };
 
   const handleEnterFromCover = () => {
@@ -1300,33 +1391,57 @@ export default function App() {
     setPostCoverView('hub');
     setShowCover(false);
   };
-  const handleReturnToCover = () => { resetCoverInSession(); navigateToHub(false); setShowCover(true); };
+  const handleReturnToCover = () => {
+    resetCoverInSession();
+    navigateToHub(false);
+    setShowCover(true);
+  };
   const handleReturnToHub = () => {
     navigateToHub(false);
     if (backendConnected) {
       const epoch = projectEpochRef.current;
-      void listProjects().then((listed) => { if (epoch === projectEpochRef.current) setProjects(listed.projects); }).catch(() => {});
+      void listProjects()
+        .then((listed) => {
+          if (epoch === projectEpochRef.current) setProjects(listed.projects);
+        })
+        .catch(() => {});
     }
   };
 
   const applyStageChange = (stage: StageId, update: (prev: StudioState) => StudioState, syncUrl = true) => {
     setState(update);
-    if (syncUrl && activeProjectIdRef.current) syncProjectUrlParam(activeProjectIdRef.current, stage);
+    if (syncUrl) syncCurStageUrl(stage);
   };
   const navigateStage = (stage: StageId) => applyStageChange(stage, (prev) => ({ ...prev, stage }));
 
   const handleAgentAction = (act: AgentActionChip) => {
     if (act.actionType === 'open_model_setup') return handleOpenModelSetup();
-    if (act.actionType === 'induce_lenses') { navigateStage('ontology'); return handleInduceLenses(); }
+    if (act.actionType === 'induce_lenses') {
+      navigateStage('ontology');
+      return handleInduceLenses();
+    }
     if (act.actionType === 'generate_artifact') {
       const kind = (act.payload || 'framework') as DeliverableKind;
-      const prompts: Record<DeliverableKind, string> = locale === 'en'
-        ? { framework: 'Draft a grounded research framework from the current knowledge graph', design: 'Draft a grounded design brief from the current knowledge graph', contradictions: 'Draft a contradiction and blindspot audit from the current knowledge graph', timeline: 'Generate a chronological evidence timeline from the current knowledge graph', custom: state.customSynthesisPrompt || 'Summarize core grounded findings from the current knowledge graph' }
-        : { framework: '基于当前知识图谱起草一份研究框架', design: '基于当前知识图谱起草一份设计简报', contradictions: '基于当前知识图谱起草一份张力与证据盲区报告', timeline: '基于当前知识图谱生成按时间顺序排列的事件时间线', custom: state.customSynthesisPrompt || '基于当前知识图谱总结核心研究发现' };
+      const prompts: Record<DeliverableKind, string> = locale === 'en' ? {
+        framework: 'Draft a grounded research framework from the current knowledge graph',
+        design: 'Draft a grounded design brief from the current knowledge graph',
+        contradictions: 'Draft a contradiction and blindspot audit from the current knowledge graph',
+        timeline: 'Generate a chronological evidence timeline from the current knowledge graph',
+        custom: state.customSynthesisPrompt || 'Summarize core grounded findings from the current knowledge graph',
+      } : {
+        framework: '基于当前知识图谱起草一份研究框架',
+        design: '基于当前知识图谱起草一份设计简报',
+        contradictions: '基于当前知识图谱起草一份张力与证据盲区报告',
+        timeline: '基于当前知识图谱生成按时间顺序排列的事件时间线',
+        custom: state.customSynthesisPrompt || '基于当前知识图谱总结核心研究发现',
+      };
       return handleSendSidekickMessage(prompts[kind] ?? prompts.custom, { kind: 'synthesize_artifact', artifactKind: kind });
     }
     if (act.actionType === 'focus_theme') {
-      applyStageChange('sources', (prev) => ({ ...(act.payload === 'all' ? resetCurateFilters(prev) : applySliceFocusCluster(prev, act.payload as SliceFocusThemeId)), stage: 'sources', sourcesSubPage: 'curation' }));
+      applyStageChange('sources', (prev) => ({
+        ...(act.payload === 'all' ? resetCurateFilters(prev) : applySliceFocusCluster(prev, act.payload as SliceFocusThemeId)),
+        stage: 'sources', sourcesSubPage: 'curation',
+      }));
       return syncCurationPatch(act.payload === 'all' ? { resetFilters: true, focusAll: true } : { themeFilter: act.payload });
     }
     if (act.actionType === 'apply_lens') {
@@ -1339,7 +1454,10 @@ export default function App() {
       return applyStageChange('sources', (prev) => ({ ...jumpToCuratedSlice(prev, act.payload), agentDrawerOpen: false }), Boolean(sl && state.sources.some((s) => s.id === sl.sourceId)));
     }
     if (act.actionType === 'inspect_source') {
-      return applyStageChange('sources', (prev) => ({ ...applyCurateFilters(prev, { sourceFilterId: act.payload, modalityFilter: null, signalFilterId: null, themeFilter: 'all' }), stage: 'sources' }));
+      return applyStageChange('sources', (prev) => ({
+        ...applyCurateFilters(prev, { sourceFilterId: act.payload, modalityFilter: null, signalFilterId: null, themeFilter: 'all' }),
+        stage: 'sources',
+      }));
     }
     if (act.actionType === 'approve_lead') {
       return applyStageChange('studio', (prev) => ({ ...(act.payload === 'all' ? approveAllHighStakesLeads(prev) : approveGraphLead(prev, act.payload)), stage: 'studio' }));
@@ -1356,7 +1474,7 @@ export default function App() {
       if (!pid) return;
       const reqStage = state.stage;
       void handleAddPresetSource(gap.payload).then(() => {
-        if (!isStaleProjectResponse(epoch, pid)) showRecentPageUpdate({ stage: reqStage, summary: locale === 'en' ? `Added ${gap.label}` : `已添加 ${gap.label}` });
+        if (!isStale(epoch, pid)) showRecentPageUpdate({ stage: reqStage, summary: L(`Added ${gap.label}`, `已添加 ${gap.label}`) });
       }).catch(() => {});
     } else if (gap.actionType === 'review_lead') {
       applyStageChange('studio', (prev) => ({ ...prev, stage: 'studio', selectedGraphItemId: gap.payload, graphCanvasFilter: null, agentDrawerOpen: false }));
@@ -1368,8 +1486,7 @@ export default function App() {
   const handleInspectSlice = (sliceId: string) =>
     applyStageChange('sources', (prev) => {
       const target = prev.slices.find((s) => s.id === sliceId);
-      const resetNeeded =
-        (target && prev.sourceFilterId !== null && prev.sourceFilterId !== target.sourceId) ||
+      const resetNeeded = (target && prev.sourceFilterId !== null && prev.sourceFilterId !== target.sourceId) ||
         prev.curateContentCategoryFilter !== null || prev.curateModalityFilter !== null || prev.curateSignalFilterId !== null;
       return { ...(resetNeeded ? resetSourcesScope(prev, sliceId) : prev), stage: 'sources', highlightedSliceId: sliceId };
     });
@@ -1387,59 +1504,44 @@ export default function App() {
   };
 
   const workspace = activeProjectId !== null ? (
-    <div key={activeProjectId} inert={backendConnected === null || showCover} className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[var(--bg)] text-[var(--ink)]">
-      <a href="#main-stage" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px] focus:bg-[var(--surface)] focus:text-[var(--accent-text)] focus:border focus:border-[var(--accent)] text-sm font-medium">
-        {locale === 'en' ? 'Skip to main workspace' : '跳转到主工作区'}
+    <div key={activeProjectId} inert={backendConnected === null || showCover}
+      className="min-h-dvh lg:h-dvh lg:overflow-hidden grid grid-cols-[minmax(0,1fr)] grid-rows-[52px_1fr] gap-0 p-0 bg-[var(--bg)] text-[var(--ink)]">
+      <a href="#main-stage" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-3 focus:z-50 focus:px-3.5 focus:py-2 focus:rounded-[6px]
+          focus:bg-[var(--surface)] focus:text-[var(--accent-text)] focus:border focus:border-[var(--accent)] text-sm font-medium">
+        {L('Skip to main workspace', '跳转到主工作区')}
       </a>
 
-      <TopNav
-        stage={displayState.stage} projects={displayProjects} activeProjectId={activeProjectId}
-        activeProjectTitle={displayState.projectTitle ?? displayState.caseDossierTitle} projectBusy={projectBusy}
-        onSelectProject={handleSelectProject} onCreateProject={handleCreateProject}
-        onDeleteProject={handleRequestDeleteProject} onExportProject={handleExportProject}
-        onExportReport={report.activeArtifact ? handleExportReport : undefined}
-        onSelectStage={(stage) => { setGraphFocusRequest(null); navigateStage(stage); }}
-        offline={offlineMode} modelConfigured={offlineMode ? false : Boolean(modelStatus?.configured)}
-        modelStatus={offlineMode ? null : modelStatus}
-        onOpenModelSetup={handleOpenModelSetup} onOpenPluginConnect={handleOpenModelSetup}
-        driveConnected={driveConnected} onOpenGoogleDrive={() => setDriveModalOpen(true)}
-        onOpenAddSource={() => setState((prev) => ({ ...prev, addSourceModalOpen: true }))}
-        sidekickDockOpen={displayState.agentDrawerOpen}
-        onToggleSidekickDock={() => setState((prev) => ({ ...prev, agentDrawerOpen: !prev.agentDrawerOpen }))}
-        onReturnToCover={handleReturnToCover} onReturnToHub={handleReturnToHub}
-      />
+      <TopNav stage={displayState.stage} projects={displayProjects} activeProjectId={activeProjectId}
+        activeProjectTitle={displayState.projectTitle ?? displayState.caseDossierTitle} projectBusy={projectBusy} onSelectProject={handleSelectProject} onCreateProject={handleCreateProject}
+        onDeleteProject={handleRequestDeleteProject} onExportProject={handleExportProject} onExportReport={report.activeArtifact ? handleExportReport : undefined} onSelectStage={(stage) => {
+          setGraphFocusRequest(null);
+          navigateStage(stage);
+        }}
+        offline={offlineMode} modelConfigured={offlineMode ? false : Boolean(modelStatus?.configured)} modelStatus={offlineMode ? null : modelStatus}
+        onOpenModelSetup={handleOpenModelSetup} onOpenPluginConnect={handleOpenModelSetup} driveConnected={driveConnected} onOpenGoogleDrive={() => setDriveModalOpen(true)}
+        onOpenAddSource={() => setState((prev) => ({ ...prev, addSourceModalOpen: true }))} sidekickDockOpen={displayState.agentDrawerOpen}
+        onToggleSidekickDock={() => setState((prev) => ({ ...prev, agentDrawerOpen: !prev.agentDrawerOpen }))} onReturnToCover={handleReturnToCover} onReturnToHub={handleReturnToHub} />
 
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {showMissingBlobBanner && (
-            <MissingBlobRestoreBanner
-              missingSources={activeMissingBlobSources} locale={locale}
-              rebindingSourceId={rebindingSourceId} rebindError={rebindError}
-              onRebindSource={(sourceId, file) => void handleRebindSourceBlob(sourceId, file)}
-              onDismiss={() => setDismissedMissingBlobBannerKey(missingBlobBannerKey)}
-            />
+            <MissingBlobRestoreBanner missingSources={activeMissingBlobSources} locale={locale} rebindingSourceId={rebindingSourceId} rebindError={rebindError}
+              onRebindSource={(sourceId, file) => void handleRebindSourceBlob(sourceId, file)} onDismiss={() => setDismissedMissingBlobBannerKey(missingBlobBannerKey)} />
           )}
           {displayState.stage === 'sources' ? (
             <div className="w-full min-w-0 px-0 py-0 lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch gap-0">
-              <EvidenceLocker
-                sources={displayState.sources} slices={displayState.slices}
-                sourceFilterId={displayState.sourceFilterId} collapsed={displayState.sourcesSidebarCollapsed}
-                reslicingSourceId={reslicingSourceId}
-                onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+              <EvidenceLocker sources={displayState.sources} slices={displayState.slices} sourceFilterId={displayState.sourceFilterId} collapsed={displayState.sourcesSidebarCollapsed}
+                reslicingSourceId={reslicingSourceId} onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
                 onSelectSourceFilter={(sourceId) => handleUpdateFilters({ sourceFilterId: sourceId })}
-                onToggleCollapsed={() => setState((prev) => ({ ...prev, sourcesSidebarCollapsed: !prev.sourcesSidebarCollapsed }))}
-              />
+                onToggleCollapsed={() => setState((prev) => ({ ...prev, sourcesSidebarCollapsed: !prev.sourcesSidebarCollapsed }))} />
               <main id="main-stage" role="tabpanel" tabIndex={-1} className="min-w-0 flex-1 lg:h-full lg:min-h-0 flex flex-col lg:overflow-hidden focus:outline-none">
-                <SourcesStage
-                  projectId={activeProjectId} sources={displayState.sources} slices={displayState.slices}
+                <SourcesStage projectId={activeProjectId} sources={displayState.sources} slices={displayState.slices}
                   highlightedSliceId={displayState.highlightedSliceId} sourceFilterId={displayState.sourceFilterId}
                   modalityFilter={displayState.curateModalityFilter} contentCategoryFilter={displayState.curateContentCategoryFilter ?? null}
                   signalFilterId={displayState.curateSignalFilterId} activeSliceTheme={displayState.activeSliceTheme}
                   activeThemeSlug={displayState.activeThemeSlug} projectThemes={displayState.projectThemes}
-                  reslicingSourceId={reslicingSourceId}
-                  onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
-                  onUpdateFilters={handleUpdateFilters} onResetFilters={handleResetFilters}
-                  onToggleSliceFocus={handleToggleSliceFocus} onToggleSourceInclusion={handleToggleSourceInclusion}
+                  reslicingSourceId={reslicingSourceId} onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+                  onUpdateFilters={handleUpdateFilters} onResetFilters={handleResetFilters} onToggleSliceFocus={handleToggleSliceFocus} onToggleSourceInclusion={handleToggleSourceInclusion}
                 />
               </main>
             </div>
@@ -1447,100 +1549,68 @@ export default function App() {
             <div className="w-full min-w-0 px-0 py-0 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden fn-scroll flex flex-col">
               <main id="main-stage" role="tabpanel" tabIndex={-1} className="min-w-0 flex-1 lg:h-full min-h-0 flex flex-col focus:outline-none">
                 {displayState.stage === 'ontology' && (
-                  <OntologyStage
-                    coldStart={displayState.ontologyColdStart} activeLens={displayState.activeLens}
-                    activeLensId={displayState.activeLensId} lenses={displayState.lenses}
+                  <OntologyStage coldStart={displayState.ontologyColdStart} activeLens={displayState.activeLens} activeLensId={displayState.activeLensId} lenses={displayState.lenses}
                     isCase04Seed={displayState.isCase04Seed} activeSliceTheme={displayState.activeSliceTheme}
                     activeThemeSlug={displayState.activeThemeSlug} projectThemes={displayState.projectThemes}
-                    focusedSliceCount={focusedSliceCount} totalSliceCount={displayState.slices.length}
-                    sources={displayState.sources} slices={displayState.slices}
+                    focusedSliceCount={focusedSliceCount} totalSliceCount={displayState.slices.length} sources={displayState.sources} slices={displayState.slices}
                     entityTypes={displayState.entityTypes} relationTypes={displayState.relationTypes}
                     previewGraph={previewGraph} mentions={displayState.mentions} relations={displayState.relations}
-                    canonicalNodes={displayState.canonicalNodes} onInspectSlice={handleInspectSlice}
-                    isInducing={Boolean(workingState && displayState.stage === 'ontology')}
-                    onApplyLens={handleApplyLens} onInduceLenses={handleInduceLenses}
-                    onGotoCurate={() => navigateStage('sources')}
-                    onGotoGraph={(focusNodeId) => {
+                    canonicalNodes={displayState.canonicalNodes} onInspectSlice={handleInspectSlice} isInducing={Boolean(workingState && displayState.stage === 'ontology')}
+                    onApplyLens={handleApplyLens} onInduceLenses={handleInduceLenses} onGotoCurate={() => navigateStage('sources')} onGotoGraph={(focusNodeId) => {
                       if (focusNodeId) setGraphFocusRequest({ seq: Date.now(), nodeId: focusNodeId, hops: 1 });
                       setState((prev) => ({ ...prev, stage: 'studio', ...(focusNodeId ? { selectedGraphItemId: focusNodeId } : {}) }));
-                      if (activeProjectIdRef.current) syncProjectUrlParam(activeProjectIdRef.current, 'studio');
-                    }}
-                  />
+                      syncCurStageUrl('studio');
+                    }} />
                 )}
                 {displayState.stage === 'studio' && (
-                  <GraphStudioStage
-                    projectId={activeProjectId} activeArtifactId={activeExportArtifact?.id ?? null}
-                    artifact={activeExportArtifact} artifactHistory={displayState.artifactHistory}
-                    graph={previewGraph} sources={displayState.sources} slices={displayState.slices}
+                  <GraphStudioStage projectId={activeProjectId} activeArtifactId={activeExportArtifact?.id ?? null}
+                    artifact={activeExportArtifact} artifactHistory={displayState.artifactHistory} graph={previewGraph} sources={displayState.sources} slices={displayState.slices}
                     selectedItemId={displayState.selectedGraphItemId} canvasFilter={displayState.graphCanvasFilter}
-                    exportTitle={activeExportArtifact?.title ?? ''} exportMarkdown={artifactMarkdown}
-                    focusRequest={graphFocusRequest} initialRolodexOpen={Boolean(graphFocusRequest)}
+                    exportTitle={activeExportArtifact?.title ?? ''} exportMarkdown={artifactMarkdown} focusRequest={graphFocusRequest} initialRolodexOpen={Boolean(graphFocusRequest)}
                     onSelectGraphItem={(id) => setState((prev) => ({ ...prev, selectedGraphItemId: id }))}
                     onChangeCanvasFilter={(next) => setState((prev) => ({ ...prev, graphCanvasFilter: next }))}
-                    onInspectSlice={handleInspectSlice} onOpenGoogleDrive={() => setDriveModalOpen(true)}
-                    onBuildKnowledgeGraph={(mode) => void handleBuildKnowledgeGraph(mode)}
-                    buildingGraph={buildingGraph} buildGraphError={buildGraphError} buildGraphNotice={buildGraphNotice}
-                  />
+                    onInspectSlice={handleInspectSlice} onOpenGoogleDrive={() => setDriveModalOpen(true)} onBuildKnowledgeGraph={(mode) => void handleBuildKnowledgeGraph(mode)}
+                    buildingGraph={buildingGraph} buildGraphError={buildGraphError} buildGraphNotice={buildGraphNotice} />
                 )}
                 {displayState.stage === 'synthesis' && (
-                  <SynthesisReportWorkbench
-                    projectId={activeProjectId} artifact={report.activeArtifact} selection={report}
-                    onSelectVersion={setReportVersionKey} graph={previewGraph} slices={displayState.slices}
-                    sources={displayState.sources} exportTitle={activeExportArtifact?.title ?? ''}
+                  <SynthesisReportWorkbench projectId={activeProjectId} artifact={report.activeArtifact} selection={report}
+                    onSelectVersion={setReportVersionKey} graph={previewGraph} slices={displayState.slices} sources={displayState.sources} exportTitle={activeExportArtifact?.title ?? ''}
                     exportMarkdown={artifactMarkdown} defaultGraphPreviewOpen={synthesisGraphPreviewDefault}
-                    onTraceGraphItem={handleTraceGraphItemFromSynthesis} onInspectSlice={handleInspectSlice}
-                    onRequestSectionRefinement={(art, idx, heading) => {
+                    onTraceGraphItem={handleTraceGraphItemFromSynthesis} onInspectSlice={handleInspectSlice} onRequestSectionRefinement={(art, idx, heading) => {
                       setSidekickPrefill({ id: Date.now(), text: buildSectionRefinementPrompt(art.title, idx, heading, locale) });
                       setState((prev) => ({ ...prev, agentDrawerOpen: true }));
                     }}
-                    onOpenGoogleDrive={() => setDriveModalOpen(true)}
-                    onGenerateReport={() => handleSendSidekickMessage(locale === 'en'
+                    onOpenGoogleDrive={() => setDriveModalOpen(true)} onGenerateReport={() => handleSendSidekickMessage(locale === 'en'
                       ? 'Generate a traceable cross-source synthesis report grounded in the current knowledge graph and research excerpts.'
-                      : '请基于当前知识图谱与研究摘录，生成可逐句溯源的跨资料综合研究报告。')}
-                  />
+                      : '请基于当前知识图谱与研究摘录，生成可逐句溯源的跨资料综合研究报告。')} />
                 )}
               </main>
             </div>
           )}
         </div>
 
-        <AgentRail
-          projectId={activeProjectId} isCase04Seed={displayState.isCase04Seed} stage={displayState.stage}
+        <AgentRail projectId={activeProjectId} isCase04Seed={displayState.isCase04Seed} stage={displayState.stage}
           contextLabel={sidekickContextLabel} messages={displayState.agentMessages} graph={previewGraph}
-          open={displayState.agentDrawerOpen} workingState={workingState} recentPageUpdate={recentPageUpdate}
-          artifactHistory={displayState.artifactHistory} modelStatus={modelStatus}
-          modelSetupOpen={false} setupRequiredSlot={setupRequiredSlot} prefillDraft={sidekickPrefill}
-          onOpenReportWorkbench={(artifactId) => { setReportVersionKey(artifactId ?? null); navigateStage('synthesis'); }}
-          onOpenModelSetup={handleOpenModelSetup}
-          onOpenPluginConnect={() => openPluginModal()}
-          onCloseModelSetup={() => closeModelSetup()}
-          onModelStatusUpdated={(next) => { setModelStatus(next); if (next.configured) setSetupRequiredSlot(null); }}
-          onRewriteArtifactSection={handleRewriteArtifactSection}
-          onExportProjectJson={() => void handleExportProject(activeProjectId)}
-          onToggleOpen={(nextOpen) => setState((prev) => ({ ...prev, agentDrawerOpen: nextOpen }))}
-          onSendMessage={(text) => handleSendSidekickMessage(text)}
-          onTriggerAction={handleAgentAction} onTraceGraphItem={handleTraceGraphItemFromSynthesis}
-          onTriggerGapAction={handleGapAction}
-        />
+          open={displayState.agentDrawerOpen} workingState={workingState} recentPageUpdate={recentPageUpdate} artifactHistory={displayState.artifactHistory} modelStatus={modelStatus}
+          modelSetupOpen={false} setupRequiredSlot={setupRequiredSlot} prefillDraft={sidekickPrefill} onOpenReportWorkbench={(artifactId) => {
+            setReportVersionKey(artifactId ?? null);
+            navigateStage('synthesis');
+          }}
+          onOpenModelSetup={handleOpenModelSetup} onOpenPluginConnect={() => openPluginModal()} onCloseModelSetup={() => closeModelSetup()} onModelStatusUpdated={(next) => {
+            setModelStatus(next);
+            if (next.configured) setSetupRequiredSlot(null);
+          }}
+          onRewriteArtifactSection={handleRewriteArtifactSection} onExportProjectJson={() => void handleExportProject(activeProjectId)}
+          onToggleOpen={(nextOpen) => setState((prev) => ({ ...prev, agentDrawerOpen: nextOpen }))} onSendMessage={(text) => handleSendSidekickMessage(text)}
+          onTriggerAction={handleAgentAction} onTraceGraphItem={handleTraceGraphItemFromSynthesis} onTriggerGapAction={handleGapAction} />
       </div>
 
-      <AddSourceModal
-        open={displayState.addSourceModalOpen} existingSources={displayState.sources}
-        projectId={activeProjectId} isCase04Seed={displayState.isCase04Seed}
-        modelStatus={modelStatus} parserStatus={modelStatus?.parserService ?? null}
-        onClose={() => setState((prev) => ({ ...prev, addSourceModalOpen: false }))}
-        onUploadFile={handleUploadSourceFile} onAddPreset={handleAddPresetSource}
-        onAddCustom={handleAddCustomNoteSource} onRequireModelSetup={handleRequireModelSetup}
-      />
-      <GoogleDriveModal
-        open={driveModalOpen} projectId={activeProjectId}
-        projectTitle={displayState.projectTitle ?? displayState.caseDossierTitle ?? CASE_DOSSIER_TITLE}
-        exportTitle={activeExportArtifact?.title ?? ''} exportMarkdown={artifactMarkdown}
-        onClose={() => setDriveModalOpen(false)} onUploadFile={handleUploadSourceFile}
-        onBuildProjectBackupJson={handleBuildProjectBackupJson}
-        onRestoreProjectBackup={handleRestoreProjectBackup}
-        onRequireModelSetup={handleRequireModelSetup}
-      />
+      <AddSourceModal open={displayState.addSourceModalOpen} existingSources={displayState.sources} projectId={activeProjectId} isCase04Seed={displayState.isCase04Seed}
+        modelStatus={modelStatus} parserStatus={modelStatus?.parserService ?? null} onClose={() => setState((prev) => ({ ...prev, addSourceModalOpen: false }))}
+        onUploadFile={handleUploadSourceFile} onAddPreset={handleAddPresetSource} onAddCustom={handleAddCustomNoteSource} onRequireModelSetup={handleRequireModelSetup} />
+      <GoogleDriveModal open={driveModalOpen} projectId={activeProjectId} projectTitle={displayState.projectTitle ?? displayState.caseDossierTitle ?? CASE_DOSSIER_TITLE}
+        exportTitle={activeExportArtifact?.title ?? ''} exportMarkdown={artifactMarkdown} onClose={() => setDriveModalOpen(false)} onUploadFile={handleUploadSourceFile}
+        onBuildProjectBackupJson={handleBuildProjectBackupJson} onRestoreProjectBackup={handleRestoreProjectBackup} onRequireModelSetup={handleRequireModelSetup} />
       <div className="sr-only" role="status" aria-live="polite">{formatCurationNotice(displayState.notice, locale)}</div>
     </div>
   ) : null;
@@ -1549,97 +1619,84 @@ export default function App() {
     <LocaleProvider locale={locale} setLocale={setLocale}>
       {backendConnected === null && (
         <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg)] text-[var(--ink-secondary)]">
-          {locale === 'en' ? 'Loading workspace…' : '正在加载工作台…'}
+          {L('Loading workspace…', '正在加载工作台…')}
         </div>
       )}
       {projectError && !showCover && (
-        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--danger-text,var(--danger))] shadow-[var(--shadow-modal)]">
+        <div role="alert" data-testid="project-error" className="fixed z-[60] bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-[8px] border border-[var(--border)]
+            bg-[var(--surface-elevated)] p-3 text-sm text-[var(--danger-text,var(--danger))] shadow-[var(--shadow-modal)]">
           {projectError}
-          <button type="button" className="underline cursor-pointer" onClick={() => setProjectError(null)}>{locale === 'en' ? 'Dismiss' : '关闭'}</button>
+          <button type="button" className="underline cursor-pointer" onClick={() => setProjectError(null)}>{L('Dismiss', '关闭')}</button>
         </div>
       )}
       {offlineMode && !showCover && (
         <div role="status" className="bg-[var(--tension-tint)] border-b border-[var(--border)] text-center px-2 py-1 text-xs text-[var(--tension-text,var(--tension))]">
-          {locale === 'en' ? 'Offline · Changes are temporary. Export before reloading.' : '离线模式 · 更改仅保留在当前页面，刷新前请导出。'}
+          {L('Offline · Changes are temporary. Export before reloading.', '离线模式 · 更改仅保留在当前页面，刷新前请导出。')}
         </div>
       )}
       {backendConnected === false && !offlineMode ? (
         <main className="min-h-screen grid place-items-center p-6 bg-[var(--bg)] text-[var(--ink)]">
           <div className="space-y-4 max-w-md">
-            <h1 role="alert" className="text-xl font-semibold">{locale === 'en' ? 'Could not load your projects' : '无法加载项目列表'}</h1>
+            <h1 role="alert" className="text-xl font-semibold">{L('Could not load your projects', '无法加载项目列表')}</h1>
             <p className="text-sm text-[var(--ink-secondary)]">
-              {locale === 'en' ? 'Check the local service and retry. Offline projects are temporary and will be lost on reload.' : '请检查本地服务并重试。离线项目仅暂存在当前页面，刷新后会丢失。'}
+              {L('Check the local service and retry. Offline projects are temporary and will be lost on reload.', '请检查本地服务并重试。离线项目仅暂存在当前页面，刷新后会丢失。')}
             </p>
             <div className="flex gap-4 text-sm">
-              <button type="button" className="rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-2 text-[var(--accent-ink)] font-semibold cursor-pointer transition-colors" onClick={() => window.location.reload()}>
-                {locale === 'en' ? 'Retry' : '重试'}
+              <button type="button" onClick={() => window.location.reload()}
+                className="rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-2 text-[var(--accent-ink)] font-semibold cursor-pointer transition-colors">
+                {L('Retry', '重试')}
               </button>
               <button type="button" className="text-[var(--ink-body)] hover:text-[var(--ink)] cursor-pointer" onClick={() => setOfflineMode(true)}>
-                {locale === 'en' ? 'Continue offline' : '继续离线使用'}
+                {L('Continue offline', '继续离线使用')}
               </button>
             </div>
           </div>
         </main>
       ) : effectiveView === 'workbench' && workspace ? workspace : (
         <div inert={backendConnected === null || showCover}>
-          <ProjectHub
-            offline={offlineMode} projects={displayProjects} activeProjectId={activeProjectId}
-            modelConfigured={offlineMode ? false : Boolean(modelStatus?.configured)}
-            modelStatus={offlineMode ? null : modelStatus} busy={projectBusy}
-            onOpenProject={handleOpenProjectFromHub} onCreateProject={handleCreateProject}
+          <ProjectHub offline={offlineMode} projects={displayProjects} activeProjectId={activeProjectId} modelConfigured={offlineMode ? false : Boolean(modelStatus?.configured)}
+            modelStatus={offlineMode ? null : modelStatus} busy={projectBusy} onOpenProject={handleOpenProjectFromHub} onCreateProject={handleCreateProject}
             onRequestDeleteProject={handleRequestDeleteProject} onExportProject={handleExportProject}
-            onToggleProjectVisibility={handleToggleProjectVisibility}
-            onLoadSampleCase04={handleLoadSampleCase04}
-            onOpenModelSetup={handleOpenModelSetup} onReturnToCover={handleReturnToCover}
-          />
+            onToggleProjectVisibility={handleToggleProjectVisibility} onLoadSampleCase04={handleLoadSampleCase04}
+            onOpenModelSetup={handleOpenModelSetup} onReturnToCover={handleReturnToCover} />
         </div>
       )}
 
-      <PluginConnectModal
-        open={pluginModalOpen} onClose={closePluginModal}
-        activeStage={displayState.stage} initialGuide={mcpInstallGuide}
-        initialMode={pluginModalInitialMode} initialActiveHostId={pluginModalInitialHostId}
-        modelStatus={modelStatus}
-        onModelStatusUpdated={(next) => {
+      <PluginConnectModal open={pluginModalOpen} onClose={closePluginModal} activeStage={displayState.stage} initialGuide={mcpInstallGuide}
+        initialMode={pluginModalInitialMode} initialActiveHostId={pluginModalInitialHostId} modelStatus={modelStatus} onModelStatusUpdated={(next) => {
           setModelStatus(next);
-          if (next.configured) { setSetupRequiredSlot(null); modelSetupEdited.current = false; setModelSetupOpen(false); }
-        }}
-      />
+          if (next.configured) {
+            setSetupRequiredSlot(null);
+            modelSetupEdited.current = false;
+            setModelSetupOpen(false);
+          }
+        }} />
 
       {modelSetupOpen && (
-        <div
-          role="dialog" aria-modal="true"
-          aria-label={locale === 'en' ? 'AI Engine Settings' : 'AI 引擎设置'}
-          data-testid="engine-settings-dialog"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4"
-          onChangeCapture={() => { modelSetupEdited.current = true; }}
-          onClick={(e) => { if (e.target === e.currentTarget && !modelSetupEdited.current) closeModelSetup(); }}
-        >
+        <div role="dialog" aria-modal="true" aria-label={L('AI Engine Settings', 'AI 引擎设置')} data-testid="engine-settings-dialog"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4" onChangeCapture={() => {
+            modelSetupEdited.current = true;
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !modelSetupEdited.current) closeModelSetup();
+          }}>
           <div className="w-full max-w-[780px] max-h-[88vh] overflow-y-auto fn-scroll rounded-[8px] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-modal)]">
-            <SidekickModelSetupCard
-              modelStatus={modelStatus} requiredSlot={setupRequiredSlot}
-              initialChannel={modelSetupInitialChannel} focusTarget={modelSetupFocusTarget}
+            <SidekickModelSetupCard modelStatus={modelStatus} requiredSlot={setupRequiredSlot} initialChannel={modelSetupInitialChannel} focusTarget={modelSetupFocusTarget}
               onStatusUpdated={(next) => {
                 modelSetupEdited.current = false;
                 setModelStatus(next);
                 if (next.configured) setSetupRequiredSlot(null);
               }}
-              onOpenPlugins={() => openPluginModal()}
-              onOpenPluginConnect={() => openPluginModal()}
-              onClose={() => closeModelSetup()}
-            />
+              onOpenPlugins={() => openPluginModal()} onOpenPluginConnect={() => openPluginModal()} onClose={() => closeModelSetup()} />
           </div>
         </div>
       )}
 
-      <DeleteProjectConfirmModal
-        open={pendingDeleteProject !== null} projectId={pendingDeleteProject?.id}
-        failed={pendingDeleteProject?.failed} projectTitle={pendingDeleteProject?.title ?? ''}
-        isLastProject={projects.length <= 1} busy={projectBusy}
-        onCancel={() => { if (!projectBusy) setPendingDeleteProject(null); }}
-        onConfirm={() => void handleConfirmDeleteProject()}
-      />
+      <DeleteProjectConfirmModal open={pendingDeleteProject !== null} projectId={pendingDeleteProject?.id}
+        failed={pendingDeleteProject?.failed} projectTitle={pendingDeleteProject?.title ?? ''} isLastProject={projects.length <= 1} busy={projectBusy} onCancel={() => {
+          if (!projectBusy) setPendingDeleteProject(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteProject()} />
       {showCover && <KineticReliefCover onEnterWorkbench={handleEnterFromCover} />}
-    </LocaleProvider>
-  );
+    </LocaleProvider>);
 }

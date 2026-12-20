@@ -2,20 +2,42 @@ import http from 'node:http';
 import https from 'node:https';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { SourceAnchorKind } from '../../src/domain/data';
-import type { AnchorBBoxJson, AnchorStructuredPayloadJson, CliHarnessId, CliHarnessStatus, HealthResponse, ParserAcceleratorMode, ParserServiceChannels, ParserServiceStatus } from '../../src/domain/apiTypes';
+import type {
+  AnchorBBoxJson, AnchorStructuredPayloadJson, CliHarnessId, CliHarnessStatus,
+  HealthResponse, ParserAcceleratorMode, ParserServiceChannels, ParserServiceStatus,
+} from '../../src/domain/apiTypes';
 import { harnessIdForProviderKind, isCliProviderKind, type CliHarnessOptions } from '../providers/cliHarnessRegistry';
 import { ModelNotConfiguredError } from '../skills/types';
-import { deriveHostCliVisionStatus, parsePdfWithHostCliVision, probeHostCliVisionRaw, type HostCliVisionParseOptions, type HostCliVisionRawProbe, type HostCliVisionStatus } from './hostCliVisionParser';
+import {
+  deriveHostCliVisionStatus, parsePdfWithHostCliVision, probeHostCliVisionRaw,
+  type HostCliVisionParseOptions, type HostCliVisionRawProbe, type HostCliVisionStatus,
+} from './hostCliVisionParser';
 import { getLocalVlmStatus, parsePdfWithLocalVlm, type LocalVlmParseOptions } from './localVlmParser';
-import { GeminiModalityParseSchema, GeminiNativeModalityParser, inferSourceModality, normalizeBBox0To100, type GeminiModalityParsePayload, type ModalityParseInput, type ModalityParseResult, type ModalityParserAdapter, type ModalityParserContext, type ModalityParserDescriptor, type ParsedAnchorDraft } from './modalityParser';
-import { BOILERPLATE_HEADER_FOOTER_RE, DISABLED_PARSER_VALUES, EQUATION_TRAILER_RE, EXPLICIT_FIGURE_NUM_RE, FIGURE_CAPTION_RE, TABLE_CAPTION_RE, clampPct, convertHtmlTableToMarkdown, isPage1CoverOrLogoFigure, isValidFormulaExpression, redactSecret, runWithConcurrency, sanitizeControlChars } from './parserShared';
+import {
+  GeminiModalityParseSchema, GeminiNativeModalityParser, inferSourceModality, normalizeBBox0To100,
+  type GeminiModalityParsePayload, type ModalityParseInput, type ModalityParseResult,
+  type ModalityParserAdapter, type ModalityParserContext, type ModalityParserDescriptor, type ParsedAnchorDraft,
+} from './modalityParser';
+import {
+  BOILERPLATE_HEADER_FOOTER_RE, DISABLED_PARSER_VALUES, EQUATION_TRAILER_RE, EXPLICIT_FIGURE_NUM_RE,
+  FIGURE_CAPTION_RE, TABLE_CAPTION_RE, clampPct, convertHtmlTableToMarkdown, isPage1CoverOrLogoFigure,
+  isValidFormulaExpression, redactSecret, runWithConcurrency, sanitizeControlChars,
+} from './parserShared';
 import { detectAvailablePdfRenderers } from './pdfPageRenderer';
 
 export { convertHtmlTableToMarkdown, isPage1CoverOrLogoFigure, isValidFormulaExpression };
 
+type EnvMap = Record<string, string | undefined>;
+type Box = AnchorBBoxJson;
+type Boxes = ReadonlyArray<Box>;
+type PdfLines = ReadonlyArray<PositionedPdfLine>;
+type LayoutBlocks = ReadonlyArray<PPStructureLayoutBlock>;
+const PP_PROV = { parserProvenance: 'pp_structure_v3_docker' } as const;
+const LOCAL_PROV = { parserProvenance: 'builtin_local' } as const;
 export interface PositionedPdfSpan { text: string; x: number; y: number; w: number; h: number; fontSize: number }
 export interface PositionedPdfLine { pageNo: number; text: string; x: number; y: number; w: number; h: number; fontSize: number; spans: PositionedPdfSpan[] }
-export interface PPStructureLayoutBlock { pageNo: number; kind: SourceAnchorKind; sectionTitle: string | null; locator: string; bbox: AnchorBBoxJson | null; rawText: string; structuredPayload: AnchorStructuredPayloadJson | null }
+export interface PPStructureLayoutBlock { pageNo: number; kind: SourceAnchorKind; sectionTitle: string | null;
+  locator: string; bbox: Box | null; rawText: string; structuredPayload: AnchorStructuredPayloadJson | null }
 
 const MAX_PP_ANCHORS_PER_DOCUMENT = 42;
 export const MAX_SCANNED_PAGE_FIGURES = 20;
@@ -42,7 +64,7 @@ const IS_CAPTION_LINE = (t: string) => FIGURE_CAPTION_RE.test(t) || TABLE_CAPTIO
 
 export const sanitizePdfTextSpan = sanitizeControlChars;
 
-function unionBBox(boxes: ReadonlyArray<AnchorBBoxJson | null | undefined>): AnchorBBoxJson | null {
+function unionBBox(boxes: ReadonlyArray<Box | null | undefined>): Box | null {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const b of boxes) {
     if (!b || b.w <= 0 || b.h <= 0) continue;
@@ -56,10 +78,10 @@ function unionBBox(boxes: ReadonlyArray<AnchorBBoxJson | null | undefined>): Anc
     : null;
 }
 
-const lineToBox = (l: Pick<PositionedPdfLine, 'x' | 'y' | 'w' | 'h'>): AnchorBBoxJson => ({ x: l.x, y: l.y, w: l.w, h: l.h });
-const xOverlap = (a: AnchorBBoxJson, b: AnchorBBoxJson) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-const yOverlap = (a: AnchorBBoxJson, b: AnchorBBoxJson) => Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-const bboxOverlapRatioOfSmaller = (a: AnchorBBoxJson, b: AnchorBBoxJson) => {
+const lineToBox = (l: Pick<PositionedPdfLine, 'x' | 'y' | 'w' | 'h'>): Box => ({ x: l.x, y: l.y, w: l.w, h: l.h });
+const xOverlap = (a: Box, b: Box) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+const yOverlap = (a: Box, b: Box) => Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+const bboxOverlapRatioOfSmaller = (a: Box, b: Box) => {
   const xo = xOverlap(a, b), yo = yOverlap(a, b);
   return xo > 0 && yo > 0 ? (xo * yo) / Math.max(1e-6, Math.min(a.w * a.h, b.w * b.h)) : 0;
 };
@@ -173,7 +195,7 @@ function isCaptionContinuationAligned(baseLine: Pick<PositionedPdfLine, 'x' | 'w
   return Math.abs(nextLine.x - baseLine.x) <= 4.0 || (Math.abs(nextLine.x + nextLine.w / 2 - (baseLine.x + baseLine.w / 2)) <= 5.5 && horizOv > 0);
 }
 
-export function orderPageLinesByXYCut(lines: ReadonlyArray<PositionedPdfLine>): Array<{ zone: 'full' | 'left' | 'right'; lines: PositionedPdfLine[] }> {
+export function orderPageLinesByXYCut(lines: PdfLines): Array<{ zone: 'full' | 'left' | 'right'; lines: PositionedPdfLine[] }> {
   const ordered = [...lines].sort((a, b) => (Math.abs(a.y - b.y) <= 0.4 ? a.x - b.x : a.y - b.y));
   const protectedCap = new Set<PositionedPdfLine>();
   for (let i = 0; i < ordered.length; i++) {
@@ -217,7 +239,10 @@ export function orderPageLinesByXYCut(lines: ReadonlyArray<PositionedPdfLine>): 
     for (let cx = 30; cx <= 70; cx += 0.5) {
       let crossed = false, maxLeft = 0, minRight = 100;
       for (const [lx, rx] of intervals) {
-        if (lx < cx && rx > cx) { crossed = true; break; }
+        if (lx < cx && rx > cx) {
+          crossed = true;
+          break;
+        }
         if (rx <= cx && rx > maxLeft) maxLeft = rx;
         if (lx >= cx && lx < minRight) minRight = lx;
       }
@@ -258,7 +283,7 @@ function formatPipeTable(rows: string[][], colCount: number): string {
   return [header, sep, ...rows.slice(1).map((r) => `| ${r.join(' | ')} |`)].join('\n');
 }
 
-function reconstructMarkdownTableFromLines(captionLine: string, gridLines: ReadonlyArray<PositionedPdfLine>): string {
+function reconstructMarkdownTableFromLines(captionLine: string, gridLines: PdfLines): string {
   const nonCap = gridLines.filter((ln) => ln.text.trim().length > 0 && !TABLE_CAPTION_RE.test(ln.text.trim()));
   if (nonCap.length === 0) return '';
   const multiSpan = nonCap.filter((ln) => ln.spans.length >= 2);
@@ -309,7 +334,10 @@ function reconstructMarkdownTableFromLines(captionLine: string, gridLines: Reado
       let bestCol = 0, bestDist = Infinity;
       for (let c = 0; c < cols.length; c++) {
         const d = Math.abs(sp.x - cols[c]!);
-        if (d < bestDist) { bestDist = d; bestCol = c; }
+        if (d < bestDist) {
+          bestDist = d;
+          bestCol = c;
+        }
       }
       row[bestCol] = row[bestCol] ? `${row[bestCol]} ${txt}` : txt;
     }
@@ -365,7 +393,7 @@ function formatCoalescedProseLocator(startPage: number, endPage: number, section
   return cleanSection ? `${pagePart} · ${cleanSection.slice(0, 52)}` : pagePart;
 }
 
-export function coalesceAcademicProseBlocks(blocks: ReadonlyArray<PPStructureLayoutBlock>): PPStructureLayoutBlock[] {
+export function coalesceAcademicProseBlocks(blocks: LayoutBlocks): PPStructureLayoutBlock[] {
   if (blocks.length === 0) return [];
   type WithEnd = PPStructureLayoutBlock & { endPageNo: number };
   const mergeInto = (target: WithEnd, add: WithEnd, first: boolean) => {
@@ -387,7 +415,10 @@ export function coalesceAcademicProseBlocks(blocks: ReadonlyArray<PPStructureLay
 
   const cleaned: WithEnd[] = [];
   for (const b of blocks) {
-    if (b.kind !== 'paragraph') { cleaned.push({ ...b, endPageNo: b.pageNo }); continue; }
+    if (b.kind !== 'paragraph') {
+      cleaned.push({ ...b, endPageNo: b.pageNo });
+      continue;
+    }
     const text = b.rawText.replace(/\s+/g, ' ').trim();
     if (!text || ACADEMIC_NOISE_FRAGMENT_RE.test(text)) continue;
     if (!/[\u4E00-\u9FFF]/.test(text) && blocks.length > 1 && text.length < 48 && !/[.!?]$/.test(text)) continue;
@@ -398,7 +429,10 @@ export function coalesceAcademicProseBlocks(blocks: ReadonlyArray<PPStructureLay
   const merged: WithEnd[] = [];
   for (const blk of cleaned) {
     const prev = merged.at(-1);
-    if (!prev || prev.kind !== 'paragraph' || blk.kind !== 'paragraph') { merged.push({ ...blk }); continue; }
+    if (!prev || prev.kind !== 'paragraph' || blk.kind !== 'paragraph') {
+      merged.push({ ...blk });
+      continue;
+    }
     const pageGap = Math.abs(blk.pageNo - prev.endPageNo);
     const combLen = prev.rawText.length + 1 + blk.rawText.length;
     const isCont = pageGap <= 1 && (/^[a-z,;)\]]/.test(blk.rawText) || !/[.!?。！？"”)\]]$/.test(prev.rawText)) && combLen <= 1780;
@@ -412,9 +446,15 @@ export function coalesceAcademicProseBlocks(blocks: ReadonlyArray<PPStructureLay
   const absorbed: WithEnd[] = [];
   for (let i = 0; i < merged.length; i++) {
     const curr = merged[i]!;
-    if (curr.kind !== 'paragraph') { absorbed.push(curr); continue; }
+    if (curr.kind !== 'paragraph') {
+      absorbed.push(curr);
+      continue;
+    }
     const hasCjk = /[\u4E00-\u9FFF]/.test(curr.rawText);
-    if (!(hasCjk ? curr.rawText.length < 75 : curr.rawText.length < 220)) { absorbed.push(curr); continue; }
+    if (!(hasCjk ? curr.rawText.length < 75 : curr.rawText.length < 220)) {
+      absorbed.push(curr);
+      continue;
+    }
     const prev = absorbed.at(-1), next = merged[i + 1];
     const canAttach = (a: WithEnd, b: WithEnd) =>
       a.kind === 'paragraph' && Math.abs(b.pageNo - a.endPageNo) <= 1 && (a.sectionTitle === b.sectionTitle || a.endPageNo === b.pageNo) && a.rawText.length + 1 + b.rawText.length <= 1900;
@@ -426,12 +466,12 @@ export function coalesceAcademicProseBlocks(blocks: ReadonlyArray<PPStructureLay
   return absorbed.map(({ endPageNo: _e, ...rest }) => rest);
 }
 
-function isLineInsideVisualBox(line: PositionedPdfLine, visualBoxes: ReadonlyArray<AnchorBBoxJson>): boolean {
+function isLineInsideVisualBox(line: PositionedPdfLine, visualBoxes: Boxes): boolean {
   const midX = line.x + line.w / 2, midY = line.y + line.h / 2;
   return visualBoxes.some((b) => midX >= b.x - 1 && midX <= b.x + b.w + 1 && midY >= b.y - 1 && midY <= b.y + b.h + 1);
 }
 
-function isCategoricalTickRow(line: PositionedPdfLine, visualBoxes: ReadonlyArray<AnchorBBoxJson>, maxFont?: number): boolean {
+function isCategoricalTickRow(line: PositionedPdfLine, visualBoxes: Boxes, maxFont?: number): boolean {
   const t = line.text.trim();
   if (!t || /[!?。！？,;:]/.test(t) || (maxFont && maxFont > 0 && line.fontSize > 0 && line.fontSize > maxFont + 0.35)) return false;
   const tokens = line.spans.length >= 3 && line.spans.every((s) => s.text.trim().length <= 12)
@@ -452,7 +492,7 @@ function isCategoricalTickRow(line: PositionedPdfLine, visualBoxes: ReadonlyArra
   });
 }
 
-function isLineNearVisualEdge(line: PositionedPdfLine, visualBoxes: ReadonlyArray<AnchorBBoxJson>): boolean {
+function isLineNearVisualEdge(line: PositionedPdfLine, visualBoxes: Boxes): boolean {
   const t = line.text.trim();
   if (!t || t.length > 60 || /[.!?。！？]$/.test(t)) return false;
   return visualBoxes.some((b) => {
@@ -463,9 +503,9 @@ function isLineNearVisualEdge(line: PositionedPdfLine, visualBoxes: ReadonlyArra
 }
 
 function computeCleanBodyFontMedian(
-  pagesLines: ReadonlyArray<ReadonlyArray<PositionedPdfLine>>,
-  pagesImageBoxes?: ReadonlyArray<ReadonlyArray<AnchorBBoxJson>>,
-  pagesVectorBoxes?: ReadonlyArray<ReadonlyArray<AnchorBBoxJson>>,
+  pagesLines: ReadonlyArray<PdfLines>,
+  pagesImageBoxes?: ReadonlyArray<Boxes>,
+  pagesVectorBoxes?: ReadonlyArray<Boxes>,
 ): number {
   const prose: number[] = [], all: number[] = [];
   for (let p = 0; p < pagesLines.length; p++) {
@@ -478,10 +518,16 @@ function computeCleanBodyFontMedian(
       all.push(ln.fontSize);
       const t = ln.text.trim();
       if (!t) continue;
-      if (IS_CAPTION_LINE(t)) { skipCap = 2; continue; }
+      if (IS_CAPTION_LINE(t)) {
+        skipCap = 2;
+        continue;
+      }
       if (skipCap > 0) {
         const prev = pLines[i - 1];
-        if (prev && ln.y - (prev.y + prev.h) <= 2.4 && Math.abs(ln.fontSize - prev.fontSize) <= 0.35) { skipCap -= 1; continue; }
+        if (prev && ln.y - (prev.y + prev.h) <= 2.4 && Math.abs(ln.fontSize - prev.fontSize) <= 0.35) {
+          skipCap -= 1;
+          continue;
+        }
         skipCap = 0;
       }
       if (NUMERIC_TICK_RE.test(t) || isLineInsideVisualBox(ln, visuals) || isCategoricalTickRow(ln, visuals) || isLineNearVisualEdge(ln, visuals)) continue;
@@ -492,15 +538,18 @@ function computeCleanBodyFontMedian(
 }
 
 function partitionFullPageAndForegroundImages(
-  pageLines: ReadonlyArray<PositionedPdfLine>,
-  imgBoxes: ReadonlyArray<AnchorBBoxJson>,
-  fullCandidates: ReadonlyArray<AnchorBBoxJson>,
-): { trueFullImgs: AnchorBBoxJson[]; foregroundImgs: AnchorBBoxJson[] } {
+  pageLines: PdfLines,
+  imgBoxes: Boxes,
+  fullCandidates: Boxes,
+): { trueFullImgs: Box[]; foregroundImgs: Box[] } {
   const sub = pageLines.filter((l) => l.text.trim().length > 0 && l.y >= 4.0 && l.y + l.h <= 96.0);
-  const trueFullImgs: AnchorBBoxJson[] = [];
-  const foregroundImgs: AnchorBBoxJson[] = [...imgBoxes];
+  const trueFullImgs: Box[] = [];
+  const foregroundImgs: Box[] = [...imgBoxes];
   for (const cand of fullCandidates) {
-    if ((cand.w >= 96 && cand.h >= 96) || sub.length === 0) { trueFullImgs.push(cand); continue; }
+    if ((cand.w >= 96 && cand.h >= 96) || sub.length === 0) {
+      trueFullImgs.push(cand);
+      continue;
+    }
     const covered = sub.filter((l) => {
       const mx = l.x + l.w / 2, my = l.y + l.h / 2;
       return mx >= cand.x && mx <= cand.x + cand.w && my >= cand.y && my <= cand.y + cand.h;
@@ -510,18 +559,18 @@ function partitionFullPageAndForegroundImages(
   return { trueFullImgs, foregroundImgs };
 }
 
-const isSmallCornerOrEdgeBadge = (bbox: AnchorBBoxJson) =>
+const isSmallCornerOrEdgeBadge = (bbox: Box) =>
   bbox.w * bbox.h < 200 || (bbox.w < 24 && bbox.h < 24 && (bbox.y < 14 || bbox.y + bbox.h > 86) && (bbox.x < 18 || bbox.x + bbox.w > 82));
-const isHeroPhotoOnTextlessPage = (bbox: AnchorBBoxJson) => (bbox.w >= 25 && bbox.h >= 20) || bbox.w * bbox.h >= 1000;
-const getSignificantUncaptionedVectorBoxes = (boxes: ReadonlyArray<AnchorBBoxJson>, claimed?: ReadonlySet<number>) =>
+const isHeroPhotoOnTextlessPage = (bbox: Box) => (bbox.w >= 25 && bbox.h >= 20) || bbox.w * bbox.h >= 1000;
+const getSignificantUncaptionedVectorBoxes = (boxes: Boxes, claimed?: ReadonlySet<number>) =>
   boxes.filter((vb, idx) => !claimed?.has(idx) && ((vb.w >= 12 && vb.h >= 10) || vb.w * vb.h >= 180));
 
 function isScannedOrImageSlidePage(
-  pageLines: ReadonlyArray<PositionedPdfLine>,
-  fullImgs: ReadonlyArray<AnchorBBoxJson>,
-  foregroundImgs: ReadonlyArray<AnchorBBoxJson> = [],
+  pageLines: PdfLines,
+  fullImgs: Boxes,
+  foregroundImgs: Boxes = [],
   pageNo = 1,
-  vecBoxes: ReadonlyArray<AnchorBBoxJson> = [],
+  vecBoxes: Boxes = [],
 ): boolean {
   if (fullImgs.length === 0) return false;
   const sub = pageLines.filter((l) => l.text.trim().length > 0 && l.y >= 4.0 && l.y + l.h <= 96.0);
@@ -576,14 +625,15 @@ function isScannedOrImageSlidePage(
   }
   if (hasParaGap || (sorted.length >= 3 && /[.!?。！？]$/.test(firstTrim) && sorted[1]!.fontSize > sorted[0]!.fontSize + 0.35)) return false;
 
-  if (firstIsCap && sorted.length <= 10 && pageChars < 600 && sorted.every((cur, idx) => idx === 0 || (cur.y - (sorted[idx - 1]!.y + sorted[idx - 1]!.h) <= Math.max(2.8, sorted[idx - 1]!.h * 1.6) && Math.abs(cur.fontSize - sorted[0]!.fontSize) <= 0.6 && isCaptionContinuationAligned(sorted[0]!, cur)))) {
+  if (firstIsCap && sorted.length <= 10 && pageChars < 600 && sorted.every((cur, idx) => idx === 0 || (cur.y - (sorted[idx - 1]!.y + sorted[idx - 1]!.h) <= Math.max(2.8, sorted[idx - 1]!.h * 1.6)
+    && Math.abs(cur.fontSize - sorted[0]!.fontSize) <= 0.6 && isCaptionContinuationAligned(sorted[0]!, cur)))) {
     return vecBoxes.length === 0;
   }
   if (sub.filter((l) => l.text.trim().length >= 90).length >= 2) return false;
   return sub.length === 1 || (sub.length <= 3 && pageChars < 100) || pageChars < 90;
 }
 
-function sortPPStructureBlocks(blocks: ReadonlyArray<PPStructureLayoutBlock>): PPStructureLayoutBlock[] {
+function sortPPStructureBlocks(blocks: LayoutBlocks): PPStructureLayoutBlock[] {
   return [...blocks].sort((a, b) => {
     if (a.pageNo !== b.pageNo) return a.pageNo - b.pageNo;
     const aSpan = (a.bbox?.w ?? 0) >= 54, bSpan = (b.bbox?.w ?? 0) >= 54;
@@ -595,23 +645,24 @@ function sortPPStructureBlocks(blocks: ReadonlyArray<PPStructureLayoutBlock>): P
 
 function canContinueCaptionLine(base: PositionedPdfLine, prev: PositionedPdfLine, nxt: PositionedPdfLine, baseFont: number, bodyFont: number, distinctFont: boolean): boolean {
   if (nxt.y - (prev.y + prev.h) > Math.max(2.2, prev.h * 1.45)) return false;
-  if (baseFont > 0 && nxt.fontSize > 0 && (nxt.fontSize > baseFont + 0.45 || (distinctFont && nxt.fontSize >= bodyFont - 0.25) || baseFont - nxt.fontSize > Math.max(0.8, baseFont * 0.12))) return false;
+  if (baseFont > 0 && nxt.fontSize > 0 && (nxt.fontSize > baseFont + 0.45 || (distinctFont && nxt.fontSize >= bodyFont - 0.25)
+    || baseFont - nxt.fontSize > Math.max(0.8, baseFont * 0.12))) return false;
   return isCaptionContinuationAligned(base, nxt);
 }
 
-function makeProseBlock(pageNo: number, sectionTitle: string | null, seq: number, bbox: AnchorBBoxJson | null, rawText: string): PPStructureLayoutBlock {
+function makeProseBlock(pageNo: number, sectionTitle: string | null, seq: number, bbox: Box | null, rawText: string): PPStructureLayoutBlock {
   return { pageNo, kind: 'paragraph', sectionTitle, locator: `Page ${pageNo}${sectionTitle ? ` · ${sectionTitle.slice(0, 48)}` : ''} (§${seq})`, bbox, rawText, structuredPayload: null };
 }
 
-function makeFigureBlock(pageNo: number, sectionTitle: string | null, labelNum: string | number, bbox: AnchorBBoxJson, caption: string, extra?: AnchorStructuredPayloadJson): PPStructureLayoutBlock {
+function makeFigureBlock(pageNo: number, sectionTitle: string | null, labelNum: string | number, bbox: Box, caption: string, extra?: AnchorStructuredPayloadJson): PPStructureLayoutBlock {
   return { pageNo, kind: 'figure', sectionTitle, locator: `Page ${pageNo} · Figure ${labelNum}`, bbox, rawText: caption, structuredPayload: { figureCaption: caption, ...(extra ?? {}) } };
 }
 
 export function extractPPStructureBlocksFromPages(
-  pagesLines: ReadonlyArray<ReadonlyArray<PositionedPdfLine>>,
-  pagesImageBoxes?: ReadonlyArray<ReadonlyArray<AnchorBBoxJson>>,
-  pagesVectorBoxes?: ReadonlyArray<ReadonlyArray<AnchorBBoxJson>>,
-  pagesFullPageImageBoxes?: ReadonlyArray<ReadonlyArray<AnchorBBoxJson>>,
+  pagesLines: ReadonlyArray<PdfLines>,
+  pagesImageBoxes?: ReadonlyArray<Boxes>,
+  pagesVectorBoxes?: ReadonlyArray<Boxes>,
+  pagesFullPageImageBoxes?: ReadonlyArray<Boxes>,
 ): PPStructureLayoutBlock[] {
   const bodyFontMedian = computeCleanBodyFontMedian(pagesLines, pagesImageBoxes, pagesVectorBoxes);
   const structuralBlocks: PPStructureLayoutBlock[] = [];
@@ -634,18 +685,18 @@ export function extractPPStructureBlocksFromPages(
     const consumedChartLabelLines = new Set<PositionedPdfLine>();
     const pageProseEntries: Array<{ block: PPStructureLayoutBlock; lines: PositionedPdfLine[] }> = [];
 
-    const resolveEffectiveCol = (box: AnchorBBoxJson, zone: 'full' | 'left' | 'right'): 'full' | 'left' | 'right' => {
+    const resolveEffectiveCol = (box: Box, zone: 'full' | 'left' | 'right'): 'full' | 'left' | 'right' => {
       if (zone !== 'full') return zone;
       if (box.x + box.w <= 53.5 && box.x < 46 && box.w < 48) return 'left';
       return box.x >= 46.5 && box.w < 48 ? 'right' : 'full';
     };
 
-    const columnCompatible = (box: AnchorBBoxJson, effCol: 'full' | 'left' | 'right') => {
+    const columnCompatible = (box: Box, effCol: 'full' | 'left' | 'right') => {
       if (box.w >= 48) return true;
       return !(effCol === 'left' && box.x >= 49.5) && !(effCol === 'right' && box.x + box.w <= 50.5);
     };
 
-    const hasBarrierLineBetween = (candBox: AnchorBBoxJson, capBox: AnchorBBoxJson, capLines: Set<PositionedPdfLine>, capFontOverride?: number): boolean => {
+    const hasBarrierLineBetween = (candBox: Box, capBox: Box, capLines: Set<PositionedPdfLine>, capFontOverride?: number): boolean => {
       const candAbove = candBox.y + candBox.h <= capBox.y + 4;
       const bandTop = (candAbove ? candBox.y + candBox.h : capBox.y + capBox.h) - 0.4;
       const bandBottom = (candAbove ? capBox.y : candBox.y) + 0.4;
@@ -670,7 +721,8 @@ export function extractPPStructureBlocksFromPages(
       if (bandLines.length <= 2) {
         const candC = candBox.x + candBox.w / 2;
         const dists = bandLines.map((l) => Math.max(0, candAbove ? l.y - (candBox.y + candBox.h) : candBox.y - (l.y + l.h)));
-        const allAxis = bandLines.every((l) => fontOk(l) && l.w <= candBox.w * 0.85 && Math.abs(l.x + l.w / 2 - candC) <= candBox.w * 0.3 && !/[.!?。！？]$/.test(l.text.trim()) && l.text.trim().length <= 65);
+        const allAxis = bandLines.every((l) => fontOk(l) && l.w <= candBox.w * 0.85 && Math.abs(l.x + l.w / 2 - candC) <= candBox.w * 0.3
+          && !/[.!?。！？]$/.test(l.text.trim()) && l.text.trim().length <= 65);
         if (allAxis && Math.min(...dists) <= 5.5 && Math.max(...dists) <= 10.5) return false;
       }
       for (const line of bandLines) {
@@ -680,7 +732,8 @@ export function extractPPStructureBlocksFromPages(
         const stacked = rawPageLines.some((o) => {
           if (o === line || capLines.has(o) || NUMERIC_TICK_RE.test(o.text.trim()) || !o.text.trim()) return false;
           const om = o.y + o.h / 2;
-          return om > bandTop && om < bandBottom && Math.abs(o.y - line.y) >= Math.max(0.9, line.h * 0.55) && xOverlap(lineToBox(o), lineToBox(line)) > 0 && (Math.abs(o.y - (line.y + line.h)) <= 2.4 || Math.abs(line.y - (o.y + o.h)) <= 2.4);
+          return om > bandTop && om < bandBottom && Math.abs(o.y - line.y) >= Math.max(0.9, line.h * 0.55)
+            && xOverlap(lineToBox(o), lineToBox(line)) > 0 && (Math.abs(o.y - (line.y + line.h)) <= 2.4 || Math.abs(line.y - (o.y + o.h)) <= 2.4);
         });
         if (distCand <= 5.5 && cx >= candBox.x - 2 && cx <= candBox.x + candBox.w + 2 && line.w <= candBox.w + 8 && fontOk(line) && !stacked && !/[.!?。！？]$/.test(lt) && lt.length <= 65) continue;
         const distCap = Math.max(0, candAbove ? capBox.y - (line.y + line.h) : line.y - (capBox.y + capBox.h));
@@ -695,10 +748,10 @@ export function extractPPStructureBlocksFromPages(
       ...rawVecBoxes.map((box, idx) => ({ kind: 'vector' as const, idx, box })).filter((c) => !claimedVecIndices.has(c.idx)),
     ];
 
-    const findBestVisualBox = (capBox: AnchorBBoxJson | null, capLines: Set<PositionedPdfLine>, zone: 'full' | 'left' | 'right'): AnchorBBoxJson | null => {
+    const findBestVisualBox = (capBox: Box | null, capLines: Set<PositionedPdfLine>, zone: 'full' | 'left' | 'right'): Box | null => {
       if (!capBox) return null;
       const effCol = resolveEffectiveCol(capBox, zone);
-      let best: { kind: 'image' | 'vector'; idx: number; box: AnchorBBoxJson } | null = null;
+      let best: { kind: 'image' | 'vector'; idx: number; box: Box } | null = null;
       let bestScore = Infinity;
       for (const cand of unclaimedVisuals()) {
         const ib = cand.box;
@@ -709,17 +762,21 @@ export function extractPPStructureBlocksFromPages(
         const vDist = gapAbove >= -6 && gapAbove <= 36 ? Math.max(0, gapAbove) : gapBelow >= -6 && gapBelow <= 32 ? Math.max(0, gapBelow) + 2 : Infinity;
         if (vDist === Infinity || hasBarrierLineBetween(ib, capBox, capLines)) continue;
         const score = vDist + (ho >= 2 ? 0 : ho >= 0 ? 12 : 100) + (cand.kind === 'image' ? 0 : 0.25);
-        if (score < bestScore) { bestScore = score; best = cand; }
+        if (score < bestScore) {
+          bestScore = score;
+          best = cand;
+        }
       }
       if (!best) return null;
       (best.kind === 'image' ? claimedImgIndices : claimedVecIndices).add(best.idx);
       return best.box;
     };
 
-    const inferFigureBoxFromWhitespace = (capBox: AnchorBBoxJson, capLines: Set<PositionedPdfLine>, zone: 'full' | 'left' | 'right'): AnchorBBoxJson | null => {
+    const inferFigureBoxFromWhitespace = (capBox: Box, capLines: Set<PositionedPdfLine>, zone: 'full' | 'left' | 'right'): Box | null => {
       const narrowCentered = zone === 'full' && capBox.x > 18 && capBox.x + capBox.w < 82;
       const estL = zone === 'left' ? Math.max(4, Math.min(capBox.x, 8)) : zone === 'right' ? Math.max(50, Math.min(capBox.x, 53)) : narrowCentered ? 8 : Math.max(4, capBox.x);
-      const estR = zone === 'left' ? Math.min(49, Math.max(capBox.x + capBox.w, 46)) : zone === 'right' ? Math.min(96, Math.max(capBox.x + capBox.w, 92)) : narrowCentered ? 92 : Math.min(96, Math.max(capBox.x + capBox.w, estL + Math.max(capBox.w, 48)));
+      const estR = zone === 'left' ? Math.min(49, Math.max(capBox.x + capBox.w, 46)) : zone === 'right' ? Math.min(96,
+        Math.max(capBox.x + capBox.w, 92)) : narrowCentered ? 92 : Math.min(96, Math.max(capBox.x + capBox.w, estL + Math.max(capBox.w, 48)));
       const estW = Math.max(12, estR - estL);
       const capBot = capBox.y + capBox.h;
       let nearAbove: number | null = null, nearBelow: number | null = null;
@@ -773,7 +830,12 @@ export function extractPPStructureBlocksFromPages(
       for (let idx = 0; idx < zLines.length;) {
         const ln = zLines[idx]!;
         const trimmed = ln.text.trim();
-        if (REFERENCES_HEADING_RE.test(trimmed)) { flushProse(); reachedReferences = true; idx += 1; continue; }
+        if (REFERENCES_HEADING_RE.test(trimmed)) {
+          flushProse();
+          reachedReferences = true;
+          idx += 1;
+          continue;
+        }
 
         const tableHit = matchAcademicCaptionLine('table', ln, zLines[idx + 1]);
         if (tableHit) {
@@ -782,16 +844,19 @@ export function extractPPStructureBlocksFromPages(
           const capLines: PositionedPdfLine[] = [ln];
           idx += 1;
           if (tableHit.consumesNextLineAsTitle && idx < zLines.length) capLines.push(zLines[idx++]!);
-          if (idx < zLines.length && zLines[idx]!.y - (capLines.at(-1)!.y + capLines.at(-1)!.h) < 1.6 && zLines[idx]!.spans.length <= 2 && !matchAcademicCaptionLine('table', zLines[idx]!, zLines[idx + 1])) {
+          if (idx < zLines.length && zLines[idx]!.y - (capLines.at(-1)!.y + capLines.at(-1)!.h) < 1.6 && zLines[idx]!.spans.length <= 2
+            && !matchAcademicCaptionLine('table', zLines[idx]!, zLines[idx + 1])) {
             capLines.push(zLines[idx++]!);
           }
           const gridLines: PositionedPdfLine[] = [];
           while (idx < zLines.length && gridLines.length < 44) {
             const cand = zLines[idx]!, nextCand = zLines[idx + 1];
             const prevY = (gridLines.at(-1) ?? capLines.at(-1)!).y + (gridLines.at(-1) ?? capLines.at(-1)!).h;
-            if (cand.y - prevY > 7.5 || matchAcademicCaptionLine('figure', cand, nextCand) || matchAcademicCaptionLine('table', cand, nextCand) || isLikelyHeadingLine(cand, bodyFontMedian) || isLikelyDisplayFormulaLine(cand)) break;
+            if (cand.y - prevY > 7.5 || matchAcademicCaptionLine('figure', cand, nextCand) || matchAcademicCaptionLine('table', cand, nextCand)
+              || isLikelyHeadingLine(cand, bodyFontMedian) || isLikelyDisplayFormulaLine(cand)) break;
             if (cand.spans.length === 1 && nextCand && isLikelyDisplayFormulaLine(nextCand) && nextCand.y - (cand.y + cand.h) < 2.3) break;
-            const consecProse = cand.spans.length === 1 && cand.w > 38 && cand.text.length > 78 && Boolean(nextCand && nextCand.spans.length === 1 && nextCand.w > 36 && nextCand.text.length > 65 && nextCand.y - (cand.y + cand.h) < 2.2);
+            const consecProse = cand.spans.length === 1 && cand.w > 38 && cand.text.length > 78 && Boolean(nextCand
+              && nextCand.spans.length === 1 && nextCand.w > 36 && nextCand.text.length > 65 && nextCand.y - (cand.y + cand.h) < 2.2);
             const longSent = cand.spans.length === 1 && cand.w > 44 && cand.text.length > 105 && /[.!?]$/.test(cand.text.trim());
             if (gridLines.length >= 2 && (consecProse || longSent)) break;
             gridLines.push(cand);
@@ -837,7 +902,8 @@ export function extractPPStructureBlocksFromPages(
           if (!hasDirectAbove) {
             for (let pi = idx; pi < zLines.length && candTop.length < 6; pi++) {
               const nxt = zLines[pi]!, prev = candTop.at(-1)!;
-              if (!canContinueCaptionLine(figLines[0]!, prev, nxt, baseFont, bodyFontMedian, false) || matchAcademicCaptionLine('table', nxt, zLines[pi + 1]) || matchAcademicCaptionLine('figure', nxt, zLines[pi + 1]) || isLikelyHeadingLine(nxt, bodyFontMedian)) break;
+              if (!canContinueCaptionLine(figLines[0]!, prev, nxt, baseFont, bodyFontMedian, false) || matchAcademicCaptionLine('table', nxt, zLines[pi + 1])
+                || matchAcademicCaptionLine('figure', nxt, zLines[pi + 1]) || isLikelyHeadingLine(nxt, bodyFontMedian)) break;
               candTop.push(nxt);
             }
           }
@@ -849,7 +915,9 @@ export function extractPPStructureBlocksFromPages(
             while (idx < zLines.length && figLines.length < 6) {
               const nxt = zLines[idx]!, prev = figLines.at(-1)!;
               const prevEnded = /[.!?。！？]$/.test(prev.text.trim());
-              if (!canContinueCaptionLine(figLines[0]!, prev, nxt, baseFont, bodyFontMedian, distinctFont) || matchAcademicCaptionLine('table', nxt, zLines[idx + 1]) || matchAcademicCaptionLine('figure', nxt, zLines[idx + 1]) || isLikelyHeadingLine(nxt, bodyFontMedian)) break;
+              if (!canContinueCaptionLine(figLines[0]!, prev, nxt, baseFont, bodyFontMedian, distinctFont)
+                || matchAcademicCaptionLine('table', nxt, zLines[idx + 1]) || matchAcademicCaptionLine('figure', nxt, zLines[idx + 1])
+                || isLikelyHeadingLine(nxt, bodyFontMedian)) break;
               if (prevEnded && !distinctFont) break;
               if (!prevEnded) {
                 const nxtNext = zLines[idx + 1];
@@ -857,7 +925,9 @@ export function extractPPStructureBlocksFromPages(
                 const multiLine = Boolean(nxtNext && nxtGap <= Math.max(2.2, nxt.h * 1.45) && nxtNext.w >= nxt.w * 0.65 && (nxt.w >= 24 || nxtNext.w >= 24));
                 const endsSoon = zLines.slice(idx, idx + 4).some((l) => /[.!?。！？]$/.test(l.text.trim()));
                 const paraJump = Boolean(nxtNext && nxt.y - (prev.y + prev.h) > nxtGap + 0.15);
-                if (!DANGLING_CAP_TAIL_RE.test(prev.text.trim()) && !/^[a-z]/.test(nxt.text.trim()) && ((hasDirectAbove && figLines.length === 1 && nxt.w > prev.w + 4) || (hasDirectAbove && multiLine && endsSoon) || (paraJump && (multiLine || endsSoon)))) break;
+                if (!DANGLING_CAP_TAIL_RE.test(prev.text.trim()) && !/^[a-z]/.test(nxt.text.trim()) && ((hasDirectAbove
+                  && figLines.length === 1 && nxt.w > prev.w + 4) || (hasDirectAbove && multiLine && endsSoon)
+                  || (paraJump && (multiLine || endsSoon)))) break;
               }
               if (prevEnded && distinctFont && nxt.w > prev.w + 8 && zLines[idx + 1] && zLines[idx + 1]!.w > prev.w + 8) break;
               figLines.push(nxt);
@@ -870,7 +940,10 @@ export function extractPPStructureBlocksFromPages(
           const paired = findBestVisualBox(capBox, capSet, zone.zone);
           const box = paired ? unionBBox([paired, capBox]) : (capBox ? inferFigureBoxFromWhitespace(capBox, capSet, resolveEffectiveCol(capBox, zone.zone)) : null);
           if (!box) {
-            if (!reachedReferences && caption.length >= 20) { sectionParaSeq += 1; proseBlocks.push(makeProseBlock(pageNo, activeSection, sectionParaSeq, capBox, caption)); }
+            if (!reachedReferences && caption.length >= 20) {
+              sectionParaSeq += 1;
+              proseBlocks.push(makeProseBlock(pageNo, activeSection, sectionParaSeq, capBox, caption));
+            }
           } else if (!isPage1CoverOrLogoFigure(pageNo, box, caption, true)) {
             if (paired && capBox) {
               const candAbove = paired.y + paired.h <= capBox.y + 4;
@@ -881,7 +954,8 @@ export function extractPPStructureBlocksFromPages(
               const candC = paired.x + paired.w / 2;
               const isInside = (l: PositionedPdfLine) => l.x >= paired.x - 0.1 && l.x + l.w <= paired.x + paired.w + 0.1 && l.y >= paired.y - 0.1 && l.y + l.h <= paired.y + paired.h + 0.1;
               const protectedInt = new Set<PositionedPdfLine>();
-              for (const grp of buildLogicalProseLineGroups(rawPageLines.filter((il) => !capSet.has(il) && il.text.trim() && !IS_CAPTION_LINE(il.text.trim()) && !isLikelyHeadingLine(il, bodyFontMedian) && isInside(il)), [paired])) {
+              for (const grp of buildLogicalProseLineGroups(rawPageLines.filter((il) => !capSet.has(il) && il.text.trim()
+                && !IS_CAPTION_LINE(il.text.trim()) && !isLikelyHeadingLine(il, bodyFontMedian) && isInside(il)), [paired])) {
                 const joined = joinPdfProseStrings(grp.map((l) => l.text)).trim();
                 const gb = unionBBox(grp.map(lineToBox));
                 const centered = Boolean(gb && Math.abs(gb.x + gb.w * 0.5 - candC) <= paired.w * 0.25);
@@ -892,13 +966,18 @@ export function extractPPStructureBlocksFromPages(
               for (const cl of rawPageLines) {
                 const ct = cl.text.trim();
                 if (capSet.has(cl) || !ct || IS_CAPTION_LINE(ct) || isLikelyHeadingLine(cl, bodyFontMedian)) continue;
-                if (isInside(cl)) { if (!protectedInt.has(cl)) consumedChartLabelLines.add(cl); continue; }
+                if (isInside(cl)) {
+                  if (!protectedInt.has(cl)) consumedChartLabelLines.add(cl);
+                  continue;
+                }
                 if (bandBottom <= bandTop + 1.0) continue;
                 const midY = cl.y + cl.h / 2;
                 if (midY <= bandTop || midY >= bandBottom || Math.min(spanR, cl.x + cl.w) - Math.max(spanL, cl.x) < minOv) continue;
                 const fontOk = (bodyFontMedian > 0 && cl.fontSize > 0 && cl.fontSize < bodyFontMedian * 0.96) || (baseFont > 0 && cl.fontSize > 0 && cl.fontSize <= baseFont + 0.35);
                 const dist = Math.max(0, candAbove ? cl.y - (paired.y + paired.h) : paired.y - (cl.y + cl.h));
-                if (NUMERIC_TICK_RE.test(ct) || isCategoricalTickRow(cl, [paired], baseFont) || (fontOk && cl.w <= paired.w * 0.85 && Math.abs(cl.x + cl.w / 2 - candC) <= paired.w * 0.3 && !/[.!?。！？]$/.test(ct) && ct.length <= 65 && dist <= 10.5)) {
+                if (NUMERIC_TICK_RE.test(ct) || isCategoricalTickRow(cl, [paired], baseFont) || (fontOk && cl.w <= paired.w * 0.85
+                  && Math.abs(cl.x + cl.w / 2 - candC) <= paired.w * 0.3 && !/[.!?。！？]$/.test(ct) && ct.length <= 65
+                  && dist <= 10.5)) {
                   consumedChartLabelLines.add(cl);
                 }
               }
@@ -933,7 +1012,12 @@ export function extractPPStructureBlocksFromPages(
           const eqLabel = formulaHit.eqNo ? `(${formulaHit.eqNo})` : `#${formulaSeq}`;
           const rawBox = unionBBox(eqLines.map(lineToBox));
           const box = rawBox && rawBox.h < 3.6 ? normalizeBBox0To100({ x: Math.max(0, rawBox.x - 1), y: Math.max(0, rawBox.y - 1.6), w: Math.min(100, rawBox.w + 2), h: rawBox.h + 3.2 }) : rawBox;
-          structuralBlocks.push({ pageNo, kind: 'formula', sectionTitle: activeSection, locator: `Page ${pageNo} · Formula ${eqLabel}`, bbox: box, rawText: activeSection ? `[${activeSection}] Equation ${eqLabel}: ${latexRaw}` : `Equation ${eqLabel}: ${latexRaw}`, structuredPayload: { latex: latexRaw, displayMode: true } });
+          structuralBlocks.push({
+            pageNo, kind: 'formula', sectionTitle: activeSection,
+            locator: `Page ${pageNo} · Formula ${eqLabel}`, bbox: box,
+            rawText: activeSection ? `[${activeSection}] Equation ${eqLabel}: ${latexRaw}` : `Equation ${eqLabel}: ${latexRaw}`,
+            structuredPayload: { latex: latexRaw, displayMode: true },
+          });
           continue;
         }
 
@@ -944,7 +1028,12 @@ export function extractPPStructureBlocksFromPages(
           const fnLines = [ln];
           idx += 1;
           while (idx < zLines.length && fnLines.length < 4 && zLines[idx]!.y >= 82 && zLines[idx]!.fontSize <= bodyFontMedian * 0.94) fnLines.push(zLines[idx++]!);
-          structuralBlocks.push({ pageNo, kind: 'footnote', sectionTitle: activeSection, locator: `Page ${pageNo} · Footnote ${marker}`, bbox: unionBBox(fnLines.map(lineToBox)), rawText: fnLines.map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim(), structuredPayload: { footnoteMarker: marker } });
+          structuralBlocks.push({
+            pageNo, kind: 'footnote', sectionTitle: activeSection,
+            locator: `Page ${pageNo} · Footnote ${marker}`, bbox: unionBBox(fnLines.map(lineToBox)),
+            rawText: fnLines.map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim(),
+            structuredPayload: { footnoteMarker: marker },
+          });
           continue;
         }
 
@@ -974,7 +1063,10 @@ export function extractPPStructureBlocksFromPages(
         const rem = entry.lines.filter((l) => !consumedChartLabelLines.has(l));
         if (rem.length === entry.lines.length) continue;
         const joined = joinPdfProseStrings(rem.map((l) => l.text));
-        if (rem.length === 0 || joined.length < (/[\u4E00-\u9FFF]/.test(joined) ? 24 : 50)) { dropSet.add(entry.block); continue; }
+        if (rem.length === 0 || joined.length < (/[\u4E00-\u9FFF]/.test(joined) ? 24 : 50)) {
+          dropSet.add(entry.block);
+          continue;
+        }
         entry.block.rawText = joined;
         entry.block.bbox = unionBBox(rem.map(lineToBox));
       }
@@ -1031,9 +1123,10 @@ export function extractPPStructureBlocksFromPages(
 
 type Matrix2D = [number, number, number, number, number, number];
 type Point2D = [number, number];
+type Poly = ReadonlyArray<Point2D>;
 type BoxBounds = { x0: number; y0: number; x1: number; y1: number };
 
-const VIEWPORT_POLY: ReadonlyArray<Point2D> = [[0, 0], [100, 0], [100, 100], [0, 100]];
+const VIEWPORT_POLY: Poly = [[0, 0], [100, 0], [100, 100], [0, 100]];
 
 const multiplyMatrix2D = (m1: Matrix2D, m2: Matrix2D): Matrix2D => [
   m1[0] * m2[0] + m1[2] * m2[1],
@@ -1056,7 +1149,11 @@ function createUnionFind(n: number) {
   const find = (x: number): number => {
     let r = x;
     while (parent[r] !== r) r = parent[r]!;
-    while (parent[x] !== r) { const nxt = parent[x]!; parent[x] = r; x = nxt; }
+    while (parent[x] !== r) {
+      const nxt = parent[x]!;
+      parent[x] = r;
+      x = nxt;
+    }
     return r;
   };
   const unite = (a: number, b: number) => {
@@ -1066,7 +1163,7 @@ function createUnionFind(n: number) {
   return { find, unite };
 }
 
-function rawPolyBBox(poly: ReadonlyArray<Point2D>): BoxBounds {
+function rawPolyBBox(poly: Poly): BoxBounds {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const [px, py] of poly) {
     if (px < x0) x0 = px;
@@ -1077,13 +1174,13 @@ function rawPolyBBox(poly: ReadonlyArray<Point2D>): BoxBounds {
   return { x0, y0, x1, y1 };
 }
 
-function boundsToNormalizedBBox(b: BoxBounds): AnchorBBoxJson | null {
+function boundsToNormalizedBBox(b: BoxBounds): Box | null {
   return Number.isFinite(b.x0) && b.x1 > b.x0 && b.y1 > b.y0
     ? normalizeBBox0To100({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 })
     : null;
 }
 
-function polygonSignedArea(poly: ReadonlyArray<Point2D>): number {
+function polygonSignedArea(poly: Poly): number {
   let sum = 0;
   for (let i = 0; i < poly.length; i++) {
     const [x1, y1] = poly[i]!;
@@ -1093,12 +1190,12 @@ function polygonSignedArea(poly: ReadonlyArray<Point2D>): number {
   return sum / 2;
 }
 
-function ensureCcwPolygon(poly: ReadonlyArray<Point2D>): Point2D[] {
+function ensureCcwPolygon(poly: Poly): Point2D[] {
   const copy = poly.map((p): Point2D => [p[0], p[1]]);
   return polygonSignedArea(copy) < 0 ? copy.reverse() : copy;
 }
 
-function clipPolygonByEdge(subject: ReadonlyArray<Point2D>, edgeA: Point2D, edgeB: Point2D): Point2D[] {
+function clipPolygonByEdge(subject: Poly, edgeA: Point2D, edgeB: Point2D): Point2D[] {
   const out: Point2D[] = [];
   if (subject.length === 0) return out;
   const ex = edgeB[0] - edgeA[0], ey = edgeB[1] - edgeA[1];
@@ -1112,13 +1209,16 @@ function clipPolygonByEdge(subject: ReadonlyArray<Point2D>, edgeA: Point2D, edge
   for (let i = 0; i < subject.length; i++) {
     const curr = subject[i]!, prev = subject[(i + subject.length - 1) % subject.length]!;
     const currIn = isInside(curr), prevIn = isInside(prev);
-    if (currIn) { if (!prevIn) out.push(intersect(prev, curr)); out.push(curr); }
+    if (currIn) {
+      if (!prevIn) out.push(intersect(prev, curr));
+      out.push(curr);
+    }
     else if (prevIn) out.push(intersect(prev, curr));
   }
   return out;
 }
 
-function intersectConvexPolygons(subject: ReadonlyArray<Point2D>, clip: ReadonlyArray<Point2D>): Point2D[] {
+function intersectConvexPolygons(subject: Poly, clip: Poly): Point2D[] {
   let output = ensureCcwPolygon(subject);
   const ccwClip = ensureCcwPolygon(clip);
   for (let i = 0; i < ccwClip.length && output.length > 0; i++) {
@@ -1127,7 +1227,7 @@ function intersectConvexPolygons(subject: ReadonlyArray<Point2D>, clip: Readonly
   return output;
 }
 
-function intersectPolySets(a: ReadonlyArray<ReadonlyArray<Point2D>>, b: ReadonlyArray<ReadonlyArray<Point2D>>): Point2D[][] {
+function intersectPolySets(a: ReadonlyArray<Poly>, b: ReadonlyArray<Poly>): Point2D[][] {
   const out: Point2D[][] = [];
   for (const pa of a) {
     for (const pb of b) {
@@ -1145,10 +1245,10 @@ function rectToViewportPolygon(x0: number, y0: number, x1: number, y1: number, c
   return ensureCcwPolygon(rawPts.map(([cx, cy]): Point2D => [(cx / pageW) * 100, (cy / pageH) * 100]));
 }
 
-const polygonToNormalizedBBox = (poly: ReadonlyArray<Point2D>): AnchorBBoxJson | null =>
+const polygonToNormalizedBBox = (poly: Poly): Box | null =>
   poly.length < 3 || Math.abs(polygonSignedArea(poly)) <= 1e-4 ? null : boundsToNormalizedBBox(rawPolyBBox(poly));
 
-const intersectBBox = (a: AnchorBBoxJson, b: AnchorBBoxJson): AnchorBBoxJson | null => {
+const intersectBBox = (a: Box, b: Box): Box | null => {
   const x0 = Math.max(a.x, b.x), y0 = Math.max(a.y, b.y), x1 = Math.min(a.x + a.w, b.x + b.w), y1 = Math.min(a.y + a.h, b.y + b.h);
   return x1 > x0 && y1 > y0 ? normalizeBBox0To100({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) : null;
 };
@@ -1162,7 +1262,7 @@ function segmentsProperlyOrTouchIntersect(a1: Point2D, a2: Point2D, b1: Point2D,
   return (Math.abs(d1) <= 1e-6 && onSeg(a1, a2, b1)) || (Math.abs(d2) <= 1e-6 && onSeg(a1, a2, b2)) || (Math.abs(d3) <= 1e-6 && onSeg(b1, b2, a1)) || (Math.abs(d4) <= 1e-6 && onSeg(b1, b2, a2));
 }
 
-function isConvexPolygon(poly: ReadonlyArray<Point2D>): boolean {
+function isConvexPolygon(poly: Poly): boolean {
   if (poly.length < 3) return false;
   let sign = 0, totalTurn = 0;
   for (let i = 0; i < poly.length; i++) {
@@ -1186,14 +1286,17 @@ function isConvexPolygon(poly: ReadonlyArray<Point2D>): boolean {
   return true;
 }
 
-function asAxisAlignedRect(poly: ReadonlyArray<Point2D>): (BoxBounds & { dir: 1 | -1 }) | null {
+function asAxisAlignedRect(poly: Poly): (BoxBounds & { dir: 1 | -1 }) | null {
   const n = poly.length === 5 && Math.hypot(poly[0]![0] - poly[4]![0], poly[0]![1] - poly[4]![1]) <= 1e-4 ? 4 : poly.length;
   if (n !== 4) return null;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = 0; i < 4; i++) {
     const a = poly[i]!, b = poly[(i + 1) % 4]!;
     if (Math.abs(a[1] - b[1]) > 1e-4 && Math.abs(a[0] - b[0]) > 1e-4) return null;
-    if (a[0] < x0) x0 = a[0]; if (a[0] > x1) x1 = a[0]; if (a[1] < y0) y0 = a[1]; if (a[1] > y1) y1 = a[1];
+    if (a[0] < x0) x0 = a[0];
+    if (a[0] > x1) x1 = a[0];
+    if (a[1] < y0) y0 = a[1];
+    if (a[1] > y1) y1 = a[1];
   }
   const area = polygonSignedArea(poly.slice(0, 4));
   return x1 - x0 > 1e-4 && y1 - y0 > 1e-4 && Math.abs(area) > 1e-6 ? { x0, y0, x1, y1, dir: area > 0 ? 1 : -1 } : null;
@@ -1201,7 +1304,8 @@ function asAxisAlignedRect(poly: ReadonlyArray<Point2D>): (BoxBounds & { dir: 1 
 
 function pushMapList<K, V>(map: Map<K, V[]>, key: K, val: V): void {
   const list = map.get(key);
-  if (list) list.push(val); else map.set(key, [val]);
+  if (list) list.push(val);
+  else map.set(key, [val]);
 }
 
 function sortedPositiveGaps(starts: ReadonlyArray<number>, ends: ReadonlyArray<number>, maxGap: number): number[] {
@@ -1223,7 +1327,7 @@ function bucketSortedItems<T>(sorted: ReadonlyArray<T>, coord: (item: T) => numb
   return buckets;
 }
 
-function sweepBoxesByGap(boxes: ReadonlyArray<AnchorBBoxJson>, gapX: number, gapY: number): number[][] {
+function sweepBoxesByGap(boxes: Boxes, gapX: number, gapY: number): number[][] {
   const n = boxes.length;
   const uf = createUnionFind(n);
   const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => boxes[a]!.x - boxes[b]!.x || boxes[a]!.y - boxes[b]!.y || a - b);
@@ -1232,7 +1336,10 @@ function sweepBoxesByGap(boxes: ReadonlyArray<AnchorBBoxJson>, gapX: number, gap
     const cur = boxes[idx]!;
     for (let k = active.length - 1; k >= 0; k--) {
       const oIdx = active[k]!, o = boxes[oIdx]!;
-      if (cur.x - (o.x + o.w) > gapX) { active.splice(k, 1); continue; }
+      if (cur.x - (o.x + o.w) > gapX) {
+        active.splice(k, 1);
+        continue;
+      }
       if (Math.max(0, cur.y - (o.y + o.h), o.y - (cur.y + cur.h)) <= gapY) uf.unite(idx, oIdx);
     }
     active.push(idx);
@@ -1242,11 +1349,11 @@ function sweepBoxesByGap(boxes: ReadonlyArray<AnchorBBoxJson>, gapX: number, gap
   return Array.from(comps.values());
 }
 
-function groupBoxesByConnectivity(boxes: ReadonlyArray<AnchorBBoxJson>, gapTol = 0.4): AnchorBBoxJson[] {
+function groupBoxesByConnectivity(boxes: Boxes, gapTol = 0.4): Box[] {
   if (boxes.length <= 1) return [...boxes];
   return sweepBoxesByGap(boxes, gapTol, gapTol)
     .map((idxs) => unionBBox(idxs.map((i) => boxes[i]!)))
-    .filter((b): b is AnchorBBoxJson => b !== null);
+    .filter((b): b is Box => b !== null);
 }
 
 function sampleCubicBezier(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, steps: number): Point2D[] {
@@ -1270,7 +1377,7 @@ function sampleQuadBezier(p0: Point2D, c: Point2D, p: Point2D, steps: number): P
   return pts;
 }
 
-function hasNonZeroExtentAndNonCollinear(poly: ReadonlyArray<Point2D>): boolean {
+function hasNonZeroExtentAndNonCollinear(poly: Poly): boolean {
   if (poly.length < 3) return false;
   const bb = rawPolyBBox(poly);
   if (bb.x1 - bb.x0 <= 1e-4 || bb.y1 - bb.y0 <= 1e-4) return false;
@@ -1334,7 +1441,7 @@ interface StrokeStyleOptions {
   dashPhase?: number;
 }
 
-function applyDashPatternToSubpath(pts: ReadonlyArray<Point2D>, closed: boolean, dashArray: ReadonlyArray<number>, dashPhase: number, lineCap = 0): Point2D[][] {
+function applyDashPatternToSubpath(pts: Poly, closed: boolean, dashArray: ReadonlyArray<number>, dashPhase: number, lineCap = 0): Point2D[][] {
   if (pts.length < 2 || dashArray.length === 0) return [];
   const valid = dashArray.filter((v) => Number.isFinite(v) && v >= 0);
   if (valid.length === 0) return [];
@@ -1342,20 +1449,34 @@ function applyDashPatternToSubpath(pts: ReadonlyArray<Point2D>, closed: boolean,
   const period = pattern.reduce((a, b) => a + b, 0);
   if (period <= 1e-6) return [];
 
-  const advance = () => { patIdx = (patIdx + 1) % pattern.length; rem = pattern[patIdx]!; isOn = !isOn; };
+  const advance = () => {
+    patIdx = (patIdx + 1) % pattern.length;
+    rem = pattern[patIdx]!;
+    isOn = !isOn;
+  };
   let phase = ((dashPhase % period) + period) % period, patIdx = 0, rem = pattern[0]!, isOn = true;
   while (phase > 1e-9) {
-    if (phase < rem) { rem -= phase; phase = 0; }
-    else { phase -= rem; advance(); }
+    if (phase < rem) {
+      rem -= phase;
+      phase = 0;
+    }
+    else {
+      phase -= rem;
+      advance();
+    }
   }
   const out: Point2D[][] = [];
   let lastDot: Point2D | null = null;
   const emitDot = (pt: Point2D) => {
     if ((lineCap !== 1 && lineCap !== 2) || (lastDot && Math.hypot(pt[0] - lastDot[0], pt[1] - lastDot[1]) <= 1e-5)) return;
-    lastDot = pt; out.push([pt]);
+    lastDot = pt;
+    out.push([pt]);
   };
   const consumeZeros = (pt: Point2D) => {
-    for (let g = 0; rem <= 1e-9 && g < pattern.length; g++) { if (isOn) emitDot(pt); advance(); }
+    for (let g = 0; rem <= 1e-9 && g < pattern.length; g++) {
+      if (isOn) emitDot(pt);
+      advance();
+    }
   };
   let activeDash: Point2D[] | null = isOn && rem > 1e-9 ? [pts[0]!] : null;
   const segCount = closed ? pts.length : pts.length - 1;
@@ -1376,9 +1497,13 @@ function applyDashPatternToSubpath(pts: ReadonlyArray<Point2D>, closed: boolean,
         if (!activeDash) activeDash = [[a[0] + dx * (dist / segLen), a[1] + dy * (dist / segLen)]];
         activeDash.push(pEnd);
       }
-      dist += step; rem -= step;
+      dist += step;
+      rem -= step;
       if (rem <= 1e-9) {
-        if (isOn && activeDash && activeDash.length >= 2) { out.push(activeDash); activeDash = null; }
+        if (isOn && activeDash && activeDash.length >= 2) {
+          out.push(activeDash);
+          activeDash = null;
+        }
         advance();
         consumeZeros(pEnd);
       }
@@ -1397,12 +1522,37 @@ function parseConstructPathStrokeSubpathGroupsToViewportPolys(
   const lineCap = style.lineCap ?? 0, lineJoin = style.lineJoin ?? 0, miterLimit = Math.max(1, style.miterLimit ?? 10);
   const combined = multiplyMatrix2D(vpTransform, ctm);
   const [linA, linB, linC, linD] = combined;
-  const toPctPt = (ux: number, uy: number): Point2D => { const [px, py] = applyMatrix2D(combined, ux, uy); return [(px / pageW) * 100, (py / pageH) * 100]; };
+  const toPctPt = (ux: number, uy: number): Point2D => {
+    const [px, py] = applyMatrix2D(combined, ux, uy);
+    return [(px / pageW) * 100, (py / pageH) * 100];
+  };
   const getDotBasis = () => {
     let ux = linA * halfWidthUser, uy = linB * halfWidthUser, vx = linC * halfWidthUser, vy = linD * halfWidthUser;
     const ul = Math.hypot(ux, uy), vl = Math.hypot(vx, vy);
-    if (ul < 0.5) { if (ul > 1e-6) { ux *= 0.5 / ul; uy *= 0.5 / ul; } else if (vl > 1e-6) { ux = (-vy / vl) * 0.5; uy = (vx / vl) * 0.5; } else { ux = 0.5; uy = 0; } }
-    if (vl < 0.5) { if (vl > 1e-6) { vx *= 0.5 / vl; vy *= 0.5 / vl; } else if (ul > 1e-6) { vx = (-uy / ul) * 0.5; vy = (ux / ul) * 0.5; } else { vx = 0; vy = 0.5; } }
+    if (ul < 0.5) {
+      if (ul > 1e-6) {
+        ux *= 0.5 / ul;
+        uy *= 0.5 / ul;
+      } else if (vl > 1e-6) {
+        ux = (-vy / vl) * 0.5;
+        uy = (vx / vl) * 0.5;
+      } else {
+        ux = 0.5;
+        uy = 0;
+      }
+    }
+    if (vl < 0.5) {
+      if (vl > 1e-6) {
+        vx *= 0.5 / vl;
+        vy *= 0.5 / vl;
+      } else if (ul > 1e-6) {
+        vx = (-uy / ul) * 0.5;
+        vy = (ux / ul) * 0.5;
+      } else {
+        vx = 0;
+        vy = 0.5;
+      }
+    }
     return { ux, uy, vx, vy };
   };
   let activeSegPolys: Point2D[][] = [];
@@ -1431,7 +1581,8 @@ function parseConstructPathStrokeSubpathGroupsToViewportPolys(
     if (Math.hypot(ox, oy) < 0.5) {
       const plen = Math.hypot(pbx - pax, pby - pay);
       if (plen <= 1e-6) return;
-      ox = (-(pby - pay) / plen) * 0.5; oy = ((pbx - pax) / plen) * 0.5;
+      ox = (-(pby - pay) / plen) * 0.5;
+      oy = ((pbx - pax) / plen) * 0.5;
     }
     activeSegPolys.push(ensureCcwPolygon([
       [((pax + ox) / pageW) * 100, ((pay + oy) / pageH) * 100], [((pbx + ox) / pageW) * 100, ((pby + oy) / pageH) * 100],
@@ -1445,7 +1596,10 @@ function parseConstructPathStrokeSubpathGroupsToViewportPolys(
     const u1x = (p1[0] - p0[0]) / l1, u1y = (p1[1] - p0[1]) / l1, u2x = (p2[0] - p1[0]) / l2, u2y = (p2[1] - p1[1]) / l2;
     const cross = u1x * u2y - u1y * u2x;
     if (Math.abs(cross) <= 1e-5) return;
-    if (lineJoin === 1) { addDisc(p1[0], p1[1]); return; }
+    if (lineJoin === 1) {
+      addDisc(p1[0], p1[1]);
+      return;
+    }
     const sign = cross > 0 ? -1 : 1;
     const q1: Point2D = [p1[0] - u1y * sign * halfWidthUser, p1[1] + u1x * sign * halfWidthUser];
     const q2: Point2D = [p1[0] - u2y * sign * halfWidthUser, p1[1] + u2x * sign * halfWidthUser];
@@ -1471,16 +1625,24 @@ function parseConstructPathStrokeSubpathGroupsToViewportPolys(
       if (origSub.closed && dedup.length >= 2 && Math.hypot(dedup[0]![0] - dedup.at(-1)![0], dedup[0]![1] - dedup.at(-1)![1]) <= 1e-6) dedup.pop();
       if (dedup.length <= 1) continue;
       activeSegPolys = [];
-      const expanded = hasDash ? applyDashPatternToSubpath(dedup, origSub.closed, style.dashArray!, style.dashPhase ?? 0, lineCap).map((pts) => ({ pts, closed: false })) : [{ pts: dedup, closed: origSub.closed }];
+      const expanded = hasDash ? applyDashPatternToSubpath(dedup, origSub.closed, style.dashArray!, style.dashPhase ?? 0,
+        lineCap).map((pts) => ({ pts, closed: false })) : [{ pts: dedup, closed: origSub.closed }];
       for (const sub of expanded) {
         const { pts, closed } = sub;
-        if (pts.length === 1) { if (lineCap === 1) addDisc(pts[0]![0], pts[0]![1]); else if (lineCap === 2) addSquareDot(pts[0]![0], pts[0]![1]); continue; }
+        if (pts.length === 1) {
+          if (lineCap === 1) addDisc(pts[0]![0], pts[0]![1]);
+          else if (lineCap === 2) addSquareDot(pts[0]![0], pts[0]![1]);
+          continue;
+        }
         const segCount = closed ? pts.length : pts.length - 1;
         for (let s = 0; s < segCount; s++) {
           const a = pts[s]!, b = pts[(s + 1) % pts.length]!;
           addQuad(a[0], a[1], b[0], b[1], !closed && s === 0 && lineCap === 2, !closed && s === segCount - 1 && lineCap === 2);
         }
-        if (!closed && lineCap === 1) { addDisc(pts[0]![0], pts[0]![1]); addDisc(pts.at(-1)![0], pts.at(-1)![1]); }
+        if (!closed && lineCap === 1) {
+          addDisc(pts[0]![0], pts[0]![1]);
+          addDisc(pts.at(-1)![0], pts.at(-1)![1]);
+        }
         if (pts.length >= 3) {
           const startK = closed ? 0 : 1, endK = closed ? pts.length : pts.length - 1;
           for (let k = startK; k < endK; k++) addJoin(pts[(k - 1 + pts.length) % pts.length]!, pts[k]!, pts[(k + 1) % pts.length]!);
@@ -1495,7 +1657,10 @@ function parseConstructPathStrokeSubpathGroupsToViewportPolys(
 function parseConstructPathSubpathsToViewportPolygons(rawSubpaths: unknown, ctm: Matrix2D, vpTransform: Matrix2D, pageW: number, pageH: number): Point2D[][] {
   if (!Array.isArray(rawSubpaths) || rawSubpaths.length === 0) return [];
   const combined = multiplyMatrix2D(vpTransform, ctm);
-  const toPct = (x: number, y: number): Point2D => { const [cx, cy] = applyMatrix2D(combined, x, y); return [(cx / pageW) * 100, (cy / pageH) * 100]; };
+  const toPct = (x: number, y: number): Point2D => {
+    const [cx, cy] = applyMatrix2D(combined, x, y);
+    return [(cx / pageW) * 100, (cy / pageH) * 100];
+  };
   const polys: Point2D[][] = [];
   for (const raw of rawSubpaths) {
     if (!isNumericArrayLike(raw, 4)) continue;
@@ -1507,7 +1672,7 @@ function parseConstructPathSubpathsToViewportPolygons(rawSubpaths: unknown, ctm:
   return polys;
 }
 
-function isCompleteSentenceProseLine(text: string, refBoxes?: ReadonlyArray<AnchorBBoxJson>, lineObj?: PositionedPdfLine): boolean {
+function isCompleteSentenceProseLine(text: string, refBoxes?: Boxes, lineObj?: PositionedPdfLine): boolean {
   const trimmed = text.trim();
   if (!trimmed || NUMERIC_TICK_RE.test(trimmed)) return false;
   if (lineObj && refBoxes?.length && isCategoricalTickRow(lineObj, refBoxes, 0)) return false;
@@ -1522,7 +1687,7 @@ function isCompleteSentenceProseLine(text: string, refBoxes?: ReadonlyArray<Anch
   return startsClean && trimmed.length >= 36 && words.length >= 6;
 }
 
-function buildLogicalProseLineGroups(lines: ReadonlyArray<PositionedPdfLine>, refBoxes?: ReadonlyArray<AnchorBBoxJson>): PositionedPdfLine[][] {
+function buildLogicalProseLineGroups(lines: PdfLines, refBoxes?: Boxes): PositionedPdfLine[][] {
   const filtered = lines.filter((ln) => {
     const t = ln.text.trim();
     if (!t || NUMERIC_TICK_RE.test(t)) return false;
@@ -1532,14 +1697,15 @@ function buildLogicalProseLineGroups(lines: ReadonlyArray<PositionedPdfLine>, re
   const groups: PositionedPdfLine[][] = [];
   for (const ln of [...filtered].sort((a, b) => a.y - b.y || a.x - b.x)) {
     const prevGrp = groups.at(-1), prev = prevGrp?.at(-1);
-    if (prevGrp && prev && !SENTENCE_END_WITH_CITATION_RE.test(prev.text.trim()) && ln.y - (prev.y + prev.h) <= Math.max(2.2, prev.h * 1.6) && Math.abs(ln.fontSize - prev.fontSize) <= 0.6 && (Math.abs(ln.x - prevGrp[0]!.x) <= 2.5 || xOverlap(lineToBox(ln), lineToBox(prev)) > 4)) {
+    if (prevGrp && prev && !SENTENCE_END_WITH_CITATION_RE.test(prev.text.trim()) && ln.y - (prev.y + prev.h) <= Math.max(2.2, prev.h * 1.6)
+      && Math.abs(ln.fontSize - prev.fontSize) <= 0.6 && (Math.abs(ln.x - prevGrp[0]!.x) <= 2.5 || xOverlap(lineToBox(ln), lineToBox(prev)) > 4)) {
       prevGrp.push(ln);
     } else groups.push([ln]);
   }
   return groups;
 }
 
-function hasInterveningCaptionOrProseBetween(boxA: AnchorBBoxJson, boxB: AnchorBBoxJson, pageLines?: ReadonlyArray<PositionedPdfLine>): boolean {
+function hasInterveningCaptionOrProseBetween(boxA: Box, boxB: Box, pageLines?: PdfLines): boolean {
   if (!pageLines?.length) return false;
   const topBot = Math.min(boxA.y + boxA.h, boxB.y + boxB.h), botTop = Math.max(boxA.y, boxB.y);
   if (botTop <= topBot) return false;
@@ -1557,7 +1723,7 @@ function hasInterveningCaptionOrProseBetween(boxA: AnchorBBoxJson, boxB: AnchorB
   );
 }
 
-function hasDualColumnCaptionAroundX(splitX: number, cloud: AnchorBBoxJson, pageLines?: ReadonlyArray<PositionedPdfLine>, maxVertDist = 18): boolean {
+function hasDualColumnCaptionAroundX(splitX: number, cloud: Box, pageLines?: PdfLines, maxVertDist = 18): boolean {
   if (!pageLines || pageLines.length < 2) return false;
   const caps = pageLines.filter((ln) => IS_CAPTION_LINE(ln.text.trim()) && ln.y >= cloud.y - maxVertDist && ln.y <= cloud.y + cloud.h + maxVertDist);
   const side = (ln: PositionedPdfLine) => (ln.y + ln.h <= cloud.y + 4 ? 'above' : ln.y >= cloud.y + cloud.h - 4 ? 'below' : 'mid');
@@ -1573,20 +1739,25 @@ function hasDualColumnCaptionAroundX(splitX: number, cloud: AnchorBBoxJson, page
 }
 
 interface ScatterGridStats {
-  medW: number; medH: number; tolW: number; tolH: number; stepX: number; bodyCenterStepY: number;
-  bodyDots: AnchorBBoxJson[];
-  bodyColumns: Array<{ x: number; xRight: number; dots: AnchorBBoxJson[] }>;
-  allColumns: Array<{ x: number; xRight: number; dots: AnchorBBoxJson[] }>;
+  medW: number;
+  medH: number;
+  tolW: number;
+  tolH: number;
+  stepX: number;
+  bodyCenterStepY: number;
+  bodyDots: Box[];
+  bodyColumns: Array<{ x: number; xRight: number; dots: Box[] }>;
+  allColumns: Array<{ x: number; xRight: number; dots: Box[] }>;
 }
 
-function computeScatterGridStats(allBoxes: ReadonlyArray<AnchorBBoxJson>): ScatterGridStats | null {
+function computeScatterGridStats(allBoxes: Boxes): ScatterGridStats | null {
   const small = allBoxes.filter((b) => b.w <= 3.0 && b.h <= 3.0);
   if (small.length < 12) return null;
   const medW = median(small.map((b) => b.w)), medH = median(small.map((b) => b.h));
   const tolW = Math.max(0.08, medW * 0.22), tolH = Math.max(0.08, medH * 0.22);
   const bodyDots = small.filter((b) => Math.abs(b.w - medW) <= tolW && Math.abs(b.h - medH) <= tolH);
   if (bodyDots.length < 12) return null;
-  const groupCols = (pts: ReadonlyArray<AnchorBBoxJson>) =>
+  const groupCols = (pts: Boxes) =>
     bucketSortedItems([...pts].sort((a, b) => a.x - b.x || a.y - b.y), (d) => d.x, Math.max(0.25, medW * 0.5))
       .map((dots) => ({ x: dots[0]!.x, xRight: Math.max(...dots.map((d) => d.x + d.w)), dots }));
   const allColumns = groupCols(small), bodyColumns = groupCols(bodyDots);
@@ -1606,7 +1777,7 @@ function computeScatterGridStats(allBoxes: ReadonlyArray<AnchorBBoxJson>): Scatt
   };
 }
 
-function isProseListBulletBox(box: AnchorBBoxJson, allBoxes: ReadonlyArray<AnchorBBoxJson>, pageLines?: ReadonlyArray<PositionedPdfLine>, gridStats?: ScatterGridStats | null): boolean {
+function isProseListBulletBox(box: Box, allBoxes: Boxes, pageLines?: PdfLines, gridStats?: ScatterGridStats | null): boolean {
   if (!pageLines?.length || box.w > 3.0 || box.h > 3.0) return false;
   const bRight = box.x + box.w, bCenterY = box.y + box.h * 0.5;
   const nearText = pageLines.some((ln) => {
@@ -1648,7 +1819,7 @@ function isProseListBulletBox(box: AnchorBBoxJson, allBoxes: ReadonlyArray<Ancho
   return true;
 }
 
-function clusterTinyScatterMarkers(boxes: ReadonlyArray<AnchorBBoxJson>, pageLines?: ReadonlyArray<PositionedPdfLine>): { scatterBoxes: AnchorBBoxJson[]; remaining: AnchorBBoxJson[] } {
+function clusterTinyScatterMarkers(boxes: Boxes, pageLines?: PdfLines): { scatterBoxes: Box[]; remaining: Box[] } {
   const gridStats = computeScatterGridStats(boxes);
   const dotIndices = boxes.map((b, i) => (b.w <= 3.0 && b.h <= 3.0 && !isProseListBulletBox(b, boxes, pageLines, gridStats) ? i : -1)).filter((i) => i >= 0);
   if (dotIndices.length < 12) return { scatterBoxes: [], remaining: [...boxes] };
@@ -1673,7 +1844,7 @@ function clusterTinyScatterMarkers(boxes: ReadonlyArray<AnchorBBoxJson>, pageLin
       const members = localIdxs.map((li) => dotIndices[li]!);
       return { members, box: unionBBox(members.map((i) => boxes[i]!)) };
     })
-    .filter((g): g is { members: number[]; box: AnchorBBoxJson } => g.box !== null);
+    .filter((g): g is { members: number[]; box: Box } => g.box !== null);
 
   if (rawCompGroups.length >= 2 && pageLines?.length) {
     const uf = createUnionFind(rawCompGroups.length);
@@ -1698,7 +1869,8 @@ function clusterTinyScatterMarkers(boxes: ReadonlyArray<AnchorBBoxJson>, pageLin
     const merged = new Map<number, number[]>();
     for (let i = 0; i < rawCompGroups.length; i++) {
       const r = uf.find(i), list = merged.get(r);
-      if (list) list.push(...rawCompGroups[i]!.members); else merged.set(r, [...rawCompGroups[i]!.members]);
+      if (list) list.push(...rawCompGroups[i]!.members);
+      else merged.set(r, [...rawCompGroups[i]!.members]);
     }
     rawCompGroups.length = 0;
     for (const mem of merged.values()) {
@@ -1718,7 +1890,8 @@ function clusterTinyScatterMarkers(boxes: ReadonlyArray<AnchorBBoxJson>, pageLin
       const b = boxes[sortedX[k]!]!;
       const gap = b.x - maxR;
       if (gap > minStripGap && gap > bestGap && k >= sortedX.length * 0.25 && sortedX.length - k >= sortedX.length * 0.25) {
-        bestGap = gap; bestSplitX = (maxR + b.x) / 2;
+        bestGap = gap;
+        bestSplitX = (maxR + b.x) / 2;
       }
       maxR = Math.max(maxR, b.x + b.w);
     }
@@ -1751,21 +1924,31 @@ function clusterTinyScatterMarkers(boxes: ReadonlyArray<AnchorBBoxJson>, pageLin
             let clear = true, hasL = false, hasR = false;
             for (const i of rb) {
               const bx = boxes[i]!;
-              if (bx.x < sR - 1e-6 && bx.x + bx.w > sL + 1e-6) { clear = false; break; }
-              if (bx.x + bx.w <= sL + 1e-6) hasL = true; else if (bx.x >= sR - 1e-6) hasR = true;
+              if (bx.x < sR - 1e-6 && bx.x + bx.w > sL + 1e-6) {
+                clear = false;
+                break;
+              }
+              if (bx.x + bx.w <= sL + 1e-6) hasL = true;
+              else if (bx.x >= sR - 1e-6) hasR = true;
             }
             return clear && hasL && hasR;
           }).length;
           const lc = members.filter((i) => boxes[i]!.x + boxes[i]!.w / 2 < mid).length;
-          if (empty >= eligible.length * (dual ? 0.75 : 0.85) && lc >= members.length * 0.25 && members.length - lc >= members.length * 0.25 && (empty > bestRows || (empty === bestRows && spanW > bestW))) {
-            bestRows = empty; bestW = spanW; bestSplitX = mid;
+          if (empty >= eligible.length * (dual ? 0.75 : 0.85) && lc >= members.length * 0.25 && members.length - lc >= members.length * 0.25
+            && (empty > bestRows || (empty === bestRows && spanW > bestW))) {
+            bestRows = empty;
+            bestW = spanW;
+            bestSplitX = mid;
           }
         };
         for (let ei = 0; ei + 1 < events.length; ei++) {
           curCov += events[ei]!.delta;
           if (events[ei + 1]!.x <= events[ei]!.x) continue;
           if (curCov >= minRows) { if (spanStart === null) spanStart = events[ei]!.x; }
-          else if (spanStart !== null) { evalSpan(spanStart, events[ei]!.x); spanStart = null; }
+          else if (spanStart !== null) {
+            evalSpan(spanStart, events[ei]!.x);
+            spanStart = null;
+          }
         }
         if (spanStart !== null) evalSpan(spanStart, events.at(-1)!.x);
       }
@@ -1776,19 +1959,22 @@ function clusterTinyScatterMarkers(boxes: ReadonlyArray<AnchorBBoxJson>, pageLin
     return left.length < 12 || right.length < 12 ? [members] : [...splitByValley(left), ...splitByValley(right)];
   };
 
-  const consumed = new Set<number>(), scatterBoxes: AnchorBBoxJson[] = [];
+  const consumed = new Set<number>(), scatterBoxes: Box[] = [];
   for (const grp of rawCompGroups) {
     if (grp.members.length < 12) continue;
     for (const part of splitByValley(grp.members)) {
       if (part.length < 12) continue;
       const u = unionBBox(part.map((i) => boxes[i]!));
-      if (u && u.w >= 12 && u.h >= 8 && !(u.w >= 95 && u.h >= 95)) { scatterBoxes.push(u); for (const i of part) consumed.add(i); }
+      if (u && u.w >= 12 && u.h >= 8 && !(u.w >= 95 && u.h >= 95)) {
+        scatterBoxes.push(u);
+        for (const i of part) consumed.add(i);
+      }
     }
   }
   return { scatterBoxes, remaining: boxes.filter((_, i) => !consumed.has(i)) };
 }
 
-function clusterUniformSmall2DGrids(boxes: ReadonlyArray<AnchorBBoxJson>, pageLines?: ReadonlyArray<PositionedPdfLine>): { gridBoxes: AnchorBBoxJson[]; remaining: AnchorBBoxJson[] } {
+function clusterUniformSmall2DGrids(boxes: Boxes, pageLines?: PdfLines): { gridBoxes: Box[]; remaining: Box[] } {
   const cellIdx = boxes.map((b, i) => (b.w <= 10 && b.h <= 10 && b.w >= 1 && b.h >= 1 ? i : -1)).filter((i) => i >= 0);
   if (cellIdx.length < 4) return { gridBoxes: [], remaining: [...boxes] };
   const medW = median(cellIdx.map((i) => boxes[i]!.w)), medH = median(cellIdx.map((i) => boxes[i]!.h));
@@ -1798,7 +1984,7 @@ function clusterUniformSmall2DGrids(boxes: ReadonlyArray<AnchorBBoxJson>, pageLi
   const rows = bucketSortedItems([...uniform].sort((a, b) => boxes[a]!.y - boxes[b]!.y), (i) => boxes[i]!.y, Math.max(0.6, medH * 0.25));
   if (rows.length < 2) return { gridBoxes: [], remaining: [...boxes] };
 
-  const rowSegments: Array<{ indices: number[]; box: AnchorBBoxJson }> = [];
+  const rowSegments: Array<{ indices: number[]; box: Box }> = [];
   for (const r of rows) {
     if (r.length < 2) continue;
     const sr = [...r].sort((a, b) => boxes[a]!.x - boxes[b]!.x);
@@ -1807,17 +1993,21 @@ function clusterUniformSmall2DGrids(boxes: ReadonlyArray<AnchorBBoxJson>, pageLi
     for (let s = 0, k = 1; k <= sr.length; k++) {
       if (k === sr.length || boxes[sr[k]!]!.x - (boxes[sr[k - 1]!]!.x + boxes[sr[k - 1]!]!.w) > maxSegGap) {
         const seg = sr.slice(s, k);
-        if (seg.length >= 2) { const u = unionBBox(seg.map((i) => boxes[i]!)); if (u) rowSegments.push({ indices: seg, box: u }); }
+        if (seg.length >= 2) {
+          const u = unionBBox(seg.map((i) => boxes[i]!));
+          if (u) rowSegments.push({ indices: seg, box: u });
+        }
         s = k;
       }
     }
   }
-  const segCols: Array<Array<{ indices: number[]; box: AnchorBBoxJson }>> = [];
+  const segCols: Array<Array<{ indices: number[]; box: Box }>> = [];
   for (const seg of rowSegments) {
     const col = segCols.find((c) => Math.abs(c[0]!.box.x - seg.box.x) <= 3 && Math.abs(c[0]!.box.w - seg.box.w) <= 3);
-    if (col) col.push(seg); else segCols.push([seg]);
+    if (col) col.push(seg);
+    else segCols.push([seg]);
   }
-  const consumed = new Set<number>(), gridBoxes: AnchorBBoxJson[] = [];
+  const consumed = new Set<number>(), gridBoxes: Box[] = [];
   for (const col of segCols) {
     if (col.length < 2) continue;
     col.sort((a, b) => a.box.y - b.box.y);
@@ -1828,7 +2018,10 @@ function clusterUniformSmall2DGrids(boxes: ReadonlyArray<AnchorBBoxJson>, pageLi
       if (r - s >= 2) {
         const run = col.slice(s, r);
         const u = unionBBox(run.map((rr) => rr.box));
-        if (u && !(u.w >= 95 && u.h >= 95)) { gridBoxes.push(u); for (const rr of run) for (const i of rr.indices) consumed.add(i); }
+        if (u && !(u.w >= 95 && u.h >= 95)) {
+          gridBoxes.push(u);
+          for (const rr of run) for (const i of rr.indices) consumed.add(i);
+        }
       }
       s = r;
     }
@@ -1836,14 +2029,14 @@ function clusterUniformSmall2DGrids(boxes: ReadonlyArray<AnchorBBoxJson>, pageLi
   return { gridBoxes, remaining: boxes.filter((_, i) => !consumed.has(i)) };
 }
 
-function clusterCoBaselineVectorBars(boxes: ReadonlyArray<AnchorBBoxJson>, pageLines?: ReadonlyArray<PositionedPdfLine>): AnchorBBoxJson[] {
+function clusterCoBaselineVectorBars(boxes: Boxes, pageLines?: PdfLines): Box[] {
   const { gridBoxes, remaining: afterGrid } = clusterUniformSmall2DGrids(boxes, pageLines);
-  const runPass = (input: ReadonlyArray<AnchorBBoxJson>, dir: 'vert' | 'horiz') => {
-    const used = new Set<number>(), merged: AnchorBBoxJson[] = [];
+  const runPass = (input: Boxes, dir: 'vert' | 'horiz') => {
+    const used = new Set<number>(), merged: Box[] = [];
     const maxGap = dir === 'horiz' ? 8.0 : 8.5, minSize = dir === 'horiz' ? 3 : 2;
-    const okBox = (b: AnchorBBoxJson) => (dir === 'vert' ? b.w <= 14 && b.h >= 2 : b.h <= 6.5 && b.w >= 2);
-    const baseOf = (b: AnchorBBoxJson) => (dir === 'vert' ? b.y + b.h : b.x);
-    const thickOf = (b: AnchorBBoxJson) => (dir === 'vert' ? b.w : b.h);
+    const okBox = (b: Box) => (dir === 'vert' ? b.w <= 14 && b.h >= 2 : b.h <= 6.5 && b.w >= 2);
+    const baseOf = (b: Box) => (dir === 'vert' ? b.y + b.h : b.x);
+    const thickOf = (b: Box) => (dir === 'vert' ? b.w : b.h);
     for (let i = 0; i < input.length; i++) {
       if (used.has(i) || !okBox(input[i]!)) continue;
       const seed = input[i]!;
@@ -1854,7 +2047,8 @@ function clusterCoBaselineVectorBars(boxes: ReadonlyArray<AnchorBBoxJson>, pageL
       }
       if (peers.length < minSize) continue;
       const sorted = [...peers].sort((a, b) => (dir === 'vert' ? input[a]!.x - input[b]!.x : input[a]!.y - input[b]!.y));
-      const gaps = sorted.slice(0, -1).map((a, k) => (dir === 'vert' ? input[sorted[k + 1]!]!.x - (input[a]!.x + input[a]!.w) : input[sorted[k + 1]!]!.y - (input[a]!.y + input[a]!.h))).filter((g) => g > 0 && g <= maxGap);
+      const gaps = sorted.slice(0, -1).map((a, k) => (dir === 'vert' ? input[sorted[k + 1]!]!.x - (input[a]!.x + input[a]!.w) : input[sorted[k + 1]!]!.y - (input[a]!.y + input[a]!.h))).filter((g) => g > 0
+        && g <= maxGap);
       const minPosGap = gaps.length > 0 ? Math.min(...gaps) : 0;
       const sMinX = dir === 'horiz' ? Math.min(...sorted.map((idx) => input[idx]!.x)) : 0;
       const sMaxX = dir === 'horiz' ? Math.max(...sorted.map((idx) => input[idx]!.x + input[idx]!.w)) : 0;
@@ -1871,7 +2065,10 @@ function clusterCoBaselineVectorBars(boxes: ReadonlyArray<AnchorBBoxJson>, pageL
       for (const grp of groups) {
         if (grp.length < minSize) continue;
         const u = unionBBox(grp.map((idx) => input[idx]!));
-        if (u && !(u.w >= 95 && u.h >= 95)) { merged.push(u); for (const idx of grp) used.add(idx); }
+        if (u && !(u.w >= 95 && u.h >= 95)) {
+          merged.push(u);
+          for (const idx of grp) used.add(idx);
+        }
       }
     }
     return { merged, unused: input.filter((_, i) => !used.has(i)) };
@@ -1881,17 +2078,20 @@ function clusterCoBaselineVectorBars(boxes: ReadonlyArray<AnchorBBoxJson>, pageL
   return [...gridBoxes, ...v.merged, ...h.merged, ...h.unused];
 }
 
-function polygonCentroid(poly: ReadonlyArray<Point2D>): Point2D {
+function polygonCentroid(poly: Poly): Point2D {
   if (poly.length === 0) return [0, 0];
   let sx = 0, sy = 0;
-  for (const [px, py] of poly) { sx += px; sy += py; }
+  for (const [px, py] of poly) {
+    sx += px;
+    sy += py;
+  }
   return [sx / poly.length, sy / poly.length];
 }
 
-function mergeAdjacentBoxes(boxes: ReadonlyArray<AnchorBBoxJson>, gapTol: number, skipFullLimit: number): AnchorBBoxJson[] {
+function mergeAdjacentBoxes(boxes: Boxes, gapTol: number, skipFullLimit: number): Box[] {
   let current = [...boxes].sort((a, b) => (Math.abs(a.y - b.y) <= 2 ? a.x - b.x : a.y - b.y));
   for (let pass = 0; pass < 8; pass++) {
-    const merged: AnchorBBoxJson[] = [];
+    const merged: Box[] = [];
     let changed = false;
     for (const box of current) {
       let absorbed = false;
@@ -1901,7 +2101,11 @@ function mergeAdjacentBoxes(boxes: ReadonlyArray<AnchorBBoxJson>, gapTol: number
         if (xo < -gapTol || yo < -gapTol) continue;
         if ((xo < 0 || yo < 0) && m.w >= 18 && m.h >= 10 && box.w >= 18 && box.h >= 10) continue;
         const u = unionBBox([m, box]);
-        if (u && !(u.w >= skipFullLimit && u.h >= skipFullLimit)) { merged[i] = u; absorbed = changed = true; break; }
+        if (u && !(u.w >= skipFullLimit && u.h >= skipFullLimit)) {
+          merged[i] = u;
+          absorbed = changed = true;
+          break;
+        }
       }
       if (!absorbed) merged.push(box);
     }
@@ -1911,14 +2115,14 @@ function mergeAdjacentBoxes(boxes: ReadonlyArray<AnchorBBoxJson>, gapTol: number
   return current;
 }
 
-const clusterAndMergeVectorBoxes = (boxes: ReadonlyArray<AnchorBBoxJson>, pageLines?: ReadonlyArray<PositionedPdfLine>, skipLimit = 95): AnchorBBoxJson[] => {
+const clusterAndMergeVectorBoxes = (boxes: Boxes, pageLines?: PdfLines, skipLimit = 95): Box[] => {
   const { scatterBoxes, remaining } = clusterTinyScatterMarkers(boxes, pageLines);
   return mergeAdjacentBoxes([...scatterBoxes, ...clusterCoBaselineVectorBars(remaining, pageLines)], 2.5, skipLimit);
 };
 
-function stitchFullPageStripTiles(rawBoxes: ReadonlyArray<AnchorBBoxJson>): { stitchedFullPages: AnchorBBoxJson[]; stitchedMemberIndices: Set<number> } {
-  const stitchedFullPages: AnchorBBoxJson[] = [], stitchedMemberIndices = new Set<number>();
-  interface StripItem { box: AnchorBBoxJson; indices: number[]; coveredArea: number; minOrder: number }
+function stitchFullPageStripTiles(rawBoxes: Boxes): { stitchedFullPages: Box[]; stitchedMemberIndices: Set<number> } {
+  const stitchedFullPages: Box[] = [], stitchedMemberIndices = new Set<number>();
+  interface StripItem { box: Box; indices: number[]; coveredArea: number; minOrder: number }
   const combineAxis = (items: StripItem[], axis: 'horiz' | 'vert'): StripItem[] => {
     const groups: Array<{ refA: number; refB: number; refSize: number; members: StripItem[] }> = [];
     for (const item of items) {
@@ -1946,15 +2150,22 @@ function stitchFullPageStripTiles(rawBoxes: ReadonlyArray<AnchorBBoxJson>): { st
         else chains.push([cur]);
       }
       for (const ch of chains) {
-        if (ch.length === 1) { out.push(ch[0]!); continue; }
+        if (ch.length === 1) {
+          out.push(ch[0]!);
+          continue;
+        }
         const u = unionBBox(ch.map((c) => c.box));
         if (!u) continue;
         let span = 0, maxE = -Infinity;
         for (const c of ch) {
           const s = axis === 'horiz' ? c.box.x : c.box.y, e = s + (axis === 'horiz' ? c.box.w : c.box.h);
-          if (e > Math.max(s, maxE)) { span += e - Math.max(s, maxE); maxE = e; }
+          if (e > Math.max(s, maxE)) {
+            span += e - Math.max(s, maxE);
+            maxE = e;
+          }
         }
-        out.push({ box: u, indices: ch.flatMap((c) => c.indices), coveredArea: Math.min(u.w * u.h, ch.reduce((acc, c) => acc + c.coveredArea, 0), span * (axis === 'horiz' ? u.h : u.w)), minOrder: Math.min(...ch.map((c) => c.minOrder)) });
+        out.push({ box: u, indices: ch.flatMap((c) => c.indices), coveredArea: Math.min(u.w * u.h, ch.reduce((acc,
+          c) => acc + c.coveredArea, 0), span * (axis === 'horiz' ? u.h : u.w)), minOrder: Math.min(...ch.map((c) => c.minOrder)) });
       }
     }
     return out;
@@ -1976,7 +2187,7 @@ function stitchFullPageStripTiles(rawBoxes: ReadonlyArray<AnchorBBoxJson>): { st
 }
 
 export interface PageOperatorListLike { fnArray: ReadonlyArray<number>; argsArray: ReadonlyArray<unknown> }
-export interface PageVisualBoxesResult { imageBoxes: AnchorBBoxJson[]; vectorBoxes: AnchorBBoxJson[]; fullPageImageBoxes: AnchorBBoxJson[] }
+export interface PageVisualBoxesResult { imageBoxes: Box[]; vectorBoxes: Box[]; fullPageImageBoxes: Box[] }
 
 const STROKE_PATH_OPS = new Set<number>([
   pdfjsLib.OPS.stroke, pdfjsLib.OPS.closeStroke, pdfjsLib.OPS.fillStroke,
@@ -1984,7 +2195,7 @@ const STROKE_PATH_OPS = new Set<number>([
 ]);
 const PAINTING_PATH_OPS = new Set<number>([...STROKE_PATH_OPS, pdfjsLib.OPS.fill, pdfjsLib.OPS.eoFill]);
 
-function pointInsidePolys(pt: Point2D, rawPolys: ReadonlyArray<ReadonlyArray<Point2D>>, rule: 'nonzero' | 'evenodd'): boolean {
+function pointInsidePolys(pt: Point2D, rawPolys: ReadonlyArray<Poly>, rule: 'nonzero' | 'evenodd'): boolean {
   const [px, py] = pt;
   if (rule === 'evenodd') {
     let inside = false;
@@ -2045,7 +2256,10 @@ function evaluateAxisAlignedRectsFromCoords(
   const out: Point2D[][] = [];
   for (const compIdxs of compGroups) {
     const comp = compIdxs.map((i) => clipped[i]!);
-    if (comp.length === 1) { out.push(boundsToPoly(comp[0]!)); continue; }
+    if (comp.length === 1) {
+      out.push(boundsToPoly(comp[0]!));
+      continue;
+    }
     const xs: number[] = [];
     for (const v of comp.flatMap((r) => [r.x0, r.x1]).sort((a, b) => a - b)) {
       if (xs.length === 0 || v - xs.at(-1)! > 1e-4) xs.push(v);
@@ -2053,7 +2267,11 @@ function evaluateAxisAlignedRectsFromCoords(
     if (xs.length < 2) continue;
     const findX = (val: number) => {
       let lo = 0, hi = xs.length - 1;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (xs[mid]! < val - 1e-4) lo = mid + 1; else hi = mid; }
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (xs[mid]! < val - 1e-4) lo = mid + 1;
+        else hi = mid;
+      }
       return lo;
     };
     const events: Array<{ y: number; xi0: number; xi1: number; delta: number }> = [];
@@ -2080,7 +2298,10 @@ function evaluateAxisAlignedRectsFromCoords(
         running += diff[xi]!;
         const inside = rule === 'evenodd' ? (running & 1) === 1 : running !== 0;
         if (inside && runStart === null) runStart = xs[xi]!;
-        else if (!inside && runStart !== null) { out.push(boundsToPoly({ x0: runStart, y0: yCur, x1: xs[xi]!, y1: yNext })); runStart = null; }
+        else if (!inside && runStart !== null) {
+          out.push(boundsToPoly({ x0: runStart, y0: yCur, x1: xs[xi]!, y1: yNext }));
+          runStart = null;
+        }
       }
       if (runStart !== null) out.push(boundsToPoly({ x0: runStart, y0: yCur, x1: xs.at(-1)!, y1: yNext }));
     }
@@ -2088,14 +2309,14 @@ function evaluateAxisAlignedRectsFromCoords(
   return out;
 }
 
-function evaluateParallelogramGridExact(subpaths: ReadonlyArray<ReadonlyArray<Point2D>>, rule: 'nonzero' | 'evenodd', domainClipPoly?: Point2D[]): Point2D[][] | null {
+function evaluateParallelogramGridExact(subpaths: ReadonlyArray<Poly>, rule: 'nonzero' | 'evenodd', domainClipPoly?: Point2D[]): Point2D[][] | null {
   if (subpaths.length === 0) return [];
   const aaRects = subpaths.map((sp) => asAxisAlignedRect(sp));
   if (aaRects.every((r): r is BoxBounds & { dir: 1 | -1 } => r !== null)) {
     const aa = evaluateAxisAlignedRectsFromCoords(aaRects, rule);
     return domainClipPoly ? intersectPolySets(aa, [domainClipPoly]) : aa;
   }
-  const normVerts = (sp: ReadonlyArray<Point2D>): Point2D[] | null => {
+  const normVerts = (sp: Poly): Point2D[] | null => {
     const n = sp.length === 5 && Math.hypot(sp[0]![0] - sp[4]![0], sp[0]![1] - sp[4]![1]) <= 1e-4 ? 4 : sp.length;
     if (n !== 4) return null;
     const v = sp.slice(0, 4) as Point2D[];
@@ -2130,11 +2351,11 @@ function evaluateParallelogramGridExact(subpaths: ReadonlyArray<ReadonlyArray<Po
   return worldOut;
 }
 
-function cancelDuplicateSubpaths(subpaths: ReadonlyArray<ReadonlyArray<Point2D>>, rule: 'nonzero' | 'evenodd'): Point2D[][] {
+function cancelDuplicateSubpaths(subpaths: ReadonlyArray<Poly>, rule: 'nonzero' | 'evenodd'): Point2D[][] {
   if (subpaths.length <= 1) return subpaths.map((sp) => [...sp]);
-  const canon = (sp: ReadonlyArray<Point2D>): { key: string; dir: 1 | -1 } => {
+  const canon = (sp: Poly): { key: string; dir: 1 | -1 } => {
     const closed = sp.length >= 4 && Math.hypot(sp[0]![0] - sp.at(-1)![0], sp[0]![1] - sp.at(-1)![1]) <= 1e-4 ? sp.slice(0, -1) : sp;
-    const rotKey = (pts: ReadonlyArray<Point2D>) => {
+    const rotKey = (pts: Poly) => {
       const strs = pts.map(([x, y]) => `${Math.round(x * 1000)},${Math.round(y * 1000)}`);
       let best = 0;
       for (let i = 1; i < strs.length; i++) if (strs[i]! < strs[best]!) best = i;
@@ -2147,9 +2368,15 @@ function cancelDuplicateSubpaths(subpaths: ReadonlyArray<ReadonlyArray<Point2D>>
   for (const sp of subpaths) {
     const { key, dir } = canon(sp);
     const existing = buckets.get(key);
-    if (rule === 'evenodd') { if (existing) buckets.delete(key); else buckets.set(key, { poly: [...sp], count: 1 }); }
+    if (rule === 'evenodd') {
+      if (existing) buckets.delete(key);
+      else buckets.set(key, { poly: [...sp], count: 1 });
+    }
     else if (!existing) buckets.set(key, { poly: [...sp], count: dir });
-    else { existing.count += dir; if (existing.count === 0) buckets.delete(key); }
+    else {
+      existing.count += dir;
+      if (existing.count === 0) buckets.delete(key);
+    }
   }
   const out: Point2D[][] = [];
   for (const { poly, count } of buckets.values()) for (let t = 0; t < Math.abs(count); t++) out.push(poly);
@@ -2157,7 +2384,7 @@ function cancelDuplicateSubpaths(subpaths: ReadonlyArray<ReadonlyArray<Point2D>>
 }
 
 function evaluateCompoundPolygons(
-  rawSubpathsIn: ReadonlyArray<ReadonlyArray<Point2D>>,
+  rawSubpathsIn: ReadonlyArray<Poly>,
   rule: 'nonzero' | 'evenodd',
   domainRect?: BoxBounds,
   truncatedFlag?: { value: boolean },
@@ -2181,7 +2408,8 @@ function evaluateCompoundPolygons(
         { x0: outer.x0, y0: outer.y0, x1: inner.x0, y1: outer.y1 }, { x0: inner.x1, y0: outer.y0, x1: outer.x1, y1: outer.y1 },
         { x0: inner.x0, y0: outer.y0, x1: inner.x1, y1: inner.y0 }, { x0: inner.x0, y0: inner.y1, x1: inner.x1, y1: outer.y1 },
       ];
-      if (!subpaths.every((o, k) => k === i || k === j || consumed[k] || (() => { const ob = rawPolyBBox(o); return strips.every((st) => ob.x1 < st.x0 - 1e-4 || ob.x0 > st.x1 + 1e-4 || ob.y1 < st.y0 - 1e-4 || ob.y0 > st.y1 + 1e-4); })())) continue;
+      if (!subpaths.every((o, k) => k === i || k === j || consumed[k] || (() => { const ob = rawPolyBBox(o); return strips.every((st) => ob.x1 < st.x0 - 1e-4
+        || ob.x0 > st.x1 + 1e-4 || ob.y1 < st.y0 - 1e-4 || ob.y0 > st.y1 + 1e-4); })())) continue;
       consumed[i] = consumed[j] = 1;
       for (const st of strips) if (st.x1 - st.x0 > 1e-4 && st.y1 - st.y0 > 1e-4) working.push(boundsToPoly(st));
       break;
@@ -2201,7 +2429,10 @@ function evaluateCompoundPolygons(
       for (let j = 0; j < working.length; j++) {
         if (visited[j]) continue;
         const ob = bbs[j]!;
-        if (ob.x1 >= cb.x0 - 1e-3 && ob.x0 <= cb.x1 + 1e-3 && ob.y1 >= cb.y0 - 1e-3 && ob.y0 <= cb.y1 + 1e-3) { visited[j] = 1; queue.push(j); }
+        if (ob.x1 >= cb.x0 - 1e-3 && ob.x0 <= cb.x1 + 1e-3 && ob.y1 >= cb.y0 - 1e-3 && ob.y0 <= cb.y1 + 1e-3) {
+          visited[j] = 1;
+          queue.push(j);
+        }
       }
     }
     if (comp.length === 1 && isConvexPolygon(comp[0]!)) {
@@ -2211,7 +2442,10 @@ function evaluateCompoundPolygons(
       continue;
     }
     const compGrid = evaluateParallelogramGridExact(comp, rule, domainPoly);
-    if (compGrid !== null) { outAll.push(...compGrid); continue; }
+    if (compGrid !== null) {
+      outAll.push(...compGrid);
+      continue;
+    }
 
     const fb = domainRect ?? rawPolyBBox(comp.flat());
     const edges: Array<[Point2D, Point2D]> = [];
@@ -2244,12 +2478,21 @@ function evaluateCompoundPolygons(
     let checked = 0, hitBudget = false;
     const activeEdges: typeof allEdges = [];
     for (const e1 of allEdges) {
-      if (checked >= 50_000) { hitBudget = true; break; }
+      if (checked >= 50_000) {
+        hitBudget = true;
+        break;
+      }
       for (let ai = activeEdges.length - 1; ai >= 0; ai--) {
         const e2 = activeEdges[ai]!;
-        if (e2.y1 < e1.y0 - 1e-6) { activeEdges.splice(ai, 1); continue; }
+        if (e2.y1 < e1.y0 - 1e-6) {
+          activeEdges.splice(ai, 1);
+          continue;
+        }
         if (e1.x1 < e2.x0 - 1e-6 || e2.x1 < e1.x0 - 1e-6) continue;
-        if (++checked > 50_000) { hitBudget = true; break; }
+        if (++checked > 50_000) {
+          hitBudget = true;
+          break;
+        }
         const d1x = e1.bx - e1.ax, d1y = e1.by - e1.ay, d2x = e2.bx - e2.ax, d2y = e2.by - e2.ay;
         const denom = d1x * d2y - d1y * d2x;
         if (Math.abs(denom) <= 1e-9) continue;
@@ -2306,7 +2549,7 @@ function evaluateCompoundPolygons(
   return outAll;
 }
 
-function clipSegmentAgainstConvexPoly(a: Point2D, b: Point2D, poly: ReadonlyArray<Point2D>): [number, number] | null {
+function clipSegmentAgainstConvexPoly(a: Point2D, b: Point2D, poly: Poly): [number, number] | null {
   if (poly.length < 3) return null;
   const areaSign = polygonSignedArea(poly) >= 0 ? 1 : -1;
   const dx = b[0] - a[0], dy = b[1] - a[1];
@@ -2323,7 +2566,7 @@ function clipSegmentAgainstConvexPoly(a: Point2D, b: Point2D, poly: ReadonlyArra
   return t1 - t0 > 1e-4 ? [Math.max(0, t0), Math.min(1, t1)] : null;
 }
 
-function isSubpathTruncatedIntoMultipleComponents(rawPolyline: ReadonlyArray<Point2D>, closed: boolean, clipPolys: ReadonlyArray<Point2D[]>): boolean {
+function isSubpathTruncatedIntoMultipleComponents(rawPolyline: Poly, closed: boolean, clipPolys: ReadonlyArray<Point2D[]>): boolean {
   if (rawPolyline.length < 2 || clipPolys.length === 0) return false;
   if (clipPolys.length === 1) {
     const cp = clipPolys[0]!, areaSign = polygonSignedArea(cp) >= 0 ? 1 : -1;
@@ -2335,8 +2578,12 @@ function isSubpathTruncatedIntoMultipleComponents(rawPolyline: ReadonlyArray<Poi
   const segCount = closed ? rawPolyline.length : rawPolyline.length - 1;
   let runs = 0, activeRun = false, firstStart = false, lastEnd = false;
   for (let s = 0; s < segCount; s++) {
-    const ivs = clipPolys.map((cp) => clipSegmentAgainstConvexPoly(rawPolyline[s]!, rawPolyline[(s + 1) % rawPolyline.length]!, cp)).filter((v): v is [number, number] => v !== null).sort((u, v) => u[0] - v[0]);
-    if (ivs.length === 0) { activeRun = false; continue; }
+    const ivs = clipPolys.map((cp) => clipSegmentAgainstConvexPoly(rawPolyline[s]!, rawPolyline[(s + 1) % rawPolyline.length]!, cp)).filter((v): v is [number,
+      number] => v !== null).sort((u, v) => u[0] - v[0]);
+    if (ivs.length === 0) {
+      activeRun = false;
+      continue;
+    }
     const merged: Array<[number, number]> = [ivs[0]!];
     for (let k = 1; k < ivs.length; k++) {
       const last = merged.at(-1)!;
@@ -2344,7 +2591,10 @@ function isSubpathTruncatedIntoMultipleComponents(rawPolyline: ReadonlyArray<Poi
       else merged.push(ivs[k]!);
     }
     if (s === 0 && merged[0]![0] <= 1e-4) firstStart = true;
-    for (const iv of merged) { if (iv[0] > 1e-4 || !activeRun) runs += 1; activeRun = iv[1] >= 1 - 1e-4; }
+    for (const iv of merged) {
+      if (iv[0] > 1e-4 || !activeRun) runs += 1;
+      activeRun = iv[1] >= 1 - 1e-4;
+    }
     if (s === segCount - 1 && activeRun) lastEnd = true;
   }
   if (closed && firstStart && lastEnd && runs >= 2) runs -= 1;
@@ -2354,21 +2604,24 @@ function isSubpathTruncatedIntoMultipleComponents(rawPolyline: ReadonlyArray<Poi
 export function extractPageVisualBoxesFromOperatorList(
   opList: PageOperatorListLike,
   viewport: { width: number; height: number; transform?: ReadonlyArray<number> },
-  pageLines?: ReadonlyArray<PositionedPdfLine>,
+  pageLines?: PdfLines,
 ): PageVisualBoxesResult {
   const OPS = pdfjsLib.OPS;
   const pageW = Math.max(1, viewport.width), pageH = Math.max(1, viewport.height);
   const vpTransform: Matrix2D = viewport.transform && viewport.transform.length >= 6 ? toMatrix2D(viewport.transform) : [1, 0, 0, -1, 0, pageH];
 
   type IndexedPoly = BoxBounds & { poly: Point2D[] };
-  interface ClipLayer { subpaths: Point2D[][]; rule: 'nonzero' | 'evenodd'; bbox?: BoxBounds; edgeCount?: number; cachedVisiblePolys?: IndexedPoly[]; localDomainCache?: Map<string, IndexedPoly[]>; cacheTruncated?: boolean }
-  interface ClipState { visiblePolys: Point2D[][] | null; clipLayers: ClipLayer[]; hasHoles: boolean; clipPct: AnchorBBoxJson | null; clippedEmpty: boolean }
+  interface ClipLayer { subpaths: Point2D[][]; rule: 'nonzero' | 'evenodd'; bbox?: BoxBounds; edgeCount?: number;
+    cachedVisiblePolys?: IndexedPoly[]; localDomainCache?: Map<string, IndexedPoly[]>; cacheTruncated?: boolean }
+  interface ClipState { visiblePolys: Point2D[][] | null; clipLayers: ClipLayer[]; hasHoles: boolean; clipPct: Box | null; clippedEmpty: boolean }
   interface GStateSnapshot { ctm: Matrix2D; lineWidth: number; lineCap: number; lineJoin: number; miterLimit: number; dashArray: number[]; dashPhase: number; clip: ClipState }
-  interface FormFrame { savedDepth: number; bboxPct: AnchorBBoxJson | null; clippedEmpty: boolean; hadInnerClip: boolean; hadOwnBbox: boolean; hasImage: boolean; hasVector: boolean; hasShading: boolean; hasText: boolean; pendingStrokeCount: number; vectorBoxes: AnchorBBoxJson[]; imageBoxes: AnchorBBoxJson[] }
+  interface FormFrame { savedDepth: number; bboxPct: Box | null; clippedEmpty: boolean; hadInnerClip: boolean;
+    hadOwnBbox: boolean; hasImage: boolean; hasVector: boolean; hasShading: boolean; hasText: boolean; pendingStrokeCount: number;
+    vectorBoxes: Box[]; imageBoxes: Box[] }
 
   const EMPTY_CLIP = (clipLayers: ClipLayer[]): ClipState => ({ visiblePolys: [], clipLayers, hasHoles: false, clipPct: null, clippedEmpty: true });
-  const rawSingleFullPageImages: AnchorBBoxJson[] = [], rawNonFullRasterBoxes: AnchorBBoxJson[] = [], rawVectorBoxes: AnchorBBoxJson[] = [];
-  const pendingStrokeBuckets: Array<{ pieces: AnchorBBoxJson[]; union: AnchorBBoxJson; isDashed: boolean; isClipTruncated: boolean; targetForm: FormFrame | null }> = [];
+  const rawSingleFullPageImages: Box[] = [], rawNonFullRasterBoxes: Box[] = [], rawVectorBoxes: Box[] = [];
+  const pendingStrokeBuckets: Array<{ pieces: Box[]; union: Box; isDashed: boolean; isClipTruncated: boolean; targetForm: FormFrame | null }> = [];
   const deferredForms: Array<{ frame: FormFrame; parent: FormFrame | null; clipHasHoles: boolean }> = [];
   const gStateStack: GStateSnapshot[] = [], frameDepthStack: Array<{ savedDepth: number; isGroup: boolean; hadOwnBbox: boolean }> = [], formStack: FormFrame[] = [];
 
@@ -2434,7 +2687,8 @@ export function extractPageVisualBoxesFromOperatorList(
       if (gridSurv !== null) {
         const combined = parent.visiblePolys === null ? gridSurv : intersectPolySets(parent.visiblePolys, gridSurv);
         const bboxPct = combined.length > 0 ? boundsToNormalizedBBox(rawPolyBBox(combined.flat())) : null;
-        return bboxPct ? { visiblePolys: combined, clipLayers: nextLayers, hasHoles: parent.hasHoles || valid.length > 1 || combined.length > 1, clipPct: bboxPct, clippedEmpty: false } : EMPTY_CLIP(nextLayers);
+        return bboxPct ? { visiblePolys: combined, clipLayers: nextLayers, hasHoles: parent.hasHoles || valid.length > 1
+          || combined.length > 1, clipPct: bboxPct, clippedEmpty: false } : EMPTY_CLIP(nextLayers);
       }
       const edges: Array<[Point2D, Point2D]> = [];
       for (const sp of valid) for (let i = 0; i < sp.length; i++) {
@@ -2446,7 +2700,8 @@ export function extractPageVisualBoxesFromOperatorList(
         if (cells !== null) {
           const surviving = cells.filter((c) => pointInsidePolys(polygonCentroid(c), valid, clipMode));
           const bboxPct = surviving.length > 0 ? boundsToNormalizedBBox(rawPolyBBox(surviving.flat())) : null;
-          return bboxPct ? { visiblePolys: surviving, clipLayers: nextLayers, hasHoles: parent.hasHoles || valid.length > 1 || !isConvexPolygon(valid[0]!), clipPct: bboxPct, clippedEmpty: false } : EMPTY_CLIP(nextLayers);
+          return bboxPct ? { visiblePolys: surviving, clipLayers: nextLayers, hasHoles: parent.hasHoles || valid.length > 1
+            || !isConvexPolygon(valid[0]!), clipPct: bboxPct, clippedEmpty: false } : EMPTY_CLIP(nextLayers);
         }
       }
     }
@@ -2474,18 +2729,21 @@ export function extractPageVisualBoxesFromOperatorList(
     const { polys, truncated } = evalLayerForDomain(l, domain);
     return truncated ? null : polys;
   };
-  const clipPolyToActiveState = (poly: Point2D[] | null, override?: ReadonlyArray<IndexedPoly[] | null>): AnchorBBoxJson[] => {
+  const clipPolyToActiveState = (poly: Point2D[] | null, override?: ReadonlyArray<IndexedPoly[] | null>): Box[] => {
     if (!poly || currentClipState.clippedEmpty) return [];
     if (currentClipState.clipLayers.length === 0 && poly.every(([px, py]) => px >= 0 && px <= 100 && py >= 0 && py <= 100)) {
       const b = polygonToNormalizedBBox(poly);
       return b ? [b] : [];
     }
     if (currentClipState.visiblePolys !== null) {
-      return groupBoxesByConnectivity(intersectPolySets([poly], currentClipState.visiblePolys).map(polygonToNormalizedBBox).filter((b): b is AnchorBBoxJson => b !== null), 0.4);
+      return groupBoxesByConnectivity(intersectPolySets([poly], currentClipState.visiblePolys).map(polygonToNormalizedBBox).filter((b): b is Box => b !== null), 0.4);
     }
     const vpClipped = intersectConvexPolygons(poly, VIEWPORT_POLY);
     if (vpClipped.length < 3 || Math.abs(polygonSignedArea(vpClipped)) <= 1e-4) return [];
-    if (currentClipState.clipLayers.length === 0) { const b = polygonToNormalizedBBox(vpClipped); return b ? [b] : []; }
+    if (currentClipState.clipLayers.length === 0) {
+      const b = polygonToNormalizedBBox(vpClipped);
+      return b ? [b] : [];
+    }
     const eff = clampBoundsToLayers(rawPolyBBox(vpClipped));
     if (!eff) return [];
     let cells: Point2D[][] = [vpClipped];
@@ -2508,7 +2766,8 @@ export function extractPageVisualBoxesFromOperatorList(
         if (!useScoped && !layer.cachedVisiblePolys && !layer.cacheTruncated) {
           const trunc = { value: false };
           const built = indexPolys(evaluateCompoundPolygons(layer.subpaths, layer.rule, { x0: 0, y0: 0, x1: 100, y1: 100 }, trunc));
-          if (trunc.value) layer.cacheTruncated = true; else layer.cachedVisiblePolys = built;
+          if (trunc.value) layer.cacheTruncated = true;
+          else layer.cachedVisiblePolys = built;
         }
         for (const c of cells) {
           const cr = rawPolyBBox(c);
@@ -2524,33 +2783,42 @@ export function extractPageVisualBoxesFromOperatorList(
       }
       cells = next;
     }
-    return groupBoxesByConnectivity(cells.map(polygonToNormalizedBBox).filter((b): b is AnchorBBoxJson => b !== null), 0.4);
+    return groupBoxesByConnectivity(cells.map(polygonToNormalizedBBox).filter((b): b is Box => b !== null), 0.4);
   };
 
-  const recordRasterBBox = (clipped: AnchorBBoxJson | null, allowThin = false) => {
+  const recordRasterBBox = (clipped: Box | null, allowThin = false) => {
     if (!clipped || clipped.w <= 0 || clipped.h <= 0) return;
     if (!allowThin && clipped.w < 5 && clipped.h < 5 && (clipped.w < 0.2 || clipped.h < 0.2)) return;
     if (clipped.w >= 90 && clipped.h >= 85) rawSingleFullPageImages.push(clipped);
-    else { rawNonFullRasterBoxes.push(clipped); formStack.at(-1)?.imageBoxes.push(clipped); }
+    else {
+      rawNonFullRasterBoxes.push(clipped);
+      formStack.at(-1)?.imageBoxes.push(clipped);
+    }
     for (const f of formStack) f.hasImage = true;
   };
-  const recordImagePoly = (poly: Point2D[] | null) => { const ps = clipPolyToActiveState(poly); for (const b of ps) recordRasterBBox(b, ps.length >= 2); };
-  const pushVecBox = (c: AnchorBBoxJson, af: FormFrame | undefined | null = formStack.at(-1)) => {
+  const recordImagePoly = (poly: Point2D[] | null) => {
+    const ps = clipPolyToActiveState(poly);
+    for (const b of ps) recordRasterBBox(b, ps.length >= 2);
+  };
+  const pushVecBox = (c: Box, af: FormFrame | undefined | null = formStack.at(-1)) => {
     if ((c.w < 0.05 && c.h < 0.05) || (c.w >= 95 && c.h >= 95)) return;
-    if (af) { af.hasVector = true; af.vectorBoxes.push(c); } else rawVectorBoxes.push(c);
+    if (af) {
+      af.hasVector = true;
+      af.vectorBoxes.push(c);
+    } else rawVectorBoxes.push(c);
   };
   const recordVectorPoly = (poly: Point2D[] | null) => {
     const af = formStack.at(-1);
     for (const c of clipPolyToActiveState(poly)) pushVecBox(c, af);
   };
 
-  const isCaptionOwnedByOther = (cap: PositionedPdfLine, cur: AnchorBBoxJson, others: ReadonlyArray<AnchorBBoxJson>, extras?: ReadonlyArray<AnchorBBoxJson>, skip = -1) => {
+  const isCaptionOwnedByOther = (cap: PositionedPdfLine, cur: Box, others: Boxes, extras?: Boxes, skip = -1) => {
     const curD = Math.min(Math.abs(cap.y - (cur.y + cur.h)), Math.abs(cur.y - (cap.y + cap.h)));
-    const closer = (ob: AnchorBBoxJson) => ob.w >= 6 && ob.h >= 4 && xOverlap(lineToBox(cap), ob) > 0 && Math.min(Math.abs(cap.y - (ob.y + ob.h)), Math.abs(ob.y - (cap.y + cap.h))) + 1 < curD;
+    const closer = (ob: Box) => ob.w >= 6 && ob.h >= 4 && xOverlap(lineToBox(cap), ob) > 0 && Math.min(Math.abs(cap.y - (ob.y + ob.h)), Math.abs(ob.y - (cap.y + cap.h))) + 1 < curD;
     return others.some(closer) || Boolean(extras?.some((ob, i) => i !== skip && closer(ob)));
   };
 
-  const splitStrokes = (pieces: ReadonlyArray<AnchorBBoxJson>, isDashed: boolean, isClipTrunc: boolean, others: ReadonlyArray<AnchorBBoxJson>, extras?: ReadonlyArray<AnchorBBoxJson>, skip = -1): AnchorBBoxJson[] => {
+  const splitStrokes = (pieces: Boxes, isDashed: boolean, isClipTrunc: boolean, others: Boxes, extras?: Boxes, skip = -1): Box[] => {
     const uAll = unionBBox(pieces);
     if (!uAll || !pageLines?.length || (isDashed && !isClipTrunc)) return uAll ? [uAll] : [];
     const rel = pageLines.filter((ln) => ln.text.trim() && ln.y >= uAll.y - 18 && ln.y <= uAll.y + uAll.h + 18 && ln.x + ln.w >= uAll.x - 10 && ln.x <= uAll.x + uAll.w + 10);
@@ -2561,16 +2829,21 @@ export function extractPageVisualBoxesFromOperatorList(
       let maxE = axis === 'x' ? s[0]!.x + s[0]!.w : s[0]!.y + s[0]!.h, bestMid: number | null = null, bestG = 0;
       for (let k = 1; k < s.length; k++) {
         const curS = axis === 'x' ? s[k]!.x : s[k]!.y, curE = curS + (axis === 'x' ? s[k]!.w : s[k]!.h);
-        if (curS - maxE > 0.2 && curS - maxE > bestG && valid(maxE, curS)) { bestG = curS - maxE; bestMid = (maxE + curS) * 0.5; }
+        if (curS - maxE > 0.2 && curS - maxE > bestG && valid(maxE, curS)) {
+          bestG = curS - maxE;
+          bestMid = (maxE + curS) * 0.5;
+        }
         maxE = Math.max(maxE, curE);
       }
       return bestMid;
     };
-    const matchCap = (box: AnchorBBoxJson, pred: (cx: number) => boolean, exclude?: PositionedPdfLine) =>
-      rel.find((ln) => ln !== exclude && IS_CAPTION_LINE(ln.text.trim()) && !isCaptionOwnedByOther(ln, uAll, others, extras, skip) && pred(ln.x + ln.w * 0.5) && Math.min(Math.abs(ln.y - (box.y + box.h)), Math.abs(box.y - (ln.y + ln.h))) <= 18 && ln.x + ln.w >= box.x - 4 && ln.x <= box.x + box.w + 4);
+    const matchCap = (box: Box, pred: (cx: number) => boolean, exclude?: PositionedPdfLine) =>
+      rel.find((ln) => ln !== exclude && IS_CAPTION_LINE(ln.text.trim()) && !isCaptionOwnedByOther(ln, uAll, others, extras, skip)
+        && pred(ln.x + ln.w * 0.5) && Math.min(Math.abs(ln.y - (box.y + box.h)), Math.abs(box.y - (ln.y + ln.h))) <= 18
+        && ln.x + ln.w >= box.x - 4 && ln.x <= box.x + box.w + 4);
     const trySplitAxis = (axis: 'x' | 'y', mid: number | null) => {
       if (mid === null) return null;
-      const coord = (p: AnchorBBoxJson) => (axis === 'x' ? p.x + p.w * 0.5 : p.y + p.h * 0.5);
+      const coord = (p: Box) => (axis === 'x' ? p.x + p.w * 0.5 : p.y + p.h * 0.5);
       const a = pieces.filter((p) => coord(p) < mid), b = pieces.filter((p) => coord(p) >= mid);
       const uA = unionBBox(a), uB = unionBBox(b);
       if (!uA || !uB || uA.w < 8 || uA.h < 6 || uB.w < 8 || uB.h < 6) return null;
@@ -2583,7 +2856,8 @@ export function extractPageVisualBoxesFromOperatorList(
       const lc = matchCap(uL, (cx) => cx < mid);
       return Boolean(lc && matchCap(uR, (cx) => cx >= mid, lc));
     });
-    const sy = sx === null ? findGap('y', (gL, gR) => hasInterveningCaptionOrProseBetween({ x: uAll.x, y: uAll.y, w: uAll.w, h: Math.max(0.1, gL - uAll.y) }, { x: uAll.x, y: gR, w: uAll.w, h: Math.max(0.1, uAll.y + uAll.h - gR) }, rel)) : null;
+    const sy = sx === null ? findGap('y', (gL, gR) => hasInterveningCaptionOrProseBetween({ x: uAll.x, y: uAll.y,
+      w: uAll.w, h: Math.max(0.1, gL - uAll.y) }, { x: uAll.x, y: gR, w: uAll.w, h: Math.max(0.1, uAll.y + uAll.h - gR) }, rel)) : null;
     return trySplitAxis('x', sx) ?? trySplitAxis('y', sy) ?? [uAll];
   };
 
@@ -2596,7 +2870,10 @@ export function extractPageVisualBoxesFromOperatorList(
     const useForm = Boolean(tight && !disjoint && !frame.hadInnerClip && !clipHasHoles && (frame.hasShading || (vecUnion && vecUnion.w * vecUnion.h >= frame.bboxPct!.w * frame.bboxPct!.h * 0.15)));
     const push = useForm && frame.bboxPct ? [frame.bboxPct] : frame.vectorBoxes;
     if (push.length === 0) return;
-    if (parent) { parent.hasVector = true; parent.vectorBoxes.push(...push); } else rawVectorBoxes.push(...push);
+    if (parent) {
+      parent.hasVector = true;
+      parent.vectorBoxes.push(...push);
+    } else rawVectorBoxes.push(...push);
   };
 
   const applyDash = (d: unknown, p: unknown) => {
@@ -2632,25 +2909,32 @@ export function extractPageVisualBoxesFromOperatorList(
     else if (fn === OPS.eoClip) pendingPathClip = 'evenodd';
     else if (fn === OPS.endPath) pendingPathClip = null;
     else if (fn === OPS.beginGroup) {
-      const savedDepth = gStateStack.length; pushGState(); pendingPathClip = null;
+      const savedDepth = gStateStack.length;
+      pushGState();
+      pendingPathClip = null;
       const g = (Array.isArray(args) ? args[0] : args) as { bbox?: ArrayLike<number> | null; matrix?: ArrayLike<number> | null } | null | undefined;
       currentClipState = applyClipBox(g?.bbox, g && isNumericArrayLike(g.matrix, 6) ? multiplyMatrix2D(ctm, toMatrix2D(g.matrix)) : ctm, currentClipState);
       frameDepthStack.push({ savedDepth, isGroup: true, hadOwnBbox: isNumericArrayLike(g?.bbox, 4) });
     } else if (fn === OPS.endGroup) {
       pendingPathClip = null;
       if (frameDepthStack.at(-1)?.isGroup) {
-        const f = frameDepthStack.pop()!; restoreTo(f.savedDepth);
+        const f = frameDepthStack.pop()!;
+        restoreTo(f.savedDepth);
         if (f.hadOwnBbox) for (const ff of formStack) ff.hadInnerClip = true;
       } else popGState();
     } else if (fn === OPS.transform && isNumericArrayLike(args, 6)) ctm = multiplyMatrix2D(ctm, toMatrix2D(args));
     else if (fn === OPS.paintFormXObjectBegin) {
-      const savedDepth = gStateStack.length; pushGState(); pendingPathClip = null;
+      const savedDepth = gStateStack.length;
+      pushGState();
+      pendingPathClip = null;
       const fa = Array.isArray(args) ? args : [];
       if (isNumericArrayLike(fa[0], 6)) ctm = multiplyMatrix2D(ctm, toMatrix2D(fa[0]));
       const hadOwnBbox = isNumericArrayLike(fa[1], 4);
       currentClipState = applyClipBox(fa[1] as ArrayLike<number> | null | undefined, ctm, currentClipState);
       frameDepthStack.push({ savedDepth, isGroup: false, hadOwnBbox });
-      formStack.push({ savedDepth, bboxPct: currentClipState.clipPct, clippedEmpty: currentClipState.clippedEmpty, hadInnerClip: false, hadOwnBbox, hasImage: false, hasVector: false, hasShading: false, hasText: false, pendingStrokeCount: 0, vectorBoxes: [], imageBoxes: [] });
+      formStack.push({ savedDepth, bboxPct: currentClipState.clipPct, clippedEmpty: currentClipState.clippedEmpty,
+        hadInnerClip: false, hadOwnBbox, hasImage: false, hasVector: false, hasShading: false, hasText: false,
+        pendingStrokeCount: 0, vectorBoxes: [], imageBoxes: [] });
     } else if (fn === OPS.paintFormXObjectEnd) {
       pendingPathClip = null;
       const frame = formStack.pop();
@@ -2675,7 +2959,7 @@ export function extractPageVisualBoxesFromOperatorList(
       const sx = Number(ra[1] ?? 1), kx = isMask ? Number(ra[2] ?? 0) : 0, ky = isMask ? Number(ra[3] ?? 0) : 0, sy = Number(ra[isMask ? 4 : 2] ?? 1);
       const posArr = ra[isMask ? 5 : 3];
       if (isNumericArrayLike(posArr, 2)) {
-        const vis: AnchorBBoxJson[] = [];
+        const vis: Box[] = [];
         for (let p = 0; p + 1 < Math.min(posArr.length, 40_000); p += 2) {
           vis.push(...clipPolyToActiveState(rectToViewportPolygon(0, 0, 1, 1, multiplyMatrix2D(ctm, [sx, kx, ky, sy, Number(posArr[p] ?? 0), Number(posArr[p + 1] ?? 0)]), vpTransform, pageW, pageH)));
         }
@@ -2684,7 +2968,8 @@ export function extractPageVisualBoxesFromOperatorList(
     } else if (fn === OPS.constructPath && Array.isArray(args) && args.length >= 3) {
       const pathOp = Number(args[0]), rawSubpaths = args[1], minMax = args[2];
       const hasSub = Array.isArray(rawSubpaths) && rawSubpaths.length > 0;
-      const pendingClip = pendingPathClip; pendingPathClip = null;
+      const pendingClip = pendingPathClip;
+      pendingPathClip = null;
 
       if (PAINTING_PATH_OPS.has(pathOp)) {
         const isFill = pathOp !== OPS.stroke && pathOp !== OPS.closeStroke, isStroke = STROKE_PATH_OPS.has(pathOp);
@@ -2703,8 +2988,9 @@ export function extractPageVisualBoxesFromOperatorList(
         }
         if (isStroke && hasSub) {
           handled = true;
-          const strokeGroups = parseConstructPathStrokeSubpathGroupsToViewportPolys(rawSubpaths, Math.max(0, lineWidth * 0.5), ctm, vpTransform, pageW, pageH, { lineCap, lineJoin, miterLimit, dashArray, dashPhase });
-          let clipComps: AnchorBBoxJson[] | null = null;
+          const strokeGroups = parseConstructPathStrokeSubpathGroupsToViewportPolys(rawSubpaths, Math.max(0, lineWidth * 0.5),
+            ctm, vpTransform, pageW, pageH, { lineCap, lineJoin, miterLimit, dashArray, dashPhase });
+          let clipComps: Box[] | null = null;
           for (const grp of strokeGroups) {
             let grpLayerPolys: Array<IndexedPoly[] | null> | undefined;
             let grpEnv: BoxBounds | null = null;
@@ -2736,7 +3022,7 @@ export function extractPageVisualBoxesFromOperatorList(
               isClipTrunc = isSubpathTruncatedIntoMultipleComponents(grp.rawPolyline, grp.closed, activeClipPolys);
             }
             if (clipComps === null) clipComps = currentClipState.clipLayers.length > 0 ? clipPolyToActiveState([...VIEWPORT_POLY]) : [];
-            const emitBucket = (pieces: ReadonlyArray<AnchorBBoxJson>) => {
+            const emitBucket = (pieces: Boxes) => {
               if (pieces.length === 0) return;
               const af = formStack.at(-1) ?? null;
               if (!pageLines?.length || pieces.length === 1) {
@@ -2747,10 +3033,13 @@ export function extractPageVisualBoxesFromOperatorList(
               const u = unionBBox(pieces);
               if (!u) return;
               pendingStrokeBuckets.push({ pieces: [...pieces], union: u, isDashed: grp.isDashed, isClipTruncated: isClipTrunc, targetForm: af });
-              if (af) { af.hasVector = true; af.pendingStrokeCount += 1; }
+              if (af) {
+                af.hasVector = true;
+                af.pendingStrokeCount += 1;
+              }
             };
             if (clipComps.length >= 2) {
-              const buckets = clipComps.map(() => [] as AnchorBBoxJson[]), unbucketed: AnchorBBoxJson[] = [];
+              const buckets = clipComps.map(() => [] as Box[]), unbucketed: Box[] = [];
               for (const vb of visBoxes) {
                 const idx = clipComps.findIndex((cc) => xOverlap(vb, cc) > -0.05 && yOverlap(vb, cc) > -0.05);
                 (idx >= 0 ? buckets[idx]! : unbucketed).push(vb);
@@ -2778,7 +3067,12 @@ export function extractPageVisualBoxesFromOperatorList(
     } else if (fn === OPS.shadingFill && !currentClipState.clippedEmpty && currentClipState.clipPct) {
       const shade = clipPolyToActiveState([...VIEWPORT_POLY]).filter((b) => !(b.w >= 95 && b.h >= 95) && b.w > 0.2 && b.h > 0.2);
       const af = formStack.at(-1);
-      if (shade.length > 0) { if (af) { af.hasShading = af.hasVector = true; af.vectorBoxes.push(...shade); } else rawVectorBoxes.push(...shade); }
+      if (shade.length > 0) {
+        if (af) {
+          af.hasShading = af.hasVector = true;
+          af.vectorBoxes.push(...shade);
+        } else rawVectorBoxes.push(...shade);
+      }
     }
   }
 
@@ -2790,21 +3084,25 @@ export function extractPageVisualBoxesFromOperatorList(
       const split = splitStrokes(bkt.pieces, bkt.isDashed, bkt.isClipTruncated, sharedBase, unions, bi);
       for (const comp of split.length === 1 ? split : groupBoxesByConnectivity(split, 0.4)) {
         if ((comp.w < 0.05 && comp.h < 0.05) || (comp.w >= 95 && comp.h >= 95)) continue;
-        if (bkt.targetForm) bkt.targetForm.vectorBoxes.push(comp); else rawVectorBoxes.push(comp);
+        if (bkt.targetForm) bkt.targetForm.vectorBoxes.push(comp);
+        else rawVectorBoxes.push(comp);
       }
     }
   }
   for (const df of deferredForms) finalizeForm(df.frame, df.parent, df.clipHasHoles);
 
-  const fullPageImageBoxes: AnchorBBoxJson[] = [];
-  if (rawSingleFullPageImages.length > 0) { const bg = unionBBox(rawSingleFullPageImages); if (bg) fullPageImageBoxes.push(bg); }
+  const fullPageImageBoxes: Box[] = [];
+  if (rawSingleFullPageImages.length > 0) {
+    const bg = unionBBox(rawSingleFullPageImages);
+    if (bg) fullPageImageBoxes.push(bg);
+  }
   const { stitchedFullPages, stitchedMemberIndices } = stitchFullPageStripTiles(rawNonFullRasterBoxes);
   fullPageImageBoxes.push(...stitchedFullPages);
   const { scatterBoxes: rScatter, remaining: rNonScatter } = clusterTinyScatterMarkers(rawNonFullRasterBoxes.filter((_, i) => !stitchedMemberIndices.has(i)), pageLines);
   let imageBoxes = mergeAdjacentBoxes([...rScatter, ...clusterCoBaselineVectorBars(rNonScatter, pageLines)], 1.5, 96).filter((b) => b.w >= 5 && b.h >= 4).slice(0, 8);
   const rawVectors = clusterAndMergeVectorBoxes(rawVectorBoxes, pageLines).filter((b) => b.w >= 8 && b.h >= 6 && !(b.w >= 95 && b.h >= 95)).slice(0, 12);
 
-  const vectorBoxes: AnchorBBoxJson[] = [], droppedImgs = new Set<number>();
+  const vectorBoxes: Box[] = [], droppedImgs = new Set<number>();
   for (const vb of rawVectors) {
     const vbA = Math.max(1e-6, vb.w * vb.h);
     let subsumed = false;
@@ -2812,7 +3110,10 @@ export function extractPageVisualBoxesFromOperatorList(
       const ib = imageBoxes[idx]!, ibA = Math.max(1e-6, ib.w * ib.h), xo = xOverlap(vb, ib), yo = yOverlap(vb, ib);
       if (xo <= 0 || yo <= 0) continue;
       const inter = xo * yo;
-      if (ibA >= vbA * 0.8 && inter / vbA > 0.65) { subsumed = true; break; }
+      if (ibA >= vbA * 0.8 && inter / vbA > 0.65) {
+        subsumed = true;
+        break;
+      }
       if (vbA > ibA * 1.6 && inter / ibA > 0.65) droppedImgs.add(idx);
     }
     if (!subsumed) vectorBoxes.push(vb);
@@ -2822,13 +3123,17 @@ export function extractPageVisualBoxesFromOperatorList(
 }
 
 async function extractPdfPositionedPages(buffer: Buffer): Promise<{
-  numPages: number; totalChars: number; pagesLines: PositionedPdfLine[][];
-  pagesImageBoxes: AnchorBBoxJson[][]; pagesVectorBoxes: AnchorBBoxJson[][]; pagesFullPageImageBoxes: AnchorBBoxJson[][];
+  numPages: number;
+  totalChars: number;
+  pagesLines: PositionedPdfLine[][];
+  pagesImageBoxes: Box[][];
+  pagesVectorBoxes: Box[][];
+  pagesFullPageImageBoxes: Box[][];
 } | null> {
   try {
     const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer), disableFontFace: true, useSystemFonts: true, verbosity: 0 });
     const pdfDoc = await loadingTask.promise;
-    const pagesLines: PositionedPdfLine[][] = [], pagesImageBoxes: AnchorBBoxJson[][] = [], pagesVectorBoxes: AnchorBBoxJson[][] = [], pagesFullPageImageBoxes: AnchorBBoxJson[][] = [];
+    const pagesLines: PositionedPdfLine[][] = [], pagesImageBoxes: Box[][] = [], pagesVectorBoxes: Box[][] = [], pagesFullPageImageBoxes: Box[][] = [];
     let totalChars = 0;
     try {
       for (let p = 1; p <= pdfDoc.numPages; p++) {
@@ -2855,11 +3160,16 @@ async function extractPdfPositionedPages(buffer: Buffer): Promise<{
             applyMatrix2D(vpTransform, px + vx * fontH * 0.85, py + vy * fontH * 0.85),
             applyMatrix2D(vpTransform, px + ux * itemW + vx * fontH * 0.85, py + uy * itemW + vy * fontH * 0.85),
           ]);
-          spans.push({ text: str, x: clampPct((bb.x0 / pageW) * 100), y: clampPct((bb.y0 / pageH) * 100), w: clampPct(((bb.x1 - bb.x0) / pageW) * 100), h: clampPct(Math.max(0.6, ((bb.y1 - bb.y0) / pageH) * 100)), fontSize: fontH });
+          spans.push({ text: str, x: clampPct((bb.x0 / pageW) * 100), y: clampPct((bb.y0 / pageH) * 100),
+            w: clampPct(((bb.x1 - bb.x0) / pageW) * 100), h: clampPct(Math.max(0.6, ((bb.y1 - bb.y0) / pageH) * 100)),
+            fontSize: fontH });
         }
         const lines = assemblePositionedLines(p, spans);
         const vis = opList ? extractPageVisualBoxesFromOperatorList(opList, viewport, lines) : { imageBoxes: [], vectorBoxes: [], fullPageImageBoxes: [] };
-        pagesLines.push(lines); pagesImageBoxes.push(vis.imageBoxes); pagesVectorBoxes.push(vis.vectorBoxes); pagesFullPageImageBoxes.push(vis.fullPageImageBoxes);
+        pagesLines.push(lines);
+        pagesImageBoxes.push(vis.imageBoxes);
+        pagesVectorBoxes.push(vis.vectorBoxes);
+        pagesFullPageImageBoxes.push(vis.fullPageImageBoxes);
       }
     } finally {
       await pdfDoc.cleanup().catch(() => undefined);
@@ -2916,8 +3226,20 @@ export async function postJsonWithNodeHttp(opts: NodeHttpJsonPostOptions): Promi
     let settled = false;
     let req: http.ClientRequest | null = null;
     const cleanup = () => opts.signal?.removeEventListener('abort', onAbort);
-    const fail = (err: Error) => { if (!settled) { settled = true; cleanup(); reject(err); } };
-    const succeed = (res: NodeHttpJsonPostResponse) => { if (!settled) { settled = true; cleanup(); resolve(res); } };
+    const fail = (err: Error) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    };
+    const succeed = (res: NodeHttpJsonPostResponse) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve(res);
+      }
+    };
     const onAbort = () => {
       const err = createHttpAbortError('PP-StructureV3 HTTP request aborted.', opts.signal?.reason);
       req?.destroy(err);
@@ -2955,7 +3277,7 @@ function isSafeParserHttpUrl(rawUrl: string): URL | null {
   }
 }
 
-function resolveConfiguredPPStructureUrls(env: Record<string, string | undefined> = process.env) {
+function resolveConfiguredPPStructureUrls(env: EnvMap = process.env) {
   const raw = (env.FIELDNOTES_PP_STRUCTURE_URL ?? '').trim() || (env.PP_STRUCTURE_V3_URL ?? '').trim();
   const explicit = raw.length > 0;
   if (explicit && DISABLED_PARSER_VALUES.has(raw.toLowerCase())) {
@@ -2977,12 +3299,12 @@ function isRemotePPStructureUrl(baseUrl: string): boolean {
   }
 }
 
-function resolvePPStructureAuth(env: Record<string, string | undefined> = process.env): { hasToken: boolean; authHeader: string | null } {
+function resolvePPStructureAuth(env: EnvMap = process.env): { hasToken: boolean; authHeader: string | null } {
   const raw = (env.PP_STRUCTURE_V3_TOKEN ?? env.FIELDNOTES_PP_STRUCTURE_TOKEN ?? '').trim();
   return raw ? { hasToken: true, authHeader: /^(?:Bearer|token)\s+/i.test(raw) ? raw : `Bearer ${raw}` } : { hasToken: false, authHeader: null };
 }
 
-export function redactParserSecrets(text: string, env: Record<string, string | undefined> = process.env): string {
+export function redactParserSecrets(text: string, env: EnvMap = process.env): string {
   if (!text) return text;
   const secrets = new Set<string>();
   const add = (raw: string | undefined) => {
@@ -2992,7 +3314,10 @@ export function redactParserSecrets(text: string, env: Record<string, string | u
     const stripped = t.replace(/^(?:Bearer|token)\s+/i, '').trim();
     if (stripped.length >= 3) {
       secrets.add(stripped);
-      try { const enc = encodeURIComponent(stripped); if (enc.length >= 3) secrets.add(enc); } catch { /* ignore */ }
+      try {
+        const enc = encodeURIComponent(stripped);
+        if (enc.length >= 3) secrets.add(enc);
+      } catch { /* ignore */ }
     }
   };
   for (const src of env === process.env ? [env] : [env, process.env]) {
@@ -3015,11 +3340,11 @@ const ACCELERATOR_ALIASES: Record<string, ParserAcceleratorMode> = {
   builtin: 'builtin', builtin_local: 'builtin', local: 'builtin',
 };
 
-export function resolveParserAcceleratorMode(env: Record<string, string | undefined> = process.env): ParserAcceleratorMode {
+export function resolveParserAcceleratorMode(env: EnvMap = process.env): ParserAcceleratorMode {
   return ACCELERATOR_ALIASES[(env.FIELDNOTES_PARSER_ACCELERATOR ?? '').trim().toLowerCase()] ?? 'auto';
 }
 
-export function getParserAcceleratorHealthSummary(env: Record<string, string | undefined> = process.env): NonNullable<HealthResponse['parserAccelerator']> {
+export function getParserAcceleratorHealthSummary(env: EnvMap = process.env): NonNullable<HealthResponse['parserAccelerator']> {
   const ppUrls = resolveConfiguredPPStructureUrls(env);
   const rawVlm = (env.FIELDNOTES_LOCAL_VLM_URL ?? '').trim();
   const rawCli = (env.FIELDNOTES_VISION_CLI_HARNESS ?? env.FIELDNOTES_CLI_HARNESS ?? '').trim();
@@ -3033,11 +3358,24 @@ export function getParserAcceleratorHealthSummary(env: Record<string, string | u
 }
 
 export interface PPStructureProbeResult {
-  configured: boolean; explicit: boolean; healthy: boolean; reachable: boolean;
-  httpStatus: number | null; authError: boolean; endpoint: string | null; baseUrl: string | null;
-  isRemote: boolean; device: 'gpu' | 'cpu'; gpuAvailable: boolean; gpuName: string | null;
-  recommendedBatchSize: number; maxConcurrency: number; authRequired: boolean;
-  serviceVersion?: string; capabilities: ParserServiceStatus['capabilities']; statusText: string;
+  configured: boolean;
+  explicit: boolean;
+  healthy: boolean;
+  reachable: boolean;
+  httpStatus: number | null;
+  authError: boolean;
+  endpoint: string | null;
+  baseUrl: string | null;
+  isRemote: boolean;
+  device: 'gpu' | 'cpu';
+  gpuAvailable: boolean;
+  gpuName: string | null;
+  recommendedBatchSize: number;
+  maxConcurrency: number;
+  authRequired: boolean;
+  serviceVersion?: string;
+  capabilities: ParserServiceStatus['capabilities'];
+  statusText: string;
 }
 
 const makePpProbe = (overrides: Partial<PPStructureProbeResult> & Pick<PPStructureProbeResult, 'statusText'>): PPStructureProbeResult => ({
@@ -3047,7 +3385,7 @@ const makePpProbe = (overrides: Partial<PPStructureProbeResult> & Pick<PPStructu
   capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES }, ...overrides,
 });
 
-export async function probePPStructureHealth(env: Record<string, string | undefined> = process.env): Promise<PPStructureProbeResult> {
+export async function probePPStructureHealth(env: EnvMap = process.env): Promise<PPStructureProbeResult> {
   const urls = resolveConfiguredPPStructureUrls(env);
   const auth = resolvePPStructureAuth(env);
   if (urls.disabled) {
@@ -3066,9 +3404,17 @@ export async function probePPStructureHealth(env: Record<string, string | undefi
     }
     if (!res.ok) return makePpProbe({ ...reached, statusText: `Docker PP-StructureV3 responded HTTP ${res.status}; using built-in local parser.` });
     const body = (await res.json().catch(() => null)) as {
-      ok?: boolean; ready?: boolean; version?: string; serviceVersion?: string; device?: string;
-      gpuAvailable?: boolean; gpuName?: string | null; recommendedBatchSize?: number; maxConcurrency?: number;
-      authRequired?: boolean; capabilities?: Partial<ParserServiceStatus['capabilities']>;
+      ok?: boolean;
+      ready?: boolean;
+      version?: string;
+      serviceVersion?: string;
+      device?: string;
+      gpuAvailable?: boolean;
+      gpuName?: string | null;
+      recommendedBatchSize?: number;
+      maxConcurrency?: number;
+      authRequired?: boolean;
+      capabilities?: Partial<ParserServiceStatus['capabilities']>;
     } | null;
     const rawDev = typeof body?.device === 'string' ? body.device.trim().toLowerCase() : '';
     const isGpu = rawDev ? rawDev.startsWith('gpu') || rawDev.startsWith('cuda') : body?.gpuAvailable === true;
@@ -3094,7 +3440,9 @@ export async function probePPStructureHealth(env: Record<string, string | undefi
         layout: caps?.layout ?? true, tableMarkdown: caps?.tableMarkdown ?? true,
         formulaLatex: caps?.formulaLatex ?? true, figureCrop: caps?.figureCrop ?? true, page1CoverFilter: caps?.page1CoverFilter ?? true,
       },
-      statusText: isRemote ? `Remote PP-StructureV3 ready at ${urls.baseUrl}${gpuSuffix}` : isGpu ? `Docker PP-StructureV3 GPU ready at ${urls.baseUrl}${gpuSuffix}` : `Docker PP-StructureV3 ready at ${urls.baseUrl}`,
+      statusText: isRemote
+        ? `Remote PP-StructureV3 ready at ${urls.baseUrl}${gpuSuffix}`
+        : isGpu ? `Docker PP-StructureV3 GPU ready at ${urls.baseUrl}${gpuSuffix}` : `Docker PP-StructureV3 ready at ${urls.baseUrl}`,
     });
   } catch {
     return makePpProbe({ ...base, statusText: 'Built-in local PDF parser active (Docker PP-StructureV3 container not running).' });
@@ -3103,24 +3451,28 @@ export async function probePPStructureHealth(env: Record<string, string | undefi
   }
 }
 
-const isGlobalHostCliVisionDisabled = (env: Record<string, string | undefined>) =>
+const isGlobalHostCliVisionDisabled = (env: EnvMap) =>
   DISABLED_PARSER_VALUES.has((env.FIELDNOTES_HOST_CLI_VISION ?? '').trim().toLowerCase());
-const isHostCliVisionDisabled = (env: Record<string, string | undefined>, explicitHarnessId?: CliHarnessId | null) =>
+const isHostCliVisionDisabled = (env: EnvMap, explicitHarnessId?: CliHarnessId | null) =>
   isGlobalHostCliVisionDisabled(env) || (!explicitHarnessId && DISABLED_PARSER_VALUES.has((env.FIELDNOTES_VISION_CLI_HARNESS ?? '').trim().toLowerCase()));
 const makeEmptyHostCliStatus = (statusText: string, disabled: boolean): HostCliVisionStatus => ({
   available: false, ready: false, disabled, selectedHarness: null, selectedProtocol: null, pinnedHarness: null,
   harnesses: [], renderers: { pdftoppm: null, pymupdf: false, gs: null, preferredBackend: 'pure_js_fallback' }, statusText,
 });
 
-function buildEffectiveEnvForHostCliProbe(env: Record<string, string | undefined>, cliOpts?: CliHarnessOptions): Record<string, string | undefined> {
+function buildEffectiveEnvForHostCliProbe(env: EnvMap, cliOpts?: CliHarnessOptions): EnvMap {
   const hasPath = Object.prototype.hasOwnProperty.call(env, 'PATH');
   const hasHints = Boolean(cliOpts?.codexPath || cliOpts?.agyPath || cliOpts?.piPath || cliOpts?.claudePath || cliOpts?.dshPath || env.FIELDNOTES_VISION_CLI_HARNESS || env.FIELDNOTES_CLI_HARNESS);
   return env !== process.env && !hasPath && !hasHints ? { ...env, PATH: '' } : env;
 }
 
 interface HostCliVisionRawCacheEntry {
-  epoch: number; expiresAt: number; renderersExpiresAt?: number; harnessesCapturedAtMs?: number;
-  value?: HostCliVisionRawProbe; inflight?: Promise<HostCliVisionRawProbe>;
+  epoch: number;
+  expiresAt: number;
+  renderersExpiresAt?: number;
+  harnessesCapturedAtMs?: number;
+  value?: HostCliVisionRawProbe;
+  inflight?: Promise<HostCliVisionRawProbe>;
 }
 
 const hostCliVisionStatusCache = new Map<string, HostCliVisionRawCacheEntry>();
@@ -3135,14 +3487,14 @@ export function getHostCliVisionCacheGeneration(): number {
   return hostCliVisionCacheEpoch;
 }
 
-const hostCliVisionRawCacheKey = (env: Record<string, string | undefined>, opts?: CliHarnessOptions) => [
+const hostCliVisionRawCacheKey = (env: EnvMap, opts?: CliHarnessOptions) => [
   env.PATH ?? '', env.HOME ?? '', env.FIELDNOTES_CLI_HARNESS ?? '', env.FIELDNOTES_VISION_CLI_HARNESS ?? '',
   env.FIELDNOTES_HOST_CLI_VISION ?? '', env.FIELDNOTES_VISION_BATCH_PAGES ?? '', env.FIELDNOTES_VISION_CONCURRENCY ?? '',
   opts?.codexPath ?? '', opts?.agyPath ?? '', opts?.piPath ?? '', opts?.claudePath ?? '', opts?.dshPath ?? '',
 ].join('||');
 
 async function getHostCliVisionRaw(
-  effectiveEnv: Record<string, string | undefined>,
+  effectiveEnv: EnvMap,
   cliOpts?: CliHarnessOptions,
   precomputed?: { harnesses: ReadonlyArray<CliHarnessStatus>; generation?: number; capturedAtMs?: number },
 ): Promise<HostCliVisionRawProbe> {
@@ -3164,7 +3516,8 @@ async function getHostCliVisionRaw(
       const refresh = (async () => {
         const value: HostCliVisionRawProbe = { harnesses: reusable.value!.harnesses, renderers: await detectAvailablePdfRenderers(effectiveEnv) };
         if (hostCliVisionCacheEpoch === epoch && hostCliVisionStatusCache.get(cacheKey) === reusable) {
-          hostCliVisionStatusCache.set(cacheKey, { epoch, expiresAt: reusable.expiresAt, renderersExpiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS, harnessesCapturedAtMs: reusable.harnessesCapturedAtMs, value });
+          hostCliVisionStatusCache.set(cacheKey, { epoch, expiresAt: reusable.expiresAt, renderersExpiresAt: Date.now() + HOST_CLI_VISION_CACHE_TTL_MS,
+            harnessesCapturedAtMs: reusable.harnessesCapturedAtMs, value });
         }
         return value;
       })();
@@ -3199,9 +3552,10 @@ async function getHostCliVisionRaw(
 }
 
 async function getCachedHostCliVisionStatus(
-  env: Record<string, string | undefined>,
+  env: EnvMap,
   cliOpts?: CliHarnessOptions,
-  request?: { preferredCliHarnessId?: CliHarnessId | null; explicitHarnessId?: CliHarnessId | null; precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>; precomputedGeneration?: number; precomputedHarnessesCheckedAtMs?: number },
+  request?: { preferredCliHarnessId?: CliHarnessId | null; explicitHarnessId?: CliHarnessId | null; precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>;
+    precomputedGeneration?: number; precomputedHarnessesCheckedAtMs?: number },
 ): Promise<HostCliVisionStatus> {
   const explicitHarnessId = request?.explicitHarnessId ?? undefined;
   if (isHostCliVisionDisabled(env, explicitHarnessId)) return makeEmptyHostCliStatus('Host CLI vision disabled.', true);
@@ -3210,17 +3564,23 @@ async function getCachedHostCliVisionStatus(
     effectiveEnv,
     cliOpts,
     request?.precomputedHarnesses
-      ? { harnesses: request.precomputedHarnesses, ...(request.precomputedGeneration !== undefined ? { generation: request.precomputedGeneration } : {}), ...(request.precomputedHarnessesCheckedAtMs !== undefined ? { capturedAtMs: request.precomputedHarnessesCheckedAtMs } : {}) }
+      ? { harnesses: request.precomputedHarnesses, ...(request.precomputedGeneration !== undefined ? { generation: request.precomputedGeneration } : {}),
+        ...(request.precomputedHarnessesCheckedAtMs !== undefined ? { capturedAtMs: request.precomputedHarnessesCheckedAtMs } : {}) }
       : undefined,
   );
   return deriveHostCliVisionStatus(raw, effectiveEnv, request?.preferredCliHarnessId, explicitHarnessId);
 }
 
 export interface UnifiedParserStatusOptions {
-  cliHarnessOptions?: CliHarnessOptions; localVlmFetchFn?: typeof fetch;
-  multimodalConfigured?: boolean; multimodalProviderLabel?: string | null; multimodalIsRemote?: boolean;
-  preferredCliHarnessId?: CliHarnessId | null; precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
-  precomputedGeneration?: number; precomputedCliHarnessesCheckedAtMs?: number;
+  cliHarnessOptions?: CliHarnessOptions;
+  localVlmFetchFn?: typeof fetch;
+  multimodalConfigured?: boolean;
+  multimodalProviderLabel?: string | null;
+  multimodalIsRemote?: boolean;
+  preferredCliHarnessId?: CliHarnessId | null;
+  precomputedCliHarnesses?: ReadonlyArray<CliHarnessStatus>;
+  precomputedGeneration?: number;
+  precomputedCliHarnessesCheckedAtMs?: number;
 }
 
 export function buildMultimodalPlanContext(slot: { configured: boolean; providerLabel?: string | null; baseUrl?: string | null }) {
@@ -3229,10 +3589,14 @@ export function buildMultimodalPlanContext(slot: { configured: boolean; provider
 }
 
 const STATIC_PLANNED_ROUTES: Record<string, NonNullable<ParserServiceStatus['plannedRoute']>> = {
-  pp_structure_remote: { mode: 'pp_structure_v3_remote', isGuaranteedOffline: false, mayUseRemoteModel: true, label: 'PP-StructureV3 Remote', reason: 'Documents are routed to the configured remote PP-StructureV3 server.' },
-  pp_structure_gpu: { mode: 'pp_structure_v3_gpu', isGuaranteedOffline: true, mayUseRemoteModel: false, label: 'PP-StructureV3 Local (GPU)', reason: 'Runs locally via Docker PP-StructureV3 GPU acceleration.' },
-  pp_structure_cpu: { mode: 'pp_structure_v3_docker', isGuaranteedOffline: true, mayUseRemoteModel: false, label: 'PP-StructureV3 Local (Docker CPU)', reason: 'Runs locally via Docker PP-StructureV3 CPU service.' },
-  host_cli_vision: { mode: 'host_cli_vision', isGuaranteedOffline: false, mayUseRemoteModel: true, label: 'Host CLI Vision', reason: 'Uses the selected host CLI assistant for visual PDF extraction.' },
+  pp_structure_remote: { mode: 'pp_structure_v3_remote', isGuaranteedOffline: false, mayUseRemoteModel: true,
+    label: 'PP-StructureV3 Remote', reason: 'Documents are routed to the configured remote PP-StructureV3 server.' },
+  pp_structure_gpu: { mode: 'pp_structure_v3_gpu', isGuaranteedOffline: true, mayUseRemoteModel: false, label: 'PP-StructureV3 Local (GPU)',
+    reason: 'Runs locally via Docker PP-StructureV3 GPU acceleration.' },
+  pp_structure_cpu: { mode: 'pp_structure_v3_docker', isGuaranteedOffline: true, mayUseRemoteModel: false,
+    label: 'PP-StructureV3 Local (Docker CPU)', reason: 'Runs locally via Docker PP-StructureV3 CPU service.' },
+  host_cli_vision: { mode: 'host_cli_vision', isGuaranteedOffline: false, mayUseRemoteModel: true, label: 'Host CLI Vision',
+    reason: 'Uses the selected host CLI assistant for visual PDF extraction.' },
 };
 
 export function computePlannedParserRoute(
@@ -3260,11 +3624,12 @@ export function computePlannedParserRoute(
       reason: 'Built-in PDF layout will be enriched with the configured multimodal model when needed.',
     };
   }
-  return { mode: 'builtin_local', isGuaranteedOffline: true, mayUseRemoteModel: false, label: 'Built-in Local Parser (Offline)', reason: 'Uses local pdfjs-dist layout extraction with zero remote API calls.' };
+  return { mode: 'builtin_local', isGuaranteedOffline: true, mayUseRemoteModel: false, label: 'Built-in Local Parser (Offline)',
+    reason: 'Uses local pdfjs-dist layout extraction with zero remote API calls.' };
 }
 
 export async function getUnifiedParserServiceStatus(
-  env: Record<string, string | undefined> = process.env,
+  env: EnvMap = process.env,
   opts?: UnifiedParserStatusOptions,
 ): Promise<ParserServiceStatus> {
   const requestedAccelerator = resolveParserAcceleratorMode(env);
@@ -3285,17 +3650,20 @@ export async function getUnifiedParserServiceStatus(
 
   const ppUrls = resolveConfiguredPPStructureUrls(env);
   const ppProbe = ppSettled.status === 'fulfilled' ? ppSettled.value : (() => {
-    const msg = `PP-StructureV3 probe failed: ${errMsg(ppSettled.reason)}`; probeErrors.push(msg);
+    const msg = `PP-StructureV3 probe failed: ${errMsg(ppSettled.reason)}`;
+    probeErrors.push(msg);
     return makePpProbe({ configured: !ppUrls.disabled, explicit: ppUrls.explicit, baseUrl: ppUrls.baseUrl, statusText: msg });
   })();
   const localVlm = vlmSettled.status === 'fulfilled' ? vlmSettled.value : (() => {
-    const msg = `Local VLM probe failed: ${errMsg(vlmSettled.reason)}`; probeErrors.push(msg);
+    const msg = `Local VLM probe failed: ${errMsg(vlmSettled.reason)}`;
+    probeErrors.push(msg);
     const raw = (env.FIELDNOTES_LOCAL_VLM_URL ?? '').trim();
     return { configured: Boolean(raw), healthy: false, reachable: false, endpoint: raw || null, model: null, availableModels: [] as string[], statusText: msg };
   })();
   const hostCliDisabled = isHostCliVisionDisabled(env);
   const hostCli = cliSettled.status === 'fulfilled' ? cliSettled.value : (() => {
-    const msg = `Host CLI vision probe failed: ${errMsg(cliSettled.reason)}`; probeErrors.push(msg);
+    const msg = `Host CLI vision probe failed: ${errMsg(cliSettled.reason)}`;
+    probeErrors.push(msg);
     return makeEmptyHostCliStatus(msg, hostCliDisabled);
   })();
 
@@ -3349,38 +3717,77 @@ export async function getUnifiedParserServiceStatus(
   const base = { requestedAccelerator, activeAccelerator, channels, availableAccelerators, probeError };
   const ppActive = activeAccelerator === 'pp_structure_gpu' || activeAccelerator === 'pp_structure_remote' || activeAccelerator === 'pp_structure_cpu';
   const statusObj: ParserServiceStatus = ppActive
-    ? { ...base, mode: 'pp_structure_v3_docker', endpoint: ppProbe.endpoint, healthy: true, reachable: true, serviceVersion: ppProbe.serviceVersion, capabilities: ppProbe.capabilities, statusText: ppProbe.statusText, device: ppProbe.device, gpuAvailable: ppProbe.gpuAvailable, gpuName: ppProbe.gpuName, recommendedBatchSize: ppProbe.recommendedBatchSize, maxConcurrency: ppProbe.maxConcurrency, authRequired: ppProbe.authRequired }
+    ? {
+      ...base, mode: 'pp_structure_v3_docker', endpoint: ppProbe.endpoint, healthy: true, reachable: true,
+      serviceVersion: ppProbe.serviceVersion, capabilities: ppProbe.capabilities, statusText: ppProbe.statusText,
+      device: ppProbe.device, gpuAvailable: ppProbe.gpuAvailable, gpuName: ppProbe.gpuName,
+      recommendedBatchSize: ppProbe.recommendedBatchSize, maxConcurrency: ppProbe.maxConcurrency, authRequired: ppProbe.authRequired,
+    }
     : activeAccelerator === 'local_vlm'
-      ? { ...base, mode: 'local_vlm_openai', endpoint: localVlm.endpoint, healthy: true, reachable: true, capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES }, statusText: localVlm.statusText, device: 'vlm', gpuAvailable: false, gpuName: null, authRequired: Boolean((env.FIELDNOTES_LOCAL_VLM_API_KEY ?? '').trim()) }
+      ? {
+        ...base, mode: 'local_vlm_openai', endpoint: localVlm.endpoint, healthy: true, reachable: true,
+        capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES }, statusText: localVlm.statusText, device: 'vlm',
+        gpuAvailable: false, gpuName: null, authRequired: Boolean((env.FIELDNOTES_LOCAL_VLM_API_KEY ?? '').trim()),
+      }
       : activeAccelerator === 'host_cli_vision'
-        ? { ...base, mode: 'host_cli_vision', endpoint: null, healthy: true, reachable: true, capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES }, statusText: channels.hostCliVision!.statusText, device: 'cli_vision', gpuAvailable: false, gpuName: null, ...(hostCli.defaultBatchPages !== undefined ? { recommendedBatchSize: hostCli.defaultBatchPages } : {}), ...(hostCli.defaultConcurrency !== undefined ? { maxConcurrency: hostCli.defaultConcurrency } : {}), authRequired: false }
-        : { ...base, mode: 'builtin_local', endpoint: ppProbe.reachable ? ppProbe.endpoint : null, healthy: false, reachable: ppProbe.reachable, ...(ppProbe.serviceVersion ? { serviceVersion: ppProbe.serviceVersion } : {}), capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES }, statusText: ppProbe.statusText, device: 'builtin', gpuAvailable: ppProbe.gpuAvailable, gpuName: ppProbe.gpuName, recommendedBatchSize: ppProbe.recommendedBatchSize, maxConcurrency: ppProbe.maxConcurrency, authRequired: ppProbe.authRequired };
+        ? {
+          ...base, mode: 'host_cli_vision', endpoint: null, healthy: true, reachable: true,
+          capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES }, statusText: channels.hostCliVision!.statusText,
+          device: 'cli_vision', gpuAvailable: false, gpuName: null, authRequired: false,
+          ...(hostCli.defaultBatchPages !== undefined ? { recommendedBatchSize: hostCli.defaultBatchPages } : {}),
+          ...(hostCli.defaultConcurrency !== undefined ? { maxConcurrency: hostCli.defaultConcurrency } : {}),
+        }
+        : {
+          ...base, mode: 'builtin_local', endpoint: ppProbe.reachable ? ppProbe.endpoint : null,
+          healthy: false, reachable: ppProbe.reachable,
+          ...(ppProbe.serviceVersion ? { serviceVersion: ppProbe.serviceVersion } : {}),
+          capabilities: { ...DEFAULT_BUILTIN_CAPABILITIES }, statusText: ppProbe.statusText,
+          device: 'builtin', gpuAvailable: ppProbe.gpuAvailable, gpuName: ppProbe.gpuName,
+          recommendedBatchSize: ppProbe.recommendedBatchSize, maxConcurrency: ppProbe.maxConcurrency, authRequired: ppProbe.authRequired,
+        };
 
   statusObj.plannedRoute = computePlannedParserRoute(statusObj, { configured: opts?.multimodalConfigured, providerLabel: opts?.multimodalProviderLabel, isRemote: opts?.multimodalIsRemote });
   return statusObj;
 }
 
-export async function getPPStructureServiceStatus(env: Record<string, string | undefined> = process.env, opts?: UnifiedParserStatusOptions): Promise<ParserServiceStatus> {
+export async function getPPStructureServiceStatus(env: EnvMap = process.env, opts?: UnifiedParserStatusOptions): Promise<ParserServiceStatus> {
   return getUnifiedParserServiceStatus(env, opts);
 }
 
 export interface RemotePPStructureResult {
-  blocks: PPStructureLayoutBlock[]; numPages: number | null; provenance: 'pp_structure_v3_docker';
-  device: 'gpu' | 'cpu'; isRemote: boolean; batchSizeUsed: number; concurrencyUsed: number; elapsedMs: number;
+  blocks: PPStructureLayoutBlock[];
+  numPages: number | null;
+  provenance: 'pp_structure_v3_docker';
+  device: 'gpu' | 'cpu';
+  isRemote: boolean;
+  batchSizeUsed: number;
+  concurrencyUsed: number;
+  elapsedMs: number;
 }
 export interface RemotePPStructureCallOptions { preProbedHealth?: PPStructureProbeResult; onFailure?: (reason: string) => void }
 
 interface RemoteLayoutBlockItem {
-  block_label?: string; block_content?: string; block_bbox?: number[]; block_order?: number | null;
-  crop_uri?: string; cropUri?: string; markdown_table?: string; markdownTable?: string;
-  latex?: string; figure_caption?: string; figureCaption?: string;
+  block_label?: string;
+  block_content?: string;
+  block_bbox?: number[];
+  block_order?: number | null;
+  crop_uri?: string;
+  cropUri?: string;
+  markdown_table?: string;
+  markdownTable?: string;
+  latex?: string;
+  figure_caption?: string;
+  figureCaption?: string;
 }
 interface RemoteLayoutPageEntry {
   pageNo?: number;
   prunedResult?: { width?: number; height?: number; parsing_res_list?: RemoteLayoutBlockItem[] };
 }
 interface RemoteLayoutParsingResponse {
-  ok?: boolean; totalPages?: number; parsedPages?: number[]; provenance?: string;
+  ok?: boolean;
+  totalPages?: number;
+  parsedPages?: number[];
+  provenance?: string;
   result?: { layoutParsingResults?: RemoteLayoutPageEntry[] };
 }
 
@@ -3392,13 +3799,16 @@ const parseOptionalPositiveInt = (raw: string | undefined): number | null => {
 export async function tryRemotePaddleXPStructureV3(
   input: ModalityParseInput,
   ctx: ModalityParserContext,
-  env: Record<string, string | undefined> = process.env,
+  env: EnvMap = process.env,
   opts?: RemotePPStructureCallOptions,
 ): Promise<RemotePPStructureResult | null> {
   const startedAt = Date.now();
   if (!input.buffer || input.buffer.byteLength === 0) return null;
   const urls = resolveConfiguredPPStructureUrls(env);
-  if (urls.disabled) { opts?.onFailure?.('PP-StructureV3 endpoint disabled.'); return null; }
+  if (urls.disabled) {
+    opts?.onFailure?.('PP-StructureV3 endpoint disabled.');
+    return null;
+  }
 
   const health = opts?.preProbedHealth ?? (await probePPStructureHealth(env));
   const allowLegacy = urls.explicit && health.httpStatus === 404;
@@ -3407,7 +3817,10 @@ export async function tryRemotePaddleXPStructureV3(
     return null;
   }
   const targetUrl = health.endpoint ?? urls.parseUrl;
-  if (!targetUrl) { opts?.onFailure?.('PP-StructureV3 endpoint unavailable.'); return null; }
+  if (!targetUrl) {
+    opts?.onFailure?.('PP-StructureV3 endpoint unavailable.');
+    return null;
+  }
 
   const isImage = inferSourceModality(input.mimeType, input.filename, input.modality) === 'image';
   const isGpu = health.healthy && (health.device === 'gpu' || health.gpuAvailable === true);
@@ -3463,7 +3876,8 @@ export async function tryRemotePaddleXPStructureV3(
       const parsedPages = Array.isArray(json.parsedPages) ? json.parsedPages : null;
       let maxPageNo = fallbackStart - 1;
       const entries = (json.result?.layoutParsingResults ?? []).map((entry, idx) => {
-        const pageNo = typeof entry.pageNo === 'number' && entry.pageNo >= 1 ? entry.pageNo : parsedPages && typeof parsedPages[idx] === 'number' && parsedPages[idx]! >= 1 ? parsedPages[idx]! : fallbackStart + idx;
+        const pageNo = typeof entry.pageNo === 'number' && entry.pageNo >= 1 ? entry.pageNo : parsedPages
+          && typeof parsedPages[idx] === 'number' && parsedPages[idx]! >= 1 ? parsedPages[idx]! : fallbackStart + idx;
         if (pageNo > maxPageNo) maxPageNo = pageNo;
         return { pageNo, entry };
       });
@@ -3485,37 +3899,48 @@ export async function tryRemotePaddleXPStructureV3(
       for (let s = firstExtracted.maxPageNo + 1; s <= reportedTotalPages && ranges.length < 79; s += batchSize) {
         ranges.push({ start: s, end: Math.min(reportedTotalPages, s + batchSize - 1) });
       }
+      const fetchRange = async (r: { start: number; end: number }) => {
+        ctx.emitStep?.(`Parsing pages ${r.start}–${r.end} of ${reportedTotalPages} via PP-StructureV3…`);
+        const bj = await fetchBatch(r.start, r.end);
+        return bj?.result?.layoutParsingResults?.length ? extractEntries(bj, r.start) : null;
+      };
       if (concurrency <= 1 || ranges.length <= 1) {
         for (const r of ranges) {
-          ctx.emitStep?.(`Parsing pages ${r.start}–${r.end} of ${reportedTotalPages} via PP-StructureV3…`);
-          const bj = await fetchBatch(r.start, r.end);
-          if (!bj?.result?.layoutParsingResults?.length) break;
-          const ex = extractEntries(bj, r.start);
+          const ex = await fetchRange(r);
+          if (!ex) break;
           for (const it of ex.entries) allPages.push({ ...it, seq: pageSeq++ });
           if (ex.maxPageNo < r.start) break;
         }
       } else {
-        const batchOuts = await runWithConcurrency(ranges, concurrency, async (r) => {
-          ctx.emitStep?.(`Parsing pages ${r.start}–${r.end} of ${reportedTotalPages} via PP-StructureV3…`);
-          const bj = await fetchBatch(r.start, r.end);
-          return bj?.result?.layoutParsingResults?.length ? extractEntries(bj, r.start).entries : null;
-        });
-        for (const entries of batchOuts) if (entries) for (const it of entries) allPages.push({ ...it, seq: pageSeq++ });
+        const batchOuts = await runWithConcurrency(ranges, concurrency, async (r) => (await fetchRange(r))?.entries ?? null);
+        for (const entries of batchOuts) {
+          if (entries) {
+            for (const it of entries) allPages.push({ ...it, seq: pageSeq++ });
+          }
+        }
       }
     }
 
     allPages.sort((a, b) => a.pageNo - b.pageNo || a.seq - b.seq);
     const blocks: PPStructureLayoutBlock[] = [];
     let currentSection: string | null = 'Overview', proseAcc = '', prosePage = 1;
-    let proseBoxes: Array<AnchorBBoxJson | null> = [];
+    let proseBoxes: Array<Box | null> = [];
+    const pushPp = (
+      pageNo: number, kind: SourceAnchorKind, label: string, bbox: Box | null, rawText: string,
+      extra?: Partial<AnchorStructuredPayloadJson>,
+    ) => blocks.push({
+      pageNo, kind, sectionTitle: currentSection, locator: `Page ${pageNo} · ${label}`,
+      bbox, rawText, structuredPayload: extra ? { ...extra, ...PP_PROV } : PP_PROV,
+    });
     const flushProse = () => {
       const clean = proseAcc.trim();
       const box = unionBBox(proseBoxes);
-      proseAcc = ''; proseBoxes = [];
+      proseAcc = '';
+      proseBoxes = [];
       if (clean.length < 24) return;
-      blocks.push({ pageNo: prosePage, kind: 'paragraph', sectionTitle: currentSection, locator: `Page ${prosePage}${currentSection ? ` · ${currentSection.slice(0, 44)}` : ''}`, bbox: box, rawText: clean, structuredPayload: { parserProvenance: 'pp_structure_v3_docker' } });
+      pushPp(prosePage, 'paragraph', currentSection ? currentSection.slice(0, 44) : 'Overview', box, clean);
     };
-    const pushProse = (pageNo: number, content: string, bbox: AnchorBBoxJson | null) => {
+    const pushProse = (pageNo: number, content: string, bbox: Box | null) => {
       if (prosePage !== pageNo || proseAcc.length + content.length > TARGET_PROSE_MAX_CHARS) flushProse();
       prosePage = pageNo;
       proseAcc = proseAcc ? `${proseAcc} ${content}` : content;
@@ -3537,33 +3962,46 @@ export async function tryRemotePaddleXPStructureV3(
         const explicitCap = sanitizePdfTextSpan(blk.figure_caption ?? blk.figureCaption ?? '').trim();
         if ((!content && !explicitMd && !explicitLatex && !explicitCap && !cropUri) || ['header', 'footer', 'number', 'page_number'].includes(label)) continue;
         const rb = Array.isArray(blk.block_bbox) && blk.block_bbox.length >= 4 ? blk.block_bbox : null;
-        const bbox = rb ? normalizeBBox0To100({ x: (Number(rb[0]) / pageW) * 100, y: (Number(rb[1]) / pageH) * 100, w: ((Number(rb[2]) - Number(rb[0])) / pageW) * 100, h: ((Number(rb[3]) - Number(rb[1])) / pageH) * 100 }) : null;
+        const bbox = rb ? normalizeBBox0To100({ x: (Number(rb[0]) / pageW) * 100, y: (Number(rb[1]) / pageH) * 100,
+          w: ((Number(rb[2]) - Number(rb[0])) / pageW) * 100, h: ((Number(rb[3]) - Number(rb[1])) / pageH) * 100 }) : null;
 
-        if (label === 'doc_title' || label === 'paragraph_title') { flushProse(); if (content) currentSection = content.replace(/^#+\s*/, '').slice(0, 80); continue; }
-        if (label === 'reference') { flushProse(); continue; }
+        if (label === 'doc_title' || label === 'paragraph_title') {
+          flushProse();
+          if (content) currentSection = content.replace(/^#+\s*/, '').slice(0, 80);
+          continue;
+        }
+        if (label === 'reference') {
+          flushProse();
+          continue;
+        }
         if (label === 'table' || explicitMd || (label === 'chart' && (content.includes('<table') || content.includes('|')))) {
           flushProse();
           const md = convertHtmlTableToMarkdown(explicitMd || content);
-          if (md && !/Extracted Table Region/i.test(md)) blocks.push({ pageNo, kind: 'table', sectionTitle: currentSection, locator: `Page ${pageNo} · ${label === 'chart' ? 'Chart Table' : 'Table'}`, bbox, rawText: md, structuredPayload: { markdownTable: md, parserProvenance: 'pp_structure_v3_docker' } });
+          if (md && !/Extracted Table Region/i.test(md)) {
+            pushPp(pageNo, 'table', label === 'chart' ? 'Chart Table' : 'Table', bbox, md, { markdownTable: md });
+          }
           continue;
         }
         if (label.includes('formula')) {
           const cleanLatex = (explicitLatex || content).replace(/^\$\$|\$\$$/g, '').trim();
-          if (!isValidFormulaExpression(cleanLatex)) { if (content.length >= 24) pushProse(pageNo, content, bbox); continue; }
+          if (!isValidFormulaExpression(cleanLatex)) {
+            if (content.length >= 24) pushProse(pageNo, content, bbox);
+            continue;
+          }
           flushProse();
-          blocks.push({ pageNo, kind: 'formula', sectionTitle: currentSection, locator: `Page ${pageNo} · Formula`, bbox, rawText: cleanLatex, structuredPayload: { latex: cleanLatex, displayMode: true, parserProvenance: 'pp_structure_v3_docker' } });
+          pushPp(pageNo, 'formula', 'Formula', bbox, cleanLatex, { latex: cleanLatex, displayMode: true });
           continue;
         }
         if (['image', 'figure', 'chart', 'seal'].includes(label) || label.endsWith('_title')) {
           flushProse();
           const caption = explicitCap || content || `Figure on Page ${pageNo}`;
           if (!isImage && isPage1CoverOrLogoFigure(pageNo, bbox, caption, EXPLICIT_FIGURE_NUM_RE.test(caption) || label.endsWith('_title'))) continue;
-          blocks.push({ pageNo, kind: 'figure', sectionTitle: currentSection, locator: `Page ${pageNo} · ${label === 'seal' ? 'Seal' : 'Figure'}`, bbox, rawText: caption, structuredPayload: { figureCaption: caption, parserProvenance: 'pp_structure_v3_docker', ...(cropUri ? { cropUri } : {}) } });
+          pushPp(pageNo, 'figure', label === 'seal' ? 'Seal' : 'Figure', bbox, caption, { figureCaption: caption, ...(cropUri ? { cropUri } : {}) });
           continue;
         }
         if (label.includes('footnote')) {
           flushProse();
-          blocks.push({ pageNo, kind: 'footnote', sectionTitle: currentSection, locator: `Page ${pageNo} · Footnote`, bbox, rawText: content, structuredPayload: { footnoteMarker: '*', parserProvenance: 'pp_structure_v3_docker' } });
+          pushPp(pageNo, 'footnote', 'Footnote', bbox, content, { footnoteMarker: '*' });
           continue;
         }
         pushProse(pageNo, content, bbox);
@@ -3571,8 +4009,13 @@ export async function tryRemotePaddleXPStructureV3(
       flushProse();
     }
 
-    if (blocks.length === 0) { opts?.onFailure?.('PP-StructureV3 returned 0 extractable document blocks.'); return null; }
-    return { blocks: blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), numPages: reportedTotalPages ?? allPages.length, provenance: 'pp_structure_v3_docker', device: isGpu ? 'gpu' : 'cpu', isRemote: health.isRemote, batchSizeUsed: batchSize, concurrencyUsed: concurrency, elapsedMs: Math.max(1, Date.now() - startedAt) };
+    if (blocks.length === 0) {
+      opts?.onFailure?.('PP-StructureV3 returned 0 extractable document blocks.');
+      return null;
+    }
+    return { blocks: blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), numPages: reportedTotalPages ?? allPages.length,
+      provenance: 'pp_structure_v3_docker', device: isGpu ? 'gpu' : 'cpu', isRemote: health.isRemote, batchSizeUsed: batchSize,
+      concurrencyUsed: concurrency, elapsedMs: Math.max(1, Date.now() - startedAt) };
   } catch (err) {
     opts?.onFailure?.(redactParserSecrets(formatNetworkErrorDiagnostic(err), env));
     return null;
@@ -3580,13 +4023,16 @@ export async function tryRemotePaddleXPStructureV3(
 }
 
 function buildLayoutScaffoldSummary(
-  extracted: { numPages: number; pagesLines: PositionedPdfLine[][]; pagesImageBoxes: AnchorBBoxJson[][] },
-  heuristicBlocks: ReadonlyArray<PPStructureLayoutBlock>,
+  extracted: { numPages: number; pagesLines: PositionedPdfLine[][]; pagesImageBoxes: Box[][] },
+  heuristicBlocks: LayoutBlocks,
 ): string {
   const lines = [`PDF Page Count: ${extracted.numPages}`];
   const imgs = extracted.pagesImageBoxes.flatMap((boxes, idx) => boxes.map((b, bi) => `Page ${idx + 1} ImageBox#${bi + 1}: bbox={x:${b.x}, y:${b.y}, w:${b.w}, h:${b.h}}`));
   if (imgs.length > 0) lines.push(`Detected Embedded PDF Image Regions (${imgs.length}):`, ...imgs.slice(0, 24));
-  const hints = heuristicBlocks.filter((b) => b.kind !== 'paragraph').slice(0, 20).map((b) => `- [${b.kind}] ${b.locator}${b.bbox ? ` bbox={x:${b.bbox.x},y:${b.bbox.y},w:${b.bbox.w},h:${b.bbox.h}}` : ''}: ${b.rawText.replace(/\s+/g, ' ').slice(0, 140)}`);
+  const hints = heuristicBlocks
+    .filter((b) => b.kind !== 'paragraph')
+    .slice(0, 20)
+    .map((b) => `- [${b.kind}] ${b.locator}${b.bbox ? ` bbox={x:${b.bbox.x},y:${b.bbox.y},w:${b.bbox.w},h:${b.bbox.h}}` : ''}: ${b.rawText.replace(/\s+/g, ' ').slice(0, 140)}`);
   if (hints.length > 0) lines.push('Coordinate-Detected Structural Candidates (refine with visual inspection):', ...hints);
 
   const snippets: string[] = [];
@@ -3605,8 +4051,8 @@ function buildLayoutScaffoldSummary(
 async function runHybridVlmPdfCuration(
   input: ModalityParseInput,
   ctx: ModalityParserContext,
-  extracted: { numPages: number; totalChars: number; pagesLines: PositionedPdfLine[][]; pagesImageBoxes: AnchorBBoxJson[][] },
-  heuristicBlocks: ReadonlyArray<PPStructureLayoutBlock>,
+  extracted: { numPages: number; totalChars: number; pagesLines: PositionedPdfLine[][]; pagesImageBoxes: Box[][] },
+  heuristicBlocks: LayoutBlocks,
   onFailure?: (reason: string) => void,
 ): Promise<{ blocks: PPStructureLayoutBlock[]; providerId: string | null; modelId: string | null; summaryOverride: string | null } | null> {
   if (!input.buffer || input.buffer.byteLength > 50 * 1024 * 1024) return null;
@@ -3624,7 +4070,13 @@ async function runHybridVlmPdfCuration(
     'TOKEN BUDGET RULE: Emit at most 20 anchors total. On multi-page papers (>4 pages), prioritize `figure`, `formula`, and `table` blocks FIRST, then core `paragraph` blocks. Never invent content absent from the PDF.',
   ].join('\n');
 
-  const userPrompt = [`Document Title: ${input.title}`, `Filename: ${input.filename}`, buildLayoutScaffoldSummary(extracted, heuristicBlocks), '', 'Return structured JSON matching the schema with `summary`, `meta`, `dateRecorded`, `durationSec: null`, and `anchors`.'].join('\n');
+  const userPrompt = [
+    `Document Title: ${input.title}`,
+    `Filename: ${input.filename}`,
+    buildLayoutScaffoldSummary(extracted, heuristicBlocks),
+    '',
+    'Return structured JSON matching the schema with `summary`, `meta`, `dateRecorded`, `durationSec: null`, and `anchors`.',
+  ].join('\n');
   const rawTimeout = Number(process.env.FIELDNOTES_VLM_PDF_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 10_000 ? Math.floor(rawTimeout) : extracted.numPages > 5 ? 180_000 : 120_000;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -3651,40 +4103,69 @@ async function runHybridVlmPdfCuration(
         const usedSet = usedImgPerPage.get(pageNo) ?? new Set<number>();
         if ((!bbox || bbox.h < 6) && pageImgs.length > 0) {
           const idx = pageImgs.findIndex((_, i) => !usedSet.has(i));
-          if (idx >= 0) { usedSet.add(idx); usedImgPerPage.set(pageNo, usedSet); bbox = bbox ? unionBBox([pageImgs[idx]!, bbox]) : pageImgs[idx]!; }
+          if (idx >= 0) {
+            usedSet.add(idx);
+            usedImgPerPage.set(pageNo, usedSet);
+            bbox = bbox ? unionBBox([pageImgs[idx]!, bbox]) : pageImgs[idx]!;
+          }
         } else if (bbox) {
-          pageImgs.forEach((ib, i) => { if (xOverlap(bbox!, ib) > 0 && yOverlap(bbox!, ib) > 0) { usedSet.add(i); usedImgPerPage.set(pageNo, usedSet); } });
+          pageImgs.forEach((ib, i) => {
+            if (xOverlap(bbox!, ib) > 0 && yOverlap(bbox!, ib) > 0) {
+              usedSet.add(i);
+              usedImgPerPage.set(pageNo, usedSet);
+            }
+          });
         }
       }
       const structured: AnchorStructuredPayloadJson = {};
       if (rawAnc.markdownTable?.trim()) structured.markdownTable = convertHtmlTableToMarkdown(rawAnc.markdownTable);
-      if (rawAnc.latex?.trim()) { structured.latex = rawAnc.latex.replace(/^\$\$|\$\$$/g, '').trim(); structured.displayMode = true; }
+      if (rawAnc.latex?.trim()) {
+        structured.latex = rawAnc.latex.replace(/^\$\$|\$\$$/g, '').trim();
+        structured.displayMode = true;
+      }
       if (rawAnc.figureCaption?.trim()) structured.figureCaption = sanitizePdfTextSpan(rawAnc.figureCaption).trim();
       if (rawAnc.footnoteMarker?.trim()) structured.footnoteMarker = sanitizePdfTextSpan(rawAnc.footnoteMarker).trim();
       const cleanRawText = sanitizePdfTextSpan(String(rawAnc.rawText?.trim() || structured.figureCaption || structured.latex || structured.markdownTable || '')).trim();
       if (!cleanRawText) continue;
-      if (kind === 'figure' && isPage1CoverOrLogoFigure(pageNo, bbox, structured.figureCaption || cleanRawText, Boolean(structured.figureCaption && EXPLICIT_FIGURE_NUM_RE.test(structured.figureCaption)))) continue;
+      if (kind === 'figure' && isPage1CoverOrLogoFigure(
+        pageNo, bbox, structured.figureCaption || cleanRawText,
+        Boolean(structured.figureCaption && EXPLICIT_FIGURE_NUM_RE.test(structured.figureCaption)),
+      )) continue;
       const idx1 = vlmBlocks.length + 1;
-      const labelMap: Record<string, string> = { paragraph: 'Section', figure: 'Figure', formula: 'Formula', table: 'Table', footnote: 'Footnote', speaker_turn: 'Turn' };
-      vlmBlocks.push({ pageNo, kind, sectionTitle: null, locator: sanitizePdfTextSpan(rawAnc.locator ?? '').trim() || `Page ${pageNo} · ${labelMap[kind] ?? 'Block'} ${idx1}`, bbox, rawText: cleanRawText, structuredPayload: Object.keys(structured).length > 0 ? structured : null });
+      const labelMap: Record<string, string> = {
+        paragraph: 'Section', figure: 'Figure', formula: 'Formula',
+        table: 'Table', footnote: 'Footnote', speaker_turn: 'Turn',
+      };
+      vlmBlocks.push({
+        pageNo, kind, sectionTitle: null,
+        locator: sanitizePdfTextSpan(rawAnc.locator ?? '').trim() || `Page ${pageNo} · ${labelMap[kind] ?? 'Block'} ${idx1}`,
+        bbox, rawText: cleanRawText, structuredPayload: Object.keys(structured).length > 0 ? structured : null,
+      });
     }
 
     const coalesced = [
       ...vlmBlocks.filter((b) => b.kind !== 'paragraph'),
-      ...coalesceAcademicProseBlocks(vlmBlocks.filter((b) => b.kind === 'paragraph' && !ACADEMIC_NOISE_FRAGMENT_RE.test(b.rawText) && (/[\u4E00-\u9FFF]/.test(b.rawText) || b.rawText.length >= 55 || heuristicBlocks.length === 0))),
+      ...coalesceAcademicProseBlocks(vlmBlocks.filter((b) => b.kind === 'paragraph' && !ACADEMIC_NOISE_FRAGMENT_RE.test(b.rawText)
+        && (/[\u4E00-\u9FFF]/.test(b.rawText) || b.rawText.length >= 55 || heuristicBlocks.length === 0))),
     ];
-    if (coalesced.length === 0) { onFailure?.('Hybrid VLM returned 0 extractable blocks; fell back to built-in local parser.'); return null; }
+    if (coalesced.length === 0) {
+      onFailure?.('Hybrid VLM returned 0 extractable blocks; fell back to built-in local parser.');
+      return null;
+    }
 
     const covered = (kinds: SourceAnchorKind[]) => new Set(coalesced.filter((b) => kinds.includes(b.kind)).map((b) => b.pageNo));
     const covFig = covered(['figure']), covTbl = covered(['table']), covFrm = covered(['formula']), covProse = covered(['paragraph', 'speaker_turn']);
     const supplemented = [...coalesced];
     for (const hb of heuristicBlocks) {
       if (supplemented.length >= MAX_PP_ANCHORS_PER_DOCUMENT) break;
-      if ((hb.kind === 'figure' && !covFig.has(hb.pageNo)) || (hb.kind === 'table' && !covTbl.has(hb.pageNo)) || (hb.kind === 'formula' && !covFrm.has(hb.pageNo)) || (hb.kind === 'paragraph' && !covProse.has(hb.pageNo))) {
+      if ((hb.kind === 'figure' && !covFig.has(hb.pageNo)) || (hb.kind === 'table' && !covTbl.has(hb.pageNo))
+        || (hb.kind === 'formula' && !covFrm.has(hb.pageNo)) || (hb.kind === 'paragraph' && !covProse.has(hb.pageNo))) {
         supplemented.push(hb);
       }
     }
-    return { blocks: sortPPStructureBlocks(supplemented).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), providerId: generated.providerId ?? null, modelId: generated.modelId ?? null, summaryOverride: sanitizePdfTextSpan(payload.summary ?? '').trim() || null };
+    return { blocks: sortPPStructureBlocks(supplemented).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), providerId: generated.providerId ?? null,
+      modelId: generated.modelId ?? null, summaryOverride: sanitizePdfTextSpan(payload.summary ?? '').trim()
+      || null };
   } catch (err) {
     if (err instanceof ModelNotConfiguredError) throw err;
     onFailure?.(`Hybrid VLM PDF curation failed (${err instanceof Error ? err.message : String(err)}); fell back to built-in local parser.`);
@@ -3696,7 +4177,7 @@ async function runHybridVlmPdfCuration(
 
 function buildMinimalLocalPdfBlocks(
   input: ModalityParseInput,
-  extracted: { numPages: number; pagesLines: PositionedPdfLine[][]; pagesImageBoxes: AnchorBBoxJson[][]; pagesVectorBoxes?: AnchorBBoxJson[][]; pagesFullPageImageBoxes?: AnchorBBoxJson[][] } | null,
+  extracted: { numPages: number; pagesLines: PositionedPdfLine[][]; pagesImageBoxes: Box[][]; pagesVectorBoxes?: Box[][]; pagesFullPageImageBoxes?: Box[][] } | null,
 ): PPStructureLayoutBlock[] {
   const blocks: PPStructureLayoutBlock[] = [];
   let emitted = 0;
@@ -3708,7 +4189,7 @@ function buildMinimalLocalPdfBlocks(
       if (isScannedOrImageSlidePage(lines, fullImgs, imgs, pageNo, vecs)) {
         if (emitted < MAX_SCANNED_PAGE_FIGURES) {
           emitted += 1;
-          blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${pageNo}`, fullImgs[0]!, text ? `Page ${pageNo}: ${text.slice(0, 600)}` : `Scanned Visual Page #${pageNo}`, { parserProvenance: 'builtin_local' }));
+          blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${pageNo}`, fullImgs[0]!, text ? `Page ${pageNo}: ${text.slice(0, 600)}` : `Scanned Visual Page #${pageNo}`, LOCAL_PROV));
         }
         continue;
       }
@@ -3716,43 +4197,80 @@ function buildMinimalLocalPdfBlocks(
         const structured = extractPPStructureBlocksFromPages([lines], [imgs], [vecs], [fullImgs]);
         if (structured.some((b) => b.kind === 'figure')) {
           for (const sb of structured) {
-            if (sb.kind === 'figure') { if (emitted >= MAX_SCANNED_PAGE_FIGURES) continue; emitted += 1; }
+            if (sb.kind === 'figure') {
+              if (emitted >= MAX_SCANNED_PAGE_FIGURES) continue;
+              emitted += 1;
+            }
             blocks.push({ ...sb, pageNo, structuredPayload: { ...(sb.structuredPayload ?? {}), parserProvenance: 'builtin_local' } });
           }
           continue;
         }
       }
-      if (text) blocks.push({ pageNo, kind: 'paragraph', sectionTitle: 'Document Content', locator: `Page ${pageNo} · Content`, bbox: unionBBox(lines.map(lineToBox)) ?? { x: 5, y: 5, w: 90, h: 90 }, rawText: text, structuredPayload: { parserProvenance: 'builtin_local' } });
+      if (text) {
+        blocks.push({
+          pageNo, kind: 'paragraph', sectionTitle: 'Document Content', locator: `Page ${pageNo} · Content`,
+          bbox: unionBBox(lines.map(lineToBox)) ?? { x: 5, y: 5, w: 90, h: 90 }, rawText: text, structuredPayload: LOCAL_PROV,
+        });
+      }
       const isTextless = text.length < 90;
-      const emittedImgs: AnchorBBoxJson[] = [];
+      const emittedImgs: Box[] = [];
       imgs.forEach((ib, idx) => {
-        if ((fullImgs.length > 0 && isSmallCornerOrEdgeBadge(ib)) || (!(isTextless && isHeroPhotoOnTextlessPage(ib)) && isPage1CoverOrLogoFigure(pageNo, ib, '', false)) || emitted >= MAX_SCANNED_PAGE_FIGURES) return;
-        emitted += 1; emittedImgs.push(ib);
-        blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${idx + 1}`, ib, `Embedded Visual Figure #${idx + 1} on Page ${pageNo}`, { parserProvenance: 'builtin_local' }));
+        if ((fullImgs.length > 0 && isSmallCornerOrEdgeBadge(ib)) || (!(isTextless && isHeroPhotoOnTextlessPage(ib))
+          && isPage1CoverOrLogoFigure(pageNo, ib, '', false)) || emitted >= MAX_SCANNED_PAGE_FIGURES) return;
+        emitted += 1;
+        emittedImgs.push(ib);
+        blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${idx + 1}`, ib, `Embedded Visual Figure #${idx + 1} on Page ${pageNo}`, LOCAL_PROV));
       });
       if (isTextless) {
         const sigVecs = getSignificantUncaptionedVectorBoxes(vecs).filter((vb) => !emittedImgs.some((ib) => bboxOverlapRatioOfSmaller(vb, ib) > 0.65));
         sigVecs.forEach((vb, vi) => {
           if (emitted >= MAX_SCANNED_PAGE_FIGURES) return;
           emitted += 1;
-          blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${emittedImgs.length + vi + 1}`, vb, text ? `Page ${pageNo}: ${text.slice(0, 180)}` : `Vector Diagram #${vi + 1} on Page ${pageNo}`, { parserProvenance: 'builtin_local' }));
+          const cap = text ? `Page ${pageNo}: ${text.slice(0, 180)}` : `Vector Diagram #${vi + 1} on Page ${pageNo}`;
+          blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${emittedImgs.length + vi + 1}`, vb, cap, LOCAL_PROV));
         });
       }
     }
   }
   if (blocks.length === 0) {
-    blocks.push({ pageNo: 1, kind: 'paragraph', sectionTitle: 'Document Overview', locator: 'Page 1 · Document Overview', bbox: { x: 5, y: 5, w: 90, h: 90 }, rawText: `Uploaded PDF "${input.title || input.filename}"${extracted?.numPages ? ` (${extracted.numPages} pages)` : ''}. Local layout parser found minimal embedded text; start the local Docker PP-StructureV3 service or connect a vision model for full OCR.`, structuredPayload: { parserProvenance: 'builtin_local' } });
+    const pagesNote = extracted?.numPages ? ` (${extracted.numPages} pages)` : '';
+    blocks.push({
+      pageNo: 1, kind: 'paragraph', sectionTitle: 'Document Overview', locator: 'Page 1 · Document Overview',
+      bbox: { x: 5, y: 5, w: 90, h: 90 }, structuredPayload: LOCAL_PROV,
+      rawText: `Uploaded PDF "${input.title || input.filename}"${pagesNote}. Local layout parser found minimal embedded text; start the local Docker PP-StructureV3 service or connect a vision model for full OCR.`,
+    });
   }
   return blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT);
 }
 
 export interface PPStructureV3ParserOptions {
-  env?: Record<string, string | undefined>;
+  env?: EnvMap;
   localVlmOptions?: LocalVlmParseOptions;
   hostCliVisionOptions?: HostCliVisionParseOptions;
 }
 
-const pushUnique = (arr: string[], tag: string) => { if (!arr.includes(tag)) arr.push(tag); };
+const makeTelemetryFields = (
+  parserMode: string,
+  accelerator: Exclude<ParserAcceleratorMode, 'auto'> | 'hybrid_vlm',
+  elapsedMs: number,
+  fallbackUsed: boolean,
+  fallbackReason: string | null,
+  attemptedChain: ReadonlyArray<string>,
+  actualParserSource = parserMode,
+) => ({
+  parserMode,
+  accelerator,
+  elapsedMs,
+  fallbackUsed,
+  fallbackOccurred: fallbackUsed,
+  fallbackReason,
+  attemptedChain: [...attemptedChain],
+  actualParserSource,
+});
+
+const pushUnique = (arr: string[], tag: string) => {
+  if (!arr.includes(tag)) arr.push(tag);
+};
 
 export class PPStructureV3DocumentParser implements ModalityParserAdapter {
   public readonly id = 'pp-structure-v3';
@@ -3786,7 +4304,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     let fallbackUsed = false;
 
     const explicitHarnessId = this.options?.hostCliVisionOptions?.harnessId;
-    const hostCliBaseEnv = (this.options?.hostCliVisionOptions?.env ?? env) as Record<string, string | undefined>;
+    const hostCliBaseEnv = (this.options?.hostCliVisionOptions?.env ?? env) as EnvMap;
     const isHostVisionOff = () => isGlobalHostCliVisionDisabled(env) || isHostCliVisionDisabled(hostCliBaseEnv, explicitHarnessId);
     const hasExplicitHarness = explicitHarnessId !== undefined || this.options?.hostCliVisionOptions?.preferredHarnessId !== undefined;
     let sidekickPromise: Promise<CliHarnessId | null> | null = null;
@@ -3798,7 +4316,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     };
     const currentReason = () => (fallbackUsed && failureReasons.length > 0 ? failureReasons.join(' -> ') : null);
     const finish = (
-      blocks: ReadonlyArray<PPStructureLayoutBlock>, numPages: number | null,
+      blocks: LayoutBlocks, numPages: number | null,
       provenance: 'pp_structure_v3_docker' | 'pp_structure_v3_gpu' | 'pp_structure_v3_remote' | 'local_vlm_openai' | 'host_cli_vision' | 'builtin_local' | 'hybrid_vlm',
       accelerator: Exclude<ParserAcceleratorMode, 'auto'> | 'hybrid_vlm',
       extra?: { modelId?: string | null; providerId?: string | null; summaryOverride?: string | null },
@@ -3814,42 +4332,71 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       const isGpu = health.healthy && (health.device === 'gpu' || health.gpuAvailable === true);
       const effAcc: Exclude<ParserAcceleratorMode, 'auto'> = isRemote ? 'pp_structure_remote' : isGpu ? 'pp_structure_gpu' : 'pp_structure_cpu';
       pushUnique(attemptedChain, hint ?? effAcc);
-      if (!health.healthy && !(urls.explicit && health.httpStatus === 404)) { recordFailure(health.statusText); return null; }
-      if (hint === 'pp_structure_gpu' && !isGpu && health.healthy) { recordFailure('Requested PP-StructureV3 GPU, but endpoint is running on CPU.'); pushUnique(attemptedChain, effAcc); }
+      if (!health.healthy && !(urls.explicit && health.httpStatus === 404)) {
+        recordFailure(health.statusText);
+        return null;
+      }
+      if (hint === 'pp_structure_gpu' && !isGpu && health.healthy) {
+        recordFailure('Requested PP-StructureV3 GPU, but endpoint is running on CPU.');
+        pushUnique(attemptedChain, effAcc);
+      }
       let remoteFailure = '';
       const remote = await tryRemotePaddleXPStructureV3(input, ctx, env, { preProbedHealth: health, onFailure: (r) => { remoteFailure = r; } });
-      if (!remote?.blocks.length) { recordFailure(remoteFailure || 'PP-StructureV3 returned no extractable blocks.'); return null; }
+      if (!remote?.blocks.length) {
+        recordFailure(remoteFailure || 'PP-StructureV3 returned no extractable blocks.');
+        return null;
+      }
       return finish(remote.blocks, remote.numPages, isRemote ? 'pp_structure_v3_remote' : remote.device === 'gpu' ? 'pp_structure_v3_gpu' : 'pp_structure_v3_docker', effAcc);
     };
 
     const tryVlm = async () => {
       pushUnique(attemptedChain, 'local_vlm');
       const res = await parsePdfWithLocalVlm(input, ctx, { ...this.options?.localVlmOptions, env });
-      if (!res.ok || res.blocks.length === 0) { recordFailure(res.ok ? 'Local VLM returned 0 extractable blocks.' : res.reason); return null; }
+      if (!res.ok || res.blocks.length === 0) {
+        recordFailure(res.ok ? 'Local VLM returned 0 extractable blocks.' : res.reason);
+        return null;
+      }
       return finish(res.blocks, res.numPages, 'local_vlm_openai', 'local_vlm', { modelId: res.modelId });
     };
 
     const tryCli = async () => {
       pushUnique(attemptedChain, 'host_cli_vision');
-      if (isHostVisionOff()) { recordFailure('Host CLI vision disabled via environment configuration.'); return null; }
+      if (isHostVisionOff()) {
+        recordFailure('Host CLI vision disabled via environment configuration.');
+        return null;
+      }
       const pref = await getSidekickPreferred();
       const res = await parsePdfWithHostCliVision(input, ctx, {
         ...this.options?.hostCliVisionOptions,
         env: buildEffectiveEnvForHostCliProbe(hostCliBaseEnv, this.options?.hostCliVisionOptions?.harnessOptions),
         ...(pref !== null ? { preferredHarnessId: pref } : {}),
       });
-      if (!res.ok || res.blocks.length === 0) { recordFailure(res.ok ? 'Host CLI vision returned 0 extractable blocks.' : res.reason); return null; }
+      if (!res.ok || res.blocks.length === 0) {
+        recordFailure(res.ok ? 'Host CLI vision returned 0 extractable blocks.' : res.reason);
+        return null;
+      }
       return finish(res.blocks, res.numPages, 'host_cli_vision', 'host_cli_vision', { modelId: res.harnessId });
     };
 
-    const telemetry = { startedAt, attemptedChain, get fallbackUsed() { return fallbackUsed; }, get fallbackReason() { return currentReason(); }, recordFailure, currentFallbackReason: currentReason };
-    if (requestedMode === 'builtin') return this.runBuiltinLocalPipeline(input, ctx, false, { startedAt, attemptedChain, fallbackUsed: false, fallbackReason: null, recordFailure, currentFallbackReason: currentReason });
+    const telemetry = {
+      startedAt,
+      attemptedChain,
+      get fallbackUsed() { return fallbackUsed; },
+      get fallbackReason() { return currentReason(); },
+      recordFailure,
+      currentFallbackReason: currentReason,
+    };
+    if (requestedMode === 'builtin') return this.runBuiltinLocalPipeline(input, ctx, false, { startedAt, attemptedChain,
+      fallbackUsed: false, fallbackReason: null, recordFailure, currentFallbackReason: currentReason });
 
     if (requestedMode === 'local_vlm' || requestedMode === 'host_cli_vision') {
       const first = requestedMode === 'local_vlm' ? await tryVlm() : await tryCli();
       if (first) return first;
       const ppHealth = await probePPStructureHealth(env);
-      if (ppHealth.healthy) { const pp = await tryPp(ppHealth); if (pp) return pp; }
+      if (ppHealth.healthy) {
+        const pp = await tryPp(ppHealth);
+        if (pp) return pp;
+      }
     } else if (requestedMode === 'pp_structure_gpu' || requestedMode === 'pp_structure_remote' || requestedMode === 'pp_structure_cpu') {
       const pp = await tryPp(await probePPStructureHealth(env), requestedMode);
       if (pp) return pp;
@@ -3858,14 +4405,23 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       const ppHealth = await probePPStructureHealth(env);
       const ppIsGpu = ppHealth.healthy && (ppHealth.device === 'gpu' || ppHealth.gpuAvailable === true);
       const allowLegacy = ppUrls.explicit && ppHealth.httpStatus === 404;
-      if (ppHealth.authError) { attemptedChain.push(ppHealth.isRemote ? 'pp_structure_remote' : 'pp_structure_cpu'); recordFailure(ppHealth.statusText); }
-      if (ppIsGpu) { const gpu = await tryPp(ppHealth); if (gpu) return gpu; }
+      if (ppHealth.authError) {
+        attemptedChain.push(ppHealth.isRemote ? 'pp_structure_remote' : 'pp_structure_cpu');
+        recordFailure(ppHealth.statusText);
+      }
+      if (ppIsGpu) {
+        const gpu = await tryPp(ppHealth);
+        if (gpu) return gpu;
+      }
       else {
         const vlmStatus = await getLocalVlmStatus(env, this.options?.localVlmOptions?.fetchFn);
         if (vlmStatus.configured && vlmStatus.healthy) {
           const vlm = await tryVlm();
           if (vlm) return vlm;
-          if (ppHealth.healthy || allowLegacy) { const pp = await tryPp(ppHealth); if (pp) return pp; }
+          if (ppHealth.healthy || allowLegacy) {
+            const pp = await tryPp(ppHealth);
+            if (pp) return pp;
+          }
         } else if (ppHealth.healthy || allowLegacy) {
           const cpu = await tryPp(ppHealth);
           if (cpu) return cpu;
@@ -3874,7 +4430,10 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
           const hostStatus = await getCachedHostCliVisionStatus(hostCliBaseEnv, this.options?.hostCliVisionOptions?.harnessOptions, {
             preferredCliHarnessId: this.options?.hostCliVisionOptions?.preferredHarnessId ?? pref, explicitHarnessId,
           });
-          if (hostStatus.ready) { const cli = await tryCli(); if (cli) return cli; }
+          if (hostStatus.ready) {
+            const cli = await tryCli();
+            if (cli) return cli;
+          }
         }
       }
     }
@@ -3885,12 +4444,14 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     input: ModalityParseInput,
     ctx: ModalityParserContext,
     multimodalConfigured: boolean,
-    telemetry: { startedAt: number; attemptedChain: string[]; fallbackUsed: boolean; fallbackReason: string | null; recordFailure?: (reason: string) => void; currentFallbackReason?: () => string | null },
+    telemetry: { startedAt: number; attemptedChain: string[]; fallbackUsed: boolean; fallbackReason: string | null;
+      recordFailure?: (reason: string) => void; currentFallbackReason?: () => string | null },
   ): Promise<ModalityParseResult> {
     const extracted = await extractPdfPositionedPages(input.buffer!);
     const totalLines = extracted ? extracted.pagesLines.reduce((acc, pl) => acc + pl.length, 0) : 0;
     const avgChars = extracted && extracted.numPages > 0 ? extracted.totalChars / extracted.numPages : 0;
-    const getFb = () => ({ fallbackUsed: telemetry.currentFallbackReason ? Boolean(telemetry.currentFallbackReason()) || telemetry.fallbackUsed : telemetry.fallbackUsed, fallbackReason: telemetry.currentFallbackReason ? telemetry.currentFallbackReason() : telemetry.fallbackReason });
+    const getFb = () => ({ fallbackUsed: telemetry.currentFallbackReason ? Boolean(telemetry.currentFallbackReason())
+      || telemetry.fallbackUsed : telemetry.fallbackUsed, fallbackReason: telemetry.currentFallbackReason ? telemetry.currentFallbackReason() : telemetry.fallbackReason });
     const tryExternalVlm = async (): Promise<ModalityParseResult | null> => {
       try {
         const res = await this.fallbackMultimodalParser.parse(input, ctx);
@@ -3899,9 +4460,18 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         const parserMode = res.provenance ?? 'hybrid_vlm';
         const acc = parserMode === 'hybrid_vlm' ? 'hybrid_vlm' : 'builtin';
         const fb = getFb();
+        const tel = makeTelemetryFields(parserMode, acc, elapsedMs, fb.fallbackUsed, fb.fallbackReason, chain);
         return {
-          ...res, parserMode, accelerator: acc, elapsedMs, fallbackUsed: fb.fallbackUsed, fallbackOccurred: fb.fallbackUsed, fallbackReason: fb.fallbackReason, attemptedChain: chain, actualParserSource: parserMode,
-          anchors: res.anchors.map((anc) => ({ ...anc, structuredPayloadJson: { ...(anc.structuredPayloadJson ?? {}), parserProvenance: anc.structuredPayloadJson?.parserProvenance ?? parserMode, parserMode, accelerator: acc, elapsedMs, fallbackUsed: fb.fallbackUsed, fallbackOccurred: fb.fallbackUsed, fallbackReason: fb.fallbackReason, attemptedChain: [...chain], actualParserSource: parserMode } })),
+          ...res,
+          ...tel,
+          anchors: res.anchors.map((anc) => ({
+            ...anc,
+            structuredPayloadJson: {
+              ...(anc.structuredPayloadJson ?? {}),
+              parserProvenance: anc.structuredPayloadJson?.parserProvenance ?? parserMode,
+              ...tel,
+            },
+          })),
         };
       } catch (err) {
         pushUnique(telemetry.attemptedChain, 'hybrid_vlm');
@@ -3911,7 +4481,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     };
 
     const finishBuiltin = (
-      blocks: ReadonlyArray<PPStructureLayoutBlock>, numPages: number,
+      blocks: LayoutBlocks, numPages: number,
       provenance: 'builtin_local' | 'hybrid_vlm', accelerator: 'builtin' | 'hybrid_vlm',
       extra?: { providerId?: string | null; modelId?: string | null; summaryOverride?: string | null },
     ) => this.buildParseResult(input, blocks, numPages, {
@@ -3920,7 +4490,10 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       attemptedChain: telemetry.attemptedChain, actualParserSource: provenance,
     });
     if (!extracted || (extracted.numPages <= 2 && totalLines < 12) || avgChars < 90) {
-      if (multimodalConfigured) { const ext = await tryExternalVlm(); if (ext) return ext; }
+      if (multimodalConfigured) {
+        const ext = await tryExternalVlm();
+        if (ext) return ext;
+      }
       pushUnique(telemetry.attemptedChain, 'builtin_local');
       return finishBuiltin(buildMinimalLocalPdfBlocks(input, extracted), extracted?.numPages ?? 1, 'builtin_local', 'builtin');
     }
@@ -3936,8 +4509,14 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
           providerId: hybrid.providerId, modelId: hybrid.modelId, summaryOverride: hybrid.summaryOverride,
         });
       }
-      if (hybridFailure) { pushUnique(telemetry.attemptedChain, 'hybrid_vlm'); telemetry.recordFailure?.(hybridFailure); }
-      else if (heuristic.length < 2) { const ext = await tryExternalVlm(); if (ext) return ext; }
+      if (hybridFailure) {
+        pushUnique(telemetry.attemptedChain, 'hybrid_vlm');
+        telemetry.recordFailure?.(hybridFailure);
+      }
+      else if (heuristic.length < 2) {
+        const ext = await tryExternalVlm();
+        if (ext) return ext;
+      }
     }
     pushUnique(telemetry.attemptedChain, 'builtin_local');
     return finishBuiltin(heuristic.length > 0 ? heuristic : buildMinimalLocalPdfBlocks(input, extracted), extracted.numPages, 'builtin_local', 'builtin');
@@ -3945,13 +4524,20 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
 
   private buildParseResult(
     input: ModalityParseInput,
-    blocks: ReadonlyArray<PPStructureLayoutBlock>,
+    blocks: LayoutBlocks,
     numPages: number | null,
     metaOpts?: {
-      providerId?: string | null; modelId?: string | null; summaryOverride?: string | null;
+      providerId?: string | null;
+      modelId?: string | null;
+      summaryOverride?: string | null;
       provenance?: 'pp_structure_v3_docker' | 'pp_structure_v3_gpu' | 'pp_structure_v3_remote' | 'local_vlm_openai' | 'host_cli_vision' | 'builtin_local' | 'hybrid_vlm';
-      parserMode?: string; accelerator?: Exclude<ParserAcceleratorMode, 'auto'> | 'hybrid_vlm';
-      elapsedMs?: number; fallbackUsed?: boolean; fallbackReason?: string | null; attemptedChain?: ReadonlyArray<string>; actualParserSource?: string;
+      parserMode?: string;
+      accelerator?: Exclude<ParserAcceleratorMode, 'auto'> | 'hybrid_vlm';
+      elapsedMs?: number;
+      fallbackUsed?: boolean;
+      fallbackReason?: string | null;
+      attemptedChain?: ReadonlyArray<string>;
+      actualParserSource?: string;
     },
   ): ModalityParseResult {
     const provenance = metaOpts?.provenance ?? 'builtin_local';
@@ -3963,26 +4549,34 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const fallbackReason = metaOpts?.fallbackReason ?? null;
     const attemptedChain = metaOpts?.attemptedChain ? [...metaOpts.attemptedChain] : [parserMode];
 
+    const tel = makeTelemetryFields(parserMode, accelerator, elapsedMs, fallbackUsed, fallbackReason, attemptedChain, actualParserSource);
     const anchors: ParsedAnchorDraft[] = blocks.map((blk, idx) => ({
       id: `${input.sourceId}-anc-${String(idx + 1).padStart(2, '0')}`,
       anchorKind: blk.kind, pageNo: blk.pageNo, locator: blk.locator, startSec: null, endSec: null, bboxJson: blk.bbox, speaker: null, rawText: blk.rawText, sortOrder: idx,
       structuredPayloadJson: {
         ...(blk.structuredPayload ?? {}),
         parserProvenance: metaOpts?.provenance ?? blk.structuredPayload?.parserProvenance ?? provenance,
-        parserMode, accelerator, elapsedMs, fallbackUsed, fallbackOccurred: fallbackUsed, fallbackReason, attemptedChain: [...attemptedChain], actualParserSource,
+        ...tel,
       },
     }));
 
     const countKind = (k: SourceAnchorKind) => anchors.filter((a) => a.anchorKind === k).length;
     const breakdown = [`${countKind('paragraph')} sections`];
     for (const [k, label] of [['table', 'tables'], ['formula', 'formulas'], ['figure', 'figures']] as const) {
-      const c = countKind(k); if (c > 0) breakdown.push(`${c} ${label}`);
+      const c = countKind(k);
+      if (c > 0) breakdown.push(`${c} ${label}`);
     }
     const engineLabel = provenance === 'local_vlm_openai'
       ? `Local VLM${metaOpts?.modelId ? ` (${metaOpts.modelId})` : ''}`
       : provenance === 'host_cli_vision'
         ? `Host CLI Vision${metaOpts?.modelId ? ` (${metaOpts.modelId})` : ''}`
-        : `PP-StructureV3${metaOpts?.modelId ? ` + ${metaOpts.modelId}` : provenance === 'pp_structure_v3_gpu' ? ' (GPU)' : provenance === 'pp_structure_v3_remote' ? ' (Remote)' : provenance === 'pp_structure_v3_docker' ? ' (Docker)' : ''}`;
+        : `PP-StructureV3${
+          metaOpts?.modelId
+            ? ` + ${metaOpts.modelId}`
+            : provenance === 'pp_structure_v3_gpu' ? ' (GPU)'
+            : provenance === 'pp_structure_v3_remote' ? ' (Remote)'
+            : provenance === 'pp_structure_v3_docker' ? ' (Docker)' : ''
+        }`;
     const firstProse = metaOpts?.summaryOverride || anchors.find((a) => a.anchorKind === 'paragraph')?.rawText || anchors[0]?.rawText || input.title;
     return {
       modality: 'document', mimeType: input.mimeType || 'application/pdf',
@@ -3991,7 +4585,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       dateRecorded: input.dateRecorded?.trim() || new Date().toISOString().slice(0, 10),
       durationSec: null, waveform: null, anchors, parserId: this.id,
       providerId: metaOpts?.providerId ?? null, modelId: metaOpts?.modelId ?? null,
-      provenance, parserMode, accelerator, elapsedMs, fallbackUsed, fallbackOccurred: fallbackUsed, fallbackReason, attemptedChain, actualParserSource,
+      provenance, ...tel,
     };
   }
 }

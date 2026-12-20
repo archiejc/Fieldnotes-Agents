@@ -1,9 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  ArrowUpRight, BookOpen, Check, ChevronDown, Download, FolderOpen,
-  FolderSync, LayoutGrid, Network, PanelRightClose, PanelRightOpen,
-  Plus, Shapes, Trash2,
-} from 'lucide-react';
+import { ArrowUpRight, BookOpen, Check, ChevronDown, Download, FolderOpen, FolderSync, LayoutGrid, Network, PanelRightClose, PanelRightOpen, Plus, Shapes, Trash2 } from 'lucide-react';
 import { CASE_04_PROJECT_ID, CASE_DOSSIER_TITLE, type StageId } from '../domain/data';
 import type { ModelOnboardingStatus, ProjectSummary } from '../domain/apiTypes';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
@@ -43,7 +39,13 @@ const STAGE_ICONS: Record<StageId, React.ComponentType<{ className?: string }>> 
 };
 const CTA_PRIMARY = 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] border border-[var(--accent)] hover:border-[var(--accent-hover)] text-[var(--accent-ink)] font-semibold';
 const CTA_SECONDARY = 'bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[var(--ink-body)] hover:text-[var(--ink)] font-medium';
-const MENU_UTIL_BTN = 'h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-body)] inline-flex items-center gap-1 cursor-pointer transition-colors';
+const MENU_UTIL_BTN = 'h-[26px] px-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)]'
+  + ' text-[12px] font-medium text-[var(--ink-body)] inline-flex items-center gap-1 cursor-pointer transition-colors';
+const TOP_ACT_BTN = 'h-7 lg:h-8 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer';
+const MENU_PANEL_CLS = 'absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-3rem))] max-h-[calc(100dvh-8rem)]'
+  + ' overflow-y-auto overscroll-contain bg-[var(--surface-elevated)] border border-[var(--border)] rounded-[8px] shadow-[var(--shadow-card)] p-3 space-y-2.5 fn-reveal';
+const MENU_HUB_BTN = 'w-full h-[32px] px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)]'
+  + ' hover:bg-[var(--accent-border)]/70 text-[12.5px] font-semibold text-[var(--accent-text)] inline-flex items-center justify-between gap-2 cursor-pointer';
 const DISABLED_CLS = 'disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed';
 
 export function getTopNavSettingsInfo(
@@ -79,11 +81,9 @@ export function TopNav({
   const activeSummary = projects?.find((p) => p.id === resolvedProjectId) ?? null;
   const resolvedProjectTitle = formatEditorialProjectTitle(
     activeProjectTitle ?? activeSummary?.title ?? t(CASE_DOSSIER_TITLE, CASE_04_EN_PROJECT_TITLE),
-    isEn, resolvedProjectId === CASE_04_PROJECT_ID,
-  );
+    isEn, resolvedProjectId === CASE_04_PROJECT_ID,);
   const isSynthesisStage = stage === 'synthesis';
-  const projectItems: ReadonlyArray<Pick<ProjectSummary, 'id' | 'title'> & Partial<ProjectSummary>> =
-    projects && projects.length > 0
+  const projectItems: ReadonlyArray<Pick<ProjectSummary, 'id' | 'title'> & Partial<ProjectSummary>> = projects && projects.length > 0
       ? projects
       : [{ id: resolvedProjectId, title: resolvedProjectTitle, isActive: true, isCase04Seed: resolvedProjectId === CASE_04_PROJECT_ID }];
   const canDeleteProjects = Boolean(onDeleteProject);
@@ -95,11 +95,17 @@ export function TopNav({
       if (menuContainerRef.current && e.target instanceof Node && !menuContainerRef.current.contains(e.target)) setMenuOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setMenuOpen(false); }
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown, true);
-    return () => { document.removeEventListener('pointerdown', onPointerDown); document.removeEventListener('keydown', onKeyDown, true); };
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [menuOpen]);
 
   const handleStageKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
@@ -116,21 +122,33 @@ export function TopNav({
     const trimmed = newTitle.trim();
     if (!trimmed || projectBusy) return;
     if ((await onCreateProject?.(trimmed)) === false) return setCreateFailed(true);
-    setCreateFailed(false); setNewTitle(''); setMenuOpen(false);
+    setCreateFailed(false);
+    setNewTitle('');
+    setMenuOpen(false);
   };
 
   const handleExportActiveProject = async () => {
-    if (onExportProject) { await onExportProject(resolvedProjectId); setMenuOpen(false); return; }
+    if (onExportProject) {
+      await onExportProject(resolvedProjectId);
+      setMenuOpen(false);
+      return;
+    }
     if (typeof document !== 'undefined') {
       const link = document.createElement('a');
       link.href = `/api/projects/${encodeURIComponent(resolvedProjectId)}/export`;
       link.download = `${resolvedProjectId}-backup.json`;
       link.style.display = 'none';
-      document.body?.appendChild(link); link.click(); link.remove();
+      document.body?.appendChild(link);
+      link.click();
+      link.remove();
     }
     setMenuOpen(false);
   };
 
+  const closeAnd = (fn?: () => void) => {
+    setMenuOpen(false);
+    fn?.();
+  };
   const countLabel = (proj: Partial<ProjectSummary>) => {
     if (typeof proj.sliceCount !== 'number') return null;
     const s = proj.sourceCount ?? 0;
@@ -152,14 +170,13 @@ export function TopNav({
               <span aria-hidden="true" className="hidden lg:block h-4 w-px bg-[var(--border)] shrink-0" />
               <button type="button" data-testid="topnav-return-hub-btn" onClick={() => onReturnToHub?.()}
                 aria-label={t('返回项目列表', 'Return to Projects Hub')} title={t('返回项目列表', 'Projects Hub')}
-                className={`inline-flex h-7 w-[26px] lg:h-8 lg:w-8 2xl:w-auto 2xl:px-2.5 rounded-[6px] ${CTA_SECONDARY} text-[11.5px] xl:text-[12.5px] items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors`}>
+                className={`${TOP_ACT_BTN} w-[26px] lg:w-8 2xl:w-auto 2xl:px-2.5 ${CTA_SECONDARY} transition-colors`}>
                 <LayoutGrid className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
                 <span className="hidden 2xl:inline">{t('项目列表', 'Projects')}</span>
               </button>
               <button type="button" data-testid="project-switcher-trigger" aria-haspopup="dialog" aria-expanded={menuOpen}
-                aria-label={t(`当前项目：${resolvedProjectTitle}`, `Active project: ${resolvedProjectTitle}`)} title={resolvedProjectTitle}
-                onClick={() => setMenuOpen((prev) => !prev)}
-                className={`h-7 lg:h-8 px-1.5 lg:px-2 xl:px-2.5 rounded-[6px] ${CTA_SECONDARY} inline-flex items-center gap-1 xl:gap-1.5 text-[11.5px] xl:text-[12.5px] min-w-0 flex-1 shrink cursor-pointer transition-colors ${
+                aria-label={t(`当前项目：${resolvedProjectTitle}`, `Active project: ${resolvedProjectTitle}`)} title={resolvedProjectTitle} onClick={() => setMenuOpen((prev) => !prev)}
+                className={`h-7 lg:h-8 px-1.5 lg:px-2 xl:px-2.5 rounded-[6px] ${CTA_SECONDARY} inline-flex items-center gap-1 text-[11.5px] xl:text-[12.5px] min-w-0 flex-1 shrink cursor-pointer ${
                   isEn ? 'max-w-[96px] sm:max-w-[156px] xl:max-w-[228px]' : 'max-w-[96px] sm:max-w-[164px] lg:max-w-[184px] xl:max-w-[200px]'
                 }`}>
                 <span aria-hidden="true" className="hidden lg:block w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" />
@@ -169,14 +186,12 @@ export function TopNav({
             </div>
 
             {menuOpen && (
-              <div role="dialog" aria-label={t('研究项目切换', 'Project switcher')} data-testid="project-switcher-menu"
-                className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(352px,calc(100vw-3rem))] max-h-[calc(100dvh-8rem)] overflow-y-auto overscroll-contain bg-[var(--surface-elevated)] border border-[var(--border)] rounded-[8px] shadow-[var(--shadow-card)] p-3 space-y-2.5 fn-reveal">
+              <div role="dialog" aria-label={t('研究项目切换', 'Project switcher')} data-testid="project-switcher-menu" className={MENU_PANEL_CLS}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="lg-eyebrow text-[var(--ink-secondary)]">{t('项目列表', 'Projects')}</span>
                   <div className="flex items-center gap-1.5">
                     {onOpenGoogleDrive && (
-                      <button type="button" data-testid="project-drive-btn" className={MENU_UTIL_BTN}
-                        onClick={() => { setMenuOpen(false); onOpenGoogleDrive(); }}>
+                      <button type="button" data-testid="project-drive-btn" className={MENU_UTIL_BTN} onClick={() => closeAnd(onOpenGoogleDrive)}>
                         <FolderSync className={`w-3 h-3 ${driveConnected ? 'text-[var(--success-text)]' : 'text-[var(--accent-text)]'}`} aria-hidden="true" />
                         <span>Drive</span>
                       </button>
@@ -189,8 +204,7 @@ export function TopNav({
                   </div>
                 </div>
 
-                <button type="button" data-testid="project-menu-return-hub-btn" onClick={() => { setMenuOpen(false); onReturnToHub?.(); }}
-                  className="w-full h-[32px] px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 text-[12.5px] font-semibold text-[var(--accent-text)] inline-flex items-center justify-between gap-2 transition-colors cursor-pointer">
+                <button type="button" data-testid="project-menu-return-hub-btn" onClick={() => closeAnd(onReturnToHub)} className={MENU_HUB_BTN}>
                   <span className="inline-flex items-center gap-1.5">
                     <LayoutGrid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>{t('返回项目列表', 'All Projects Hub')}</span>
@@ -206,8 +220,10 @@ export function TopNav({
                     const counts = countLabel(proj);
                     return (
                       <div key={proj.id} className="flex items-center gap-1 min-w-0">
-                        <button type="button" role="option" aria-selected={isCurrent} data-testid={`project-item-${proj.id}`}
-                          disabled={projectBusy} onClick={() => { void onSelectProject?.(proj.id); setMenuOpen(false); }}
+                        <button type="button" role="option" aria-selected={isCurrent} data-testid={`project-item-${proj.id}`} disabled={projectBusy} onClick={() => {
+                            void onSelectProject?.(proj.id);
+                            setMenuOpen(false);
+                          }}
                           className={`flex-1 min-w-0 rounded-[6px] px-2.5 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             isCurrent ? 'bg-[var(--accent-tint)] border border-[var(--accent-border)] text-[var(--ink)]' : 'border border-transparent hover:bg-[var(--subtle)]'
                           }`}>
@@ -225,24 +241,24 @@ export function TopNav({
                           {isCurrent && <Check className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />}
                         </button>
                         {canDeleteProjects && (
-                          <button type="button" data-testid={`project-delete-${proj.id}`} disabled={projectBusy}
-                            aria-label={t(`删除项目 ${displayTitle}`, `Delete project ${displayTitle}`)}
-                            onClick={() => { setMenuOpen(false); void onDeleteProject?.(proj.id); }}
-                            className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-tint)] transition-colors shrink-0 cursor-pointer">
+                          <button type="button" data-testid={`project-delete-${proj.id}`} disabled={projectBusy} aria-label={t(`删除项目 ${displayTitle}`, `Delete project ${displayTitle}`)}
+                            onClick={() => closeAnd(() => void onDeleteProject?.(proj.id))} className="h-8 w-8 rounded-[6px] inline-flex items-center justify-center shrink-0 cursor-pointer
+                              text-[var(--ink-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-tint)]">
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         )}
-                      </div>
-                    );
+                      </div>);
                   })}
                 </div>
 
                 <form onSubmit={(e) => void handleCreateProjectSubmit(e)} className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-1.5">
                   <input type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)}
                     placeholder={t('新建空白项目…', 'New blank project…')} aria-label={t('新建项目标题', 'New project title')} data-testid="new-project-input"
-                    className="flex-1 min-w-0 h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[var(--accent)]" />
+                    className="flex-1 min-w-0 h-8 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[13px]
+                      text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]" />
                   <button type="submit" disabled={!newTitle.trim() || projectBusy} data-testid="create-project-btn"
-                    className={`h-8 px-3 rounded-[6px] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)] border border-[var(--accent-border)] text-[var(--accent-text)] ${DISABLED_CLS} text-[12.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors`}>
+                    className={`h-8 px-3 rounded-[6px] bg-[var(--accent-tint)] border border-[var(--accent-border)] text-[var(--accent-text)]
+                      ${DISABLED_CLS} text-[12.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer`}>
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t('新建', 'Create')}</span>
                   </button>
@@ -255,25 +271,24 @@ export function TopNav({
           <nav role="tablist" aria-label={t('研究阶段导航', 'Investigation stages')} className="hidden md:inline-flex items-stretch h-full gap-0.5 xl:gap-1 shrink-0">
             {stages.map((item, idx) => {
               const active = stage === item.id;
+              const padCls = isEn
+                ? 'px-1 lg:px-1.5 xl:px-2.5 gap-0.5 xl:gap-1.5 text-[11.5px] xl:text-[13px]'
+                : 'px-1 lg:px-2 xl:px-3 min-[90rem]:px-3.5 gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px]';
               return (
                 <button key={item.id} id={`desktop-stage-${item.id}`} type="button" role="tab" aria-selected={active} aria-controls="main-stage"
                   tabIndex={active ? 0 : -1} title={item.label} onClick={() => onSelectStage(item.id)} onKeyDown={(e) => handleStageKeyDown(e, idx)}
-                  className={`relative ${
-                    isEn ? 'px-1 lg:px-1.5 xl:px-2.5 min-[90rem]:px-2.5 gap-0.5 xl:gap-1.5 text-[11.5px] xl:text-[13px]' : 'px-1 lg:px-2 xl:px-3 min-[90rem]:px-3.5 gap-1 xl:gap-1.5 text-[11.5px] lg:text-[12px] xl:text-[13px]'
-                  } h-full inline-flex items-center whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                  className={`relative ${padCls} h-full inline-flex items-center whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                     active ? 'border-[var(--accent)] text-[var(--accent-text)] font-semibold' : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink)] font-medium'
                   }`}>
                   <span className={`hidden min-[90rem]:inline text-[11.5px] tabular-nums ${active ? 'text-[var(--accent-text)] font-semibold' : 'text-[var(--ink-secondary)]'}`}>{item.step}</span>
                   {compactLabels[item.id] ? <><span className="xl:hidden">{compactLabels[item.id]}</span><span className="hidden xl:inline">{item.label}</span></> : <span>{item.label}</span>}
-                </button>
-              );
+                </button>);
             })}
           </nav>
 
           <div className="flex items-center gap-1 lg:gap-1.5 xl:gap-2 shrink-0">
-            <button type="button" data-testid="topnav-add-source-btn" aria-label={t('添加资料', 'Add source')} title={t('添加资料', 'Add source')}
-              onClick={onOpenAddSource}
-              className={`h-7 w-[26px] lg:h-8 lg:w-auto lg:px-2 xl:px-2.5 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${!isSynthesisStage ? CTA_PRIMARY : CTA_SECONDARY}`}>
+            <button type="button" data-testid="topnav-add-source-btn" aria-label={t('添加资料', 'Add source')} title={t('添加资料', 'Add source')} onClick={onOpenAddSource}
+              className={`${TOP_ACT_BTN} w-[26px] lg:w-auto lg:px-2 xl:px-2.5 ${!isSynthesisStage ? CTA_PRIMARY : CTA_SECONDARY}`}>
               <Plus aria-hidden="true" className="w-4 h-4 lg:w-3 lg:h-3" />
               <span className="hidden lg:inline">{t('添加资料', 'Add source')}</span>
             </button>
@@ -281,7 +296,7 @@ export function TopNav({
             <button type="button" data-testid="topnav-export-btn" aria-label={t('导出报告', 'Export report')}
               title={onExportReport ? t('下载 Markdown 报告', 'Download report as Markdown') : t('请先在综合成果中生成报告', 'Generate a report in Synthesis first')}
               disabled={isSynthesisStage && !onExportReport} onClick={onExportReport ?? (() => onSelectStage('synthesis'))}
-              className={`h-7 w-[26px] lg:h-8 lg:w-8 2xl:w-auto 2xl:px-2.5 justify-center rounded-[6px] text-[11.5px] xl:text-[12px] hidden md:inline-flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${DISABLED_CLS} ${isSynthesisStage ? CTA_PRIMARY : CTA_SECONDARY}`}>
+              className={`${TOP_ACT_BTN} w-[26px] lg:w-8 2xl:w-auto 2xl:px-2.5 hidden md:inline-flex ${DISABLED_CLS} ${isSynthesisStage ? CTA_PRIMARY : CTA_SECONDARY}`}>
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden 2xl:inline">{t('导出报告', 'Export')}</span>
             </button>
@@ -289,9 +304,8 @@ export function TopNav({
             {onToggleSidekickDock && (
               <button type="button" data-testid="sidekick-dock-toggle" aria-expanded={sidekickDockOpen}
                 aria-label={sidekickDockOpen ? t('收起右侧 Sidekick 栏', 'Collapse Sidekick Dock') : t('展开右侧 Sidekick 栏', 'Expand Sidekick Dock')}
-                title={sidekickDockOpen ? t('收起 Sidekick', 'Collapse Sidekick') : t('展开 Sidekick', 'Expand Sidekick')}
-                onClick={onToggleSidekickDock}
-                className={`h-7 w-[26px] lg:h-8 lg:w-8 2xl:w-auto 2xl:px-2.5 justify-center rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                title={sidekickDockOpen ? t('收起 Sidekick', 'Collapse Sidekick') : t('展开 Sidekick', 'Expand Sidekick')} onClick={onToggleSidekickDock}
+                className={`${TOP_ACT_BTN} w-[26px] lg:w-8 2xl:w-auto 2xl:px-2.5 border text-[12px] ${
                   sidekickDockOpen ? 'bg-[var(--accent-tint)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold' : CTA_SECONDARY
                 }`}>
                 {sidekickDockOpen ? <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" /> : <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />}
@@ -300,8 +314,7 @@ export function TopNav({
             )}
 
             <TopBarControls locale={locale} onToggleLocale={toggleLocale} offline={offline}
-              modelConfigured={offline ? false : Boolean(modelConfigured)} modelStatus={offline ? null : modelStatus}
-              onOpenModelSetup={openSettings} langTestId="language-toggle-btn"
+              modelConfigured={offline ? false : Boolean(modelConfigured)} modelStatus={offline ? null : modelStatus} onOpenModelSetup={openSettings} langTestId="language-toggle-btn"
               settingsTestId="topnav-settings-btn" settingsDotTestId="topnav-settings-status-dot" />
           </div>
         </div>
@@ -319,11 +332,9 @@ export function TopNav({
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${active ? 'text-[var(--accent-text)]' : 'text-[var(--ink-secondary)]'}`}>
                 <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
                 <span className={`text-[11px] leading-tight whitespace-nowrap ${active ? 'font-semibold' : 'font-medium'}`}>{compactLabels[item.id] ?? item.label}</span>
-              </button>
-            );
+              </button>);
           })}
         </div>
       </nav>
-    </>
-  );
+    </>);
 }

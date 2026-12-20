@@ -15,6 +15,12 @@ const readU24BE = (buf: Buffer, off: number) =>
   (buf[off]! << 16) | (buf[off + 1]! << 8) | buf[off + 2]!;
 const readU64BE = (buf: Buffer, off: number) =>
   buf.readUInt32BE(off) * 4294967296 + buf.readUInt32BE(off + 4);
+const isSafeSpan = (start: number, bytes: number, limit: number) =>
+  Number.isSafeInteger(bytes) && Number.isSafeInteger(start) && Number.isSafeInteger(start + bytes) && start >= 0 && start + bytes <= limit;
+const skipFf = (buf: Buffer, pos: number) => {
+  while (pos < buf.byteLength && buf[pos] === 0xff) pos += 1;
+  return pos;
+};
 const isDigit = (b: number) => b >= 0x30 && b <= 0x39;
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -131,12 +137,7 @@ export function validatePngBuffer(buf: Buffer): MediaValidationResult {
   return okMime('image/png');
 }
 
-interface JpegHuffmanTable {
-  minCode: Int32Array;
-  maxCode: Int32Array;
-  valPtr: Int32Array;
-  symbols: Uint8Array;
-}
+interface JpegHuffmanTable { minCode: Int32Array; maxCode: Int32Array; valPtr: Int32Array; symbols: Uint8Array }
 interface JpegFrameComponent { id: number; h: number; v: number; qTableId: number }
 interface JpegFrameInfo { sofMarker: number; precision: number; width: number; height: number; components: JpegFrameComponent[]; maxH: number; maxV: number }
 
@@ -149,7 +150,10 @@ class JpegBitReader {
   constructor(private readonly buf: Buffer, startPos: number) {
     this.pos = startPos;
   }
-  discardPaddingBits() { this.bitCount = 0; this.bitBuf = 0; }
+  discardPaddingBits() {
+    this.bitCount = 0;
+    this.bitBuf = 0;
+  }
   readBit(): number {
     if (this.bitCount === 0 && !this.fillByte()) return -1;
     this.bitCount -= 1;
@@ -164,18 +168,26 @@ class JpegBitReader {
     }
     return val;
   }
+  private stop(): false {
+    this.stopped = true;
+    return false;
+  }
   private fillByte(): boolean {
     if (this.stopped) return false;
-    if (this.pos >= this.buf.byteLength) { this.stopped = true; return false; }
+    if (this.pos >= this.buf.byteLength) return this.stop();
     const byte = this.buf[this.pos++]!;
     if (byte === 0xff) {
-      let extraFf = 0;
-      while (this.pos < this.buf.byteLength && this.buf[this.pos] === 0xff) { this.pos += 1; extraFf += 1; }
-      if (this.pos >= this.buf.byteLength) { this.stopped = true; return false; }
+      const nextFf = skipFf(this.buf, this.pos);
+      const extraFf = nextFf - this.pos;
+      this.pos = nextFf;
+      if (this.pos >= this.buf.byteLength) return this.stop();
       const next = this.buf[this.pos++]!;
-      if (next === 0x00 && extraFf === 0) { this.bitBuf = 0xff; this.bitCount = 8; return true; }
-      this.stopped = true;
-      return false;
+      if (next === 0x00 && extraFf === 0) {
+        this.bitBuf = 0xff;
+        this.bitCount = 8;
+        return true;
+      }
+      return this.stop();
     }
     this.bitBuf = byte;
     this.bitCount = 8;
@@ -228,11 +240,14 @@ export function validateJpegBuffer(buf: Buffer): MediaValidationResult {
 
   while (pos < buf.byteLength) {
     if (buf[pos] !== 0xff) return fail('The JPEG marker framing is malformed.');
-    while (pos < buf.byteLength && buf[pos] === 0xff) pos += 1;
+    pos = skipFf(buf, pos);
     if (pos >= buf.byteLength) return fail('The JPEG file is truncated at a marker boundary.');
     const marker = buf[pos++]!;
     if (marker === 0x00 || marker === 0xd8) return fail('The JPEG stream contains an unexpected marker.');
-    if (marker === 0xd9) { foundEoi = true; break; }
+    if (marker === 0xd9) {
+      foundEoi = true;
+      break;
+    }
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
     if (pos + 2 > buf.byteLength) return fail('The JPEG marker segment header is truncated.');
     const segLen = buf.readUInt16BE(pos);
@@ -274,7 +289,12 @@ export function validateJpegBuffer(buf: Buffer): MediaValidationResult {
         const minCode = new Int32Array(17).fill(-1), maxCode = new Int32Array(17).fill(-1), valPtr = new Int32Array(17);
         for (let bitLen = 1, code = 0, symIdx = 0; bitLen <= 16; bitLen += 1) {
           const c = counts[bitLen - 1]!;
-          if (c > 0) { minCode[bitLen] = code; maxCode[bitLen] = code + c - 1; valPtr[bitLen] = symIdx; symIdx += c; }
+          if (c > 0) {
+            minCode[bitLen] = code;
+            maxCode[bitLen] = code + c - 1;
+            valPtr[bitLen] = symIdx;
+            symIdx += c;
+          }
           code = (code + c) << 1;
         }
         dhtTables.set(`${tc}:${th}`, { minCode, maxCode, valPtr, symbols });
@@ -343,9 +363,8 @@ export function validateJpegBuffer(buf: Buffer): MediaValidationResult {
           }
           if (restartInterval > 0 && mcuIdx + 1 < totalMcus && (mcuIdx + 1) % restartInterval === 0) {
             reader.discardPaddingBits();
-            let p = reader.pos;
-            if (p >= buf.byteLength || buf[p] !== 0xff) return fail('The JPEG entropy stream is missing an expected restart marker.');
-            while (p < buf.byteLength && buf[p] === 0xff) p += 1;
+            if (reader.pos >= buf.byteLength || buf[reader.pos] !== 0xff) return fail('The JPEG entropy stream is missing an expected restart marker.');
+            const p = skipFf(buf, reader.pos);
             if (p >= buf.byteLength || buf[p] !== 0xd0 + (rstCount & 7)) return fail('The JPEG restart marker sequence is invalid or misaligned.');
             reader.pos = p + 1;
             rstCount += 1;
@@ -353,8 +372,7 @@ export function validateJpegBuffer(buf: Buffer): MediaValidationResult {
         }
         reader.discardPaddingBits();
         if (reader.pos >= buf.byteLength || buf[reader.pos] !== 0xff) return fail('The baseline JPEG entropy scan did not terminate cleanly at a marker.');
-        let checkPos = reader.pos;
-        while (checkPos < buf.byteLength && buf[checkPos] === 0xff) checkPos += 1;
+        const checkPos = skipFf(buf, reader.pos);
         if (checkPos >= buf.byteLength || buf[checkPos] === 0x00) return fail('The baseline JPEG entropy scan ended with trailing non-marker bytes.');
         pos = reader.pos;
       } else {
@@ -372,11 +390,20 @@ export function validateJpegBuffer(buf: Buffer): MediaValidationResult {
         const scanStart = pos;
         let foundNext = false;
         while (pos < buf.byteLength) {
-          if (buf[pos] !== 0xff) { pos += 1; continue; }
+          if (buf[pos] !== 0xff) {
+            pos += 1;
+            continue;
+          }
           if (pos + 1 >= buf.byteLength) return fail('The JPEG entropy stream was truncated at EOF.');
           const next = buf[pos + 1]!;
-          if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) { pos += 2; continue; }
-          if (next === 0xff) { pos += 1; continue; }
+          if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+            pos += 2;
+            continue;
+          }
+          if (next === 0xff) {
+            pos += 1;
+            continue;
+          }
           if (pos === scanStart) return fail('The JPEG entropy scan contains zero bytes.');
           foundNext = true;
           break;
@@ -422,11 +449,18 @@ class Vp8lBitReader {
   private bitCount = 0;
   public error = false;
   constructor(private readonly buf: Buffer) {}
+  private nextByte(): number {
+    if (this.bytePos >= this.buf.byteLength) {
+      this.error = true;
+      return 0;
+    }
+    return this.buf[this.bytePos++]!;
+  }
   readBit(): number {
     if (this.error) return 0;
     if (this.bitCount === 0) {
-      if (this.bytePos >= this.buf.byteLength) { this.error = true; return 0; }
-      this.bitBuf = this.buf[this.bytePos++]!;
+      this.bitBuf = this.nextByte();
+      if (this.error) return 0;
       this.bitCount = 8;
     }
     const bit = this.bitBuf & 1;
@@ -437,8 +471,8 @@ class Vp8lBitReader {
   readBits(count: number): number {
     if (this.error || count === 0) return 0;
     while (this.bitCount < count) {
-      if (this.bytePos >= this.buf.byteLength) { this.error = true; return 0; }
-      this.bitBuf |= this.buf[this.bytePos++]! << this.bitCount;
+      this.bitBuf |= this.nextByte() << this.bitCount;
+      if (this.error) return 0;
       this.bitCount += 8;
     }
     const val = this.bitBuf & ((1 << count) - 1);
@@ -773,7 +807,10 @@ export function validateGifBuffer(buf: Buffer): MediaValidationResult {
 
   while (pos < buf.byteLength) {
     const introducer = buf[pos++]!;
-    if (introducer === 0x3b) { foundTrailer = true; break; }
+    if (introducer === 0x3b) {
+      foundTrailer = true;
+      break;
+    }
     if (introducer === 0x21) {
       if (pos >= buf.byteLength) return fail('The GIF extension block is truncated.');
       const sub = skipGifSubBlocks(buf, pos + 1);
@@ -939,7 +976,10 @@ export function validateAacAdtsBuffer(buf: Buffer): MediaValidationResult {
     'The AAC file is missing a valid ADTS audio frame.',
     'The AAC ADTS frame stream is truncated or corrupted.',
     'audio/aac',
-    (b, p) => { const len = parseAacAdtsFrameLength(b, p); return len !== null ? { length: len, isAudio: true } : null; },
+    (b, p) => {
+      const len = parseAacAdtsFrameLength(b, p);
+      return len !== null ? { length: len, isAudio: true } : null;
+    },
   );
 }
 
@@ -1001,7 +1041,10 @@ export function validateOggBuffer(buf: Buffer): MediaValidationResult {
       if (isContinued) return fail('The OGG BOS page cannot set the continuation flag.');
       const existing = streams.get(serial);
       if (existing && !existing.ended) return fail('The OGG stream contains a duplicate active BOS page.');
-      stream = { codec: 'other', packetIndex: 0, audioPacketCount: 0, flacMetadataEnded: false, hasPending: false, ended: false, pendingLen: 0, pendingPrefix: Buffer.allocUnsafe(16), pendingPrefixLen: 0 };
+      stream = {
+        codec: 'other', packetIndex: 0, audioPacketCount: 0, flacMetadataEnded: false,
+        hasPending: false, ended: false, pendingLen: 0, pendingPrefix: Buffer.allocUnsafe(16), pendingPrefixLen: 0,
+      };
       streams.set(serial, stream);
       allStreams.push(stream);
     } else {
@@ -1013,7 +1056,11 @@ export function validateOggBuffer(buf: Buffer): MediaValidationResult {
     let cursor = bodyStart;
     for (let i = 0; i < numSegments; i += 1) {
       const segLen = buf[lacingStart + i]!;
-      if (!stream.hasPending) { stream.hasPending = true; stream.pendingLen = 0; stream.pendingPrefixLen = 0; }
+      if (!stream.hasPending) {
+        stream.hasPending = true;
+        stream.pendingLen = 0;
+        stream.pendingPrefixLen = 0;
+      }
       if (segLen > 0 && stream.pendingPrefixLen < 16) {
         const take = Math.min(segLen, 16 - stream.pendingPrefixLen);
         buf.copy(stream.pendingPrefix, stream.pendingPrefixLen, cursor, cursor + take);
@@ -1070,6 +1117,8 @@ const makeCrcTable = (bits: 8 | 16, poly: number) => {
   }
   return table;
 };
+const stepFlacCrc16 = (crc: number, byte: number) =>
+  ((crc << 8) ^ FLAC_CRC16_TABLE[((crc >> 8) ^ byte) & 0xff]!) & 0xffff;
 const FLAC_CRC8_TABLE = makeCrcTable(8, 0x07);
 const FLAC_CRC16_TABLE = makeCrcTable(16, 0x8005);
 
@@ -1119,7 +1168,10 @@ export function validateFlacBuffer(buf: Buffer): MediaValidationResult {
     }
     pos = dataEnd;
     blockIndex += 1;
-    if (isLast) { foundLastMeta = true; break; }
+    if (isLast) {
+      foundLastMeta = true;
+      break;
+    }
   }
   if (!hasStreamInfo || !foundLastMeta || pos + 6 > buf.byteLength) return fail('The FLAC file is missing complete metadata or audio frames.');
   let curFrameStart = pos;
@@ -1129,7 +1181,7 @@ export function validateFlacBuffer(buf: Buffer): MediaValidationResult {
   while (true) {
     if (curHdr.headerEnd + 3 > buf.byteLength) return fail('The FLAC audio frame is truncated or failed CRC-16 verification.');
     let crc16 = 0;
-    for (let i = curFrameStart; i < curHdr.headerEnd + 1; i += 1) crc16 = ((crc16 << 8) ^ FLAC_CRC16_TABLE[((crc16 >> 8) ^ buf[i]!) & 0xff]!) & 0xffff;
+    for (let i = curFrameStart; i < curHdr.headerEnd + 1; i += 1) crc16 = stepFlacCrc16(crc16, buf[i]!);
     let advanced = false;
     for (let k = curHdr.headerEnd + 1; k <= buf.byteLength - 2; k += 1) {
       if (crc16 === buf.readUInt16BE(k)) {
@@ -1142,7 +1194,7 @@ export function validateFlacBuffer(buf: Buffer): MediaValidationResult {
           break;
         }
       }
-      crc16 = ((crc16 << 8) ^ FLAC_CRC16_TABLE[((crc16 >> 8) ^ buf[k]!) & 0xff]!) & 0xffff;
+      crc16 = stepFlacCrc16(crc16, buf[k]!);
     }
     if (!advanced) return fail('The FLAC audio frame is truncated or failed CRC-16 verification.');
   }
@@ -1151,16 +1203,9 @@ export function validateFlacBuffer(buf: Buffer): MediaValidationResult {
 interface IsoBmffInspection { ok: true; majorBrand: string; hasVideoTrack: boolean; hasAudioTrack: boolean }
 interface IsoMdatSpan { dataStart: number; dataEnd: number }
 interface IsoTrackInfo {
-  handlerType: string | null;
-  trackId: number | null;
-  hasStbl: boolean;
-  stsdEntryCount: number;
-  stscEntries: Array<{ firstChunk: number; samplesPerChunk: number }> | null;
-  hasSampleSizeBox: boolean;
-  sampleSizes: Uint32Array | null;
-  constantSampleSize: number;
-  sampleCount: number;
-  chunkOffsets: number[] | null;
+  handlerType: string | null; trackId: number | null; hasStbl: boolean; stsdEntryCount: number;
+  stscEntries: Array<{ firstChunk: number; samplesPerChunk: number }> | null; hasSampleSizeBox: boolean;
+  sampleSizes: Uint32Array | null; constantSampleSize: number; sampleCount: number; chunkOffsets: number[] | null;
 }
 const ISO_CONTAINER_BOXES = new Set(['moov', 'trak', 'mdia', 'minf', 'dinf', 'edts', 'stbl', 'mvex', 'moof', 'traf']);
 
@@ -1185,9 +1230,7 @@ function validateIsoTrackSampleTable(track: IsoTrackInfo, bufLen: number, mdatSp
     } else chunkBytes = samplesInChunk * track.constantSampleSize;
     sampleCursor += samplesInChunk;
     const chunkStart = track.chunkOffsets[chunkNum - 1]!;
-    if (!Number.isSafeInteger(chunkBytes) || !Number.isSafeInteger(chunkStart) || !Number.isSafeInteger(chunkStart + chunkBytes) || chunkStart < 0 || chunkStart + chunkBytes > bufLen) {
-      return 'The MP4/MOV media chunk extent exceeds file bounds.';
-    }
+    if (!isSafeSpan(chunkStart, chunkBytes, bufLen)) return 'The MP4/MOV media chunk extent exceeds file bounds.';
     if (chunkBytes > 0 && !isRangeInsideMdat(chunkStart, chunkBytes, mdatSpans)) return 'The MP4/MOV media chunk lies outside valid mdat payload bounds.';
     totalTrackBytes += chunkBytes;
   }
@@ -1199,7 +1242,10 @@ function inspectIsoBmff(buf: Buffer): IsoBmffInspection | { ok: false; reason: s
   let hasFtyp = false, majorBrand = '', hasMoov = false, hasMvhd = false, hasMvex = false, hasHdlr = false;
   let hasVideoTrack = false, hasAudioTrack = false, hasNonEmptyMdat = false, failReason: string | null = null;
   const mdatSpans: IsoMdatSpan[] = [], tracks: IsoTrackInfo[] = [], trexDefault = new Map<number, number>(), trunRuns: Array<{ start: number; bytes: number }> = [];
-  const abort = (msg: string) => { failReason = msg; return false; };
+  const abort = (msg: string) => {
+    failReason = msg;
+    return false;
+  };
 
   const walk = (
     start: number, end: number, depth: number, parentType: string | null,
@@ -1217,7 +1263,8 @@ function inspectIsoBmff(buf: Buffer): IsoBmffInspection | { ok: false; reason: s
         if (pos + 16 > end) return abort('The MP4/MOV 64-bit box header is truncated.');
         const largeSize = readU64BE(buf, pos + 8);
         if (!Number.isSafeInteger(largeSize) || largeSize < 16) return abort('The MP4/MOV 64-bit box size is invalid.');
-        headerSize = 16; boxEnd = pos + largeSize;
+        headerSize = 16;
+        boxEnd = pos + largeSize;
       } else if (size32 === 0) {
         if (depth !== 0) return abort('Nested MP4/MOV boxes must specify an explicit byte size.');
         boxEnd = end;
@@ -1231,15 +1278,25 @@ function inspectIsoBmff(buf: Buffer): IsoBmffInspection | { ok: false; reason: s
 
       if (depth === 0 && boxIndex === 0) {
         if (boxType !== 'ftyp' || pLen < 8) return abort('The MP4/MOV file must begin with a valid ftyp box.');
-        hasFtyp = true; majorBrand = ascii(buf, pStart, 4);
+        hasFtyp = true;
+        majorBrand = ascii(buf, pStart, 4);
       } else if (depth === 0 && boxType === 'moov') hasMoov = true;
-      else if (depth === 0 && boxType === 'mdat') { if (pLen > 0) { hasNonEmptyMdat = true; mdatSpans.push({ dataStart: pStart, dataEnd: boxEnd }); } }
-      else if (depth === 0 && boxType === 'moof') nextMoof = { moofStart: pos, prevTrafDataEnd: null };
-      else if (inMoov && !track && !inMvex && boxType === 'mvhd') { if (pLen < 96) return abort('The MP4/MOV mvhd movie header box is truncated.'); hasMvhd = true; }
-      else if (inMoov && !track && !inMvex && boxType === 'mvex') hasMvex = true;
-      else if (inMvex && boxType === 'trex') { if (pLen < 20) return abort('The MP4/MOV trex box is truncated.'); trexDefault.set(buf.readUInt32BE(pStart + 4), buf.readUInt32BE(pStart + 16)); }
-      else if (inMoov && !track && !inMvex && boxType === 'trak') {
-        nextTrack = { handlerType: null, trackId: null, hasStbl: false, stsdEntryCount: 0, stscEntries: null, hasSampleSizeBox: false, sampleSizes: null, constantSampleSize: 0, sampleCount: 0, chunkOffsets: null };
+      else if (depth === 0 && boxType === 'mdat' && pLen > 0) {
+        hasNonEmptyMdat = true;
+        mdatSpans.push({ dataStart: pStart, dataEnd: boxEnd });
+      } else if (depth === 0 && boxType === 'moof') nextMoof = { moofStart: pos, prevTrafDataEnd: null };
+      else if (inMoov && !track && !inMvex && boxType === 'mvhd') {
+        if (pLen < 96) return abort('The MP4/MOV mvhd movie header box is truncated.');
+        hasMvhd = true;
+      } else if (inMoov && !track && !inMvex && boxType === 'mvex') hasMvex = true;
+      else if (inMvex && boxType === 'trex') {
+        if (pLen < 20) return abort('The MP4/MOV trex box is truncated.');
+        trexDefault.set(buf.readUInt32BE(pStart + 4), buf.readUInt32BE(pStart + 16));
+      } else if (inMoov && !track && !inMvex && boxType === 'trak') {
+        nextTrack = {
+          handlerType: null, trackId: null, hasStbl: false, stsdEntryCount: 0, stscEntries: null,
+          hasSampleSizeBox: false, sampleSizes: null, constantSampleSize: 0, sampleCount: 0, chunkOffsets: null,
+        };
         tracks.push(nextTrack);
       } else if (track && !inMdia && boxType === 'tkhd' && pLen >= 4) {
         const ver = buf[pStart]!;
@@ -1279,8 +1336,10 @@ function inspectIsoBmff(buf: Buffer): IsoBmffInspection | { ok: false; reason: s
         const count = buf.readUInt32BE(pStart + 8);
         if (boxType === 'stsz') {
           const sampleSize = buf.readUInt32BE(pStart + 4);
-          if (sampleSize !== 0) { track.sampleSizes = null; track.constantSampleSize = sampleSize; }
-          else {
+          if (sampleSize !== 0) {
+            track.sampleSizes = null;
+            track.constantSampleSize = sampleSize;
+          } else {
             if (count > Math.floor((pLen - 12) / 4)) return abort('The MP4/MOV stsz entry table is truncated.');
             track.sampleSizes = Uint32Array.from({ length: count }, (_, i) => buf.readUInt32BE(pStart + 12 + i * 4));
           }
@@ -1291,7 +1350,8 @@ function inspectIsoBmff(buf: Buffer): IsoBmffInspection | { ok: false; reason: s
           track.sampleSizes = Uint32Array.from({ length: count }, (_, i) =>
             fs === 4 ? (buf[pStart + 12 + (i >> 1)]! >> (i & 1 ? 0 : 4)) & 15 : fs === 8 ? buf[pStart + 12 + i]! : buf.readUInt16BE(pStart + 12 + i * 2));
         }
-        track.sampleCount = count; track.hasSampleSizeBox = true;
+        track.sampleCount = count;
+        track.hasSampleSizeBox = true;
       } else if (track && inStbl && (boxType === 'stco' || boxType === 'co64')) {
         if (track.chunkOffsets !== null || pLen < 8) return abort(`The MP4/MOV ${boxType} chunk offset box is duplicate or truncated.`);
         const count = buf.readUInt32BE(pStart + 4), is64 = boxType === 'co64';
@@ -1322,18 +1382,24 @@ function inspectIsoBmff(buf: Buffer): IsoBmffInspection | { ok: false; reason: s
         let defSample = trexDefault.get(tid) ?? 0;
         if (flags & 16) {
           if (p + 4 > boxEnd) return abort('The MP4/MOV tfhd default_sample_size is truncated.');
-          defSample = buf.readUInt32BE(p); p += 4;
+          defSample = buf.readUInt32BE(p);
+          p += 4;
         }
         if (flags & 32) p += 4;
         if (p > boxEnd) return abort('The MP4/MOV tfhd track fragment header is out of bounds.');
-        traf.hasTfhd = true; traf.baseDataOffset = baseOff; traf.cursor = baseOff; traf.defaultSampleSize = defSample;
+        traf.hasTfhd = true;
+        traf.baseDataOffset = baseOff;
+        traf.cursor = baseOff;
+        traf.defaultSampleSize = defSample;
       } else if (moof && traf && boxType === 'trun') {
         if (!traf.hasTfhd || pLen < 8) return abort('The MP4/MOV trun track run is missing tfhd or truncated.');
         const flags = readU24BE(buf, pStart + 1), sampleCount = buf.readUInt32BE(pStart + 4);
         let p = pStart + 8, hasOffset = false, dataOffset = 0;
         if (flags & 1) {
           if (p + 4 > boxEnd) return abort('The MP4/MOV trun data_offset is truncated.');
-          dataOffset = buf.readInt32BE(p); hasOffset = true; p += 4;
+          dataOffset = buf.readInt32BE(p);
+          hasOffset = true;
+          p += 4;
         }
         if (flags & 4) p += 4;
         const hasDur = Boolean(flags & 0x100), hasSize = Boolean(flags & 0x200);
@@ -1354,7 +1420,12 @@ function inspectIsoBmff(buf: Buffer): IsoBmffInspection | { ok: false; reason: s
       }
 
       if (ISO_CONTAINER_BOXES.has(boxType)) {
-        if (!walk(pStart, boxEnd, depth + 1, boxType, inMoov || (depth === 0 && boxType === 'moov'), inMvex || (inMoov && !track && boxType === 'mvex'), nextTrack, inMdia || (nextTrack !== null && boxType === 'mdia'), inStbl || (nextTrack !== null && inMdia && boxType === 'stbl'), nextMoof, nextTraf)) return false;
+        const ok = walk(
+          pStart, boxEnd, depth + 1, boxType, inMoov || (depth === 0 && boxType === 'moov'),
+          inMvex || (inMoov && !track && boxType === 'mvex'), nextTrack, inMdia || (nextTrack !== null && boxType === 'mdia'),
+          inStbl || (nextTrack !== null && inMdia && boxType === 'stbl'), nextMoof, nextTraf,
+        );
+        if (!ok) return false;
       }
       pos = boxEnd;
     }
@@ -1411,7 +1482,10 @@ function readEbmlElementHeader(buf: Buffer, pos: number, end: number): EbmlHeade
     if (offset >= end || buf[offset] === 0) return null;
     const first = buf[offset]!;
     let width = 1, mask = 0x80;
-    while (width <= maxWidth && (first & mask) === 0) { mask >>= 1; width += 1; }
+    while (width <= maxWidth && (first & mask) === 0) {
+      mask >>= 1;
+      width += 1;
+    }
     if (width > maxWidth || offset + width > end) return null;
     let val = stripMarker ? first & (mask - 1) : first, allOnes = stripMarker && val === mask - 1;
     for (let i = 1; i < width; i += 1) {
@@ -1462,7 +1536,10 @@ function inspectEbmlWebm(buf: Buffer): { ok: true; hasVideoTrack: boolean; hasAu
   for (let pos = ebmlEnd; pos < buf.byteLength;) {
     const top = readEbmlElementHeader(buf, pos, buf.byteLength);
     if (!top) return { ok: false, reason: 'The WebM top-level container structure is invalid.' };
-    if (top.id === 0x18538067) { segHdr = top; break; }
+    if (top.id === 0x18538067) {
+      segHdr = top;
+      break;
+    }
     if (top.isUnknownSize || top.dataStart + top.size > buf.byteLength) return { ok: false, reason: 'Invalid top-level WebM EBML element before Segment.' };
     pos = top.dataStart + top.size;
   }
@@ -1488,7 +1565,8 @@ function inspectEbmlWebm(buf: Buffer): { ok: true; hasVideoTrack: boolean; hasAu
           if (f.size < 1 || f.size > 8) return 'The WebM TrackType field has an invalid byte length.';
           let tt = 0;
           for (let i = f.dataStart; i < f.dataStart + f.size; i += 1) tt = tt * 256 + buf[i]!;
-          if (tt === 1) hasVideoTrack = true; else if (tt === 2) hasAudioTrack = true;
+          if (tt === 1) hasVideoTrack = true;
+          else if (tt === 2) hasAudioTrack = true;
           return null;
         }),
       );
@@ -1525,7 +1603,11 @@ export function validatePdfBuffer(buf: Buffer): MediaValidationResult {
     searchPos = objPos + 3;
     if ((objPos >= 3 && ascii(buf, objPos - 3, 3) === 'end') || searchPos >= eofPos || !PDF_DELIMS.has(buf[searchPos]!)) continue;
     let p = objPos - 1;
-    const scanBack = (pred: (b: number) => boolean) => { const s = p; while (p >= 8 && pred(buf[p]!)) p -= 1; return s - p; };
+    const scanBack = (pred: (b: number) => boolean) => {
+      const s = p;
+      while (p >= 8 && pred(buf[p]!)) p -= 1;
+      return s - p;
+    };
     if (scanBack(isPdfWs) === 0 || scanBack(isDigit) === 0 || scanBack(isPdfWs) === 0 || scanBack(isDigit) === 0) continue;
     if (p >= 8 && !PDF_DELIMS.has(buf[p]!)) continue;
     for (let endSearch = searchPos; endSearch < eofPos;) {
