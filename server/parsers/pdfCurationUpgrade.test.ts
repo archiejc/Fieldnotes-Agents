@@ -571,14 +571,26 @@ test('4. Uploading PDF enriches DataSlice with bbox & serves rendered PNG at /pd
   assert.ok(figSlice, 'Figure slice must be present in workspace');
   assert.deepEqual(figSlice.bbox, { x: 14, y: 27, w: 42, h: 18 });
 
-  // Verify /pdf-page/1 returns a valid PNG image
+  // Verify /pdf-page/1 returns a real PNG when a host rasterizer is available,
+  // or cleanly returns 501 PDF_RENDER_UNAVAILABLE (never a 48px fake white PNG) when not.
+  const { detectAvailablePdfRenderers } = await import('./pdfPageRenderer');
+  const renderers = await detectAvailablePdfRenderers(process.env);
+  const hasRealRasterizer = Boolean(
+    renderers.pdftoppm || renderers.pymupdf || renderers.gs,
+  );
   const pngRes = await fetch(
     `${baseUrl}/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(upJson.source.id)}/pdf-page/1`,
   );
-  assert.equal(pngRes.status, 200);
-  assert.equal(pngRes.headers.get('content-type'), 'image/png');
-  const pngBytes = Buffer.from(await pngRes.arrayBuffer());
-  assert.equal(pngBytes.subarray(0, 4).toString('hex'), '89504e47', 'Response must start with PNG magic header');
+  if (hasRealRasterizer) {
+    assert.equal(pngRes.status, 200);
+    assert.equal(pngRes.headers.get('content-type'), 'image/png');
+    const pngBytes = Buffer.from(await pngRes.arrayBuffer());
+    assert.equal(pngBytes.subarray(0, 4).toString('hex'), '89504e47', 'Response must start with PNG magic header');
+  } else {
+    assert.equal(pngRes.status, 501);
+    const errJson = (await pngRes.json()) as { errorCode?: string };
+    assert.equal(errJson.errorCode, 'PDF_RENDER_UNAVAILABLE');
+  }
 
   // Verify PATCH /curation with contentCategoryFilter: 'image' focuses PDF figure slice on server
   const filterRes = await fetch(

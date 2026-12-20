@@ -7,6 +7,10 @@ import {
   setApiAuthTokenProvider,
   syncCloudAuthSession,
 } from '../api/client';
+import {
+  isPdfPreviewAuthTransitioning,
+  setPdfPreviewAuthTransitioning,
+} from '../components/PdfAnchorPreview';
 
 export interface CloudAuthContextValue {
   ready: boolean;
@@ -56,6 +60,9 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const firebaseAuthRef = useRef<FirebaseAuthLike | null>(null);
   const firebaseConfigRef = useRef<FirebaseWebConfigDTO | null>(null);
+  const authOpSeqRef = useRef(0);
+  const sessionSyncAbortRef = useRef<AbortController | null>(null);
+  const lastUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,18 +108,44 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
           if (cancelled) return;
+          const mySeq = ++authOpSeqRef.current;
+          sessionSyncAbortRef.current?.abort();
+          const syncController = new AbortController();
+          sessionSyncAbortRef.current = syncController;
+
           if (!fbUser) {
+            lastUidRef.current = null;
+            setPdfPreviewAuthTransitioning(true);
             setApiAuthTokenProvider(null);
             setUser(null);
             setReady(true);
+            if (authOpSeqRef.current === mySeq) {
+              setPdfPreviewAuthTransitioning(false);
+            }
             return;
           }
 
-          setApiAuthTokenProvider(() => fbUser.getIdToken());
+          const needsTransition =
+            isPdfPreviewAuthTransitioning() ||
+            (lastUidRef.current !== null && lastUidRef.current !== fbUser.uid);
+          if (needsTransition) {
+            setPdfPreviewAuthTransitioning(true);
+            setApiAuthTokenProvider(null);
+          }
+          lastUidRef.current = fbUser.uid;
+
           try {
             const token = await fbUser.getIdToken();
-            await syncCloudAuthSession(token);
-            if (cancelled) return;
+            if (cancelled || authOpSeqRef.current !== mySeq) return;
+            await syncCloudAuthSession(token, { signal: syncController.signal });
+            if (cancelled || authOpSeqRef.current !== mySeq) return;
+
+            setApiAuthTokenProvider(() => {
+              if (authOpSeqRef.current !== mySeq) {
+                return Promise.reject(new Error('Stale auth token provider invalidated.'));
+              }
+              return fbUser.getIdToken();
+            });
             setAuthError(null);
             setUser({
               uid: fbUser.uid,
@@ -121,12 +154,18 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               photoURL: fbUser.photoURL,
             });
           } catch (err) {
-            if (cancelled) return;
+            if (cancelled || authOpSeqRef.current !== mySeq) return;
+            setApiAuthTokenProvider(null);
             const msg = err instanceof Error ? err.message : 'Sign-in verification failed.';
             setAuthError(msg);
             setUser(null);
           } finally {
-            if (!cancelled) setReady(true);
+            if (authOpSeqRef.current === mySeq) {
+              // Unconditionally release auth transition gate whenever this latest op finishes
+              // (handles signOut -> delayed logout -> new login B taking over ownership).
+              setPdfPreviewAuthTransitioning(false);
+              if (!cancelled) setReady(true);
+            }
           }
         });
       } catch {
@@ -142,6 +181,8 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     return () => {
       cancelled = true;
+      authOpSeqRef.current += 1;
+      sessionSyncAbortRef.current?.abort();
       unsubscribeAuth?.();
     };
   }, []);
@@ -190,15 +231,25 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const signOut = useCallback(async () => {
     const auth = firebaseAuthRef.current;
+    const mySeq = ++authOpSeqRef.current;
+    sessionSyncAbortRef.current?.abort();
+    const logoutController = new AbortController();
+    sessionSyncAbortRef.current = logoutController;
+    lastUidRef.current = null;
+    setPdfPreviewAuthTransitioning(true);
     setApiAuthTokenProvider(null);
     try {
-      await logoutCloudAuthSession().catch(() => {});
+      await logoutCloudAuthSession({ signal: logoutController.signal }).catch(() => {});
+      if (authOpSeqRef.current !== mySeq) return;
       if (auth) {
         const { signOut: fbSignOut } = await import('firebase/auth');
         await fbSignOut(auth as Parameters<typeof fbSignOut>[0]);
       }
     } finally {
-      setUser(null);
+      if (authOpSeqRef.current === mySeq) {
+        setUser(null);
+        setPdfPreviewAuthTransitioning(false);
+      }
     }
   }, []);
 

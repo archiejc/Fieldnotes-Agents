@@ -3,12 +3,83 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {
+  contentTypeForPdfjsAsset,
+  copyPdfjsDistAssets,
+  resolvePdfjsDevAssetPath,
+} from './server/pdfjsAssets.ts';
+
+function pdfjsDevMiddlewarePlugin() {
+  return {
+    name: 'pdfjs-dev-static-assets',
+    apply: 'serve' as const,
+    configureServer(server: { middlewares: { use: (path: string, fn: unknown) => void } }) {
+      const pdfjsRoot = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
+      server.middlewares.use('/pdfjs', (req: any, res: any) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        const method = String(req.method ?? 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') {
+          res.statusCode = 405;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(
+            JSON.stringify({
+              errorCode: 'METHOD_NOT_ALLOWED',
+              code: 'METHOD_NOT_ALLOWED',
+              error: 'Only GET and HEAD are allowed for /pdfjs assets.',
+              message: 'Only GET and HEAD are allowed for /pdfjs assets.',
+            }),
+          );
+          return;
+        }
+        const rawUrlPath = String(req.url ?? '/').split('?')[0] ?? '/';
+        const assetPath = resolvePdfjsDevAssetPath(pdfjsRoot, rawUrlPath);
+        if (!assetPath) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(
+            JSON.stringify({
+              errorCode: 'PDFJS_ASSET_NOT_FOUND',
+              code: 'PDFJS_ASSET_NOT_FOUND',
+              error: 'pdf.js runtime asset not found.',
+              message: 'pdf.js runtime asset not found.',
+            }),
+          );
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', contentTypeForPdfjsAsset(path.basename(assetPath)));
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        if (method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(assetPath);
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            res.statusCode = 404;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          }
+          res.end(
+            JSON.stringify({
+              errorCode: 'PDFJS_ASSET_NOT_FOUND',
+              code: 'PDFJS_ASSET_NOT_FOUND',
+              error: 'pdf.js runtime asset not found.',
+              message: 'pdf.js runtime asset not found.',
+            }),
+          );
+        });
+        stream.pipe(res);
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      pdfjsDevMiddlewarePlugin(),
       // Copies src/assets into the build output so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -23,19 +94,7 @@ export default defineConfig(() => {
           }
           const pdfjsRoot = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
           const pdfjsOut = path.join(dir, 'pdfjs');
-          const workerSrc = path.join(pdfjsRoot, 'build/pdf.worker.min.mjs');
-          if (fs.existsSync(workerSrc)) {
-            fs.mkdirSync(pdfjsOut, {recursive: true});
-            fs.cpSync(workerSrc, path.join(pdfjsOut, 'pdf.worker.min.mjs'), {force: true});
-          }
-          const cmapsSrc = path.join(pdfjsRoot, 'cmaps');
-          if (fs.existsSync(cmapsSrc)) {
-            fs.cpSync(cmapsSrc, path.join(pdfjsOut, 'cmaps'), {recursive: true, force: true});
-          }
-          const fontsSrc = path.join(pdfjsRoot, 'standard_fonts');
-          if (fs.existsSync(fontsSrc)) {
-            fs.cpSync(fontsSrc, path.join(pdfjsOut, 'standard_fonts'), {recursive: true, force: true});
-          }
+          copyPdfjsDistAssets(pdfjsRoot, pdfjsOut);
         },
       },
     ],

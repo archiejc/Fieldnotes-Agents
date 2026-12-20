@@ -78,13 +78,19 @@ import {
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 const PDF_PAGE_PNG_CACHE_MAX = 48;
-const pdfPagePngCache = new Map<string, Buffer>();
 
-async function renderSinglePdfPagePng(pdfBuffer: Buffer, pageNo: number): Promise<Buffer | null> {
+// hq#19: /pdf-page/:pageNo must NEVER fall back to the pure-JS 48px placeholder
+// raster; when no real host rasterizer exists the route returns 501 instead.
+async function renderSinglePdfPagePng(
+  pdfBuffer: Buffer,
+  pageNo: number,
+  env?: Record<string, string | undefined>,
+): Promise<Buffer | null> {
   try {
     const rendered = await renderPdfPagePngViaRenderer(pdfBuffer, pageNo, {
       dpi: 160,
-      allowPureJsFallback: true,
+      env,
+      allowPureJsFallback: false,
       timeoutMs: 15_000,
     });
     return rendered && rendered.buffer.byteLength > 0 ? rendered.buffer : null;
@@ -614,12 +620,16 @@ export interface SourcesRouterDeps {
   blobStorage: BlobStorageAdapter;
   modelRouter: ManageableModelRouter;
   skillRegistry?: SkillRegistry;
+  env?: Record<string, string | undefined>;
 }
 
 export function createSourcesRouter(deps: SourcesRouterDeps): Router {
   const router = Router();
   const { db, blobStorage, modelRouter } = deps;
   const registry = deps.skillRegistry ?? defaultSkillRegistry;
+  // hq#19: per-router-instance PNG cache (no module-global state leaking across
+  // app instances or tests).
+  const pdfPagePngCache = new Map<string, Buffer>();
 
   const uploadMiddleware = multer({
     storage: multer.memoryStorage(),
@@ -1669,7 +1679,10 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         );
       }
 
-      const pngBuf = await renderSinglePdfPagePng(pdfBuffer, pageNo);
+      // hq#19: no real rasterizer -> null -> HTTP 501 PDF_RENDER_UNAVAILABLE
+      // (never cached, never a fake white PNG). The frontend pdfjs-dist renderer
+      // takes over client-side.
+      const pngBuf = await renderSinglePdfPagePng(pdfBuffer, pageNo, deps.env);
       if (!pngBuf) {
         throw new HttpRequestError(
           501,

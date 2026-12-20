@@ -1079,51 +1079,71 @@ export function SourcesStage({
                 {src.dateRecorded}
               </span>
             </div>
-            <div className="relative w-full max-h-[280px] rounded-[6px] overflow-hidden bg-[#111318]">
+            {/* hq#19: shrink-wrap stage hugging the real rendered image box so
+                object-contain never crops tall/wide photos and the percentage
+                region marquees align exactly with the four image edges. */}
+            <div className="w-full rounded-[6px] overflow-hidden bg-[#111318] flex items-center justify-center">
               {!hasFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`) && resolvedImgUrl ? (
-                <img
-                  src={resolvedImgUrl}
-                  alt={src.title}
-                  referrerPolicy="no-referrer"
-                  onError={() => markFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`)}
-                  className="w-full max-h-[280px] object-cover block"
-                />
+                <div
+                  data-testid="image-preview-stage"
+                  className="relative inline-block max-w-full leading-none overflow-hidden"
+                >
+                  <img
+                    src={resolvedImgUrl}
+                    alt={src.title}
+                    referrerPolicy="no-referrer"
+                    onError={() => markFailedImage(`${src.id}::${resolvedImgUrl ?? ''}`)}
+                    className="block w-auto h-auto max-w-full max-h-[420px] object-contain"
+                  />
+
+                  {(src.regions ?? []).map((reg, idx) => {
+                    const isThisRegion = reg.id === sl.regionId;
+                    return (
+                      <div
+                        key={reg.id}
+                        data-testid={
+                          isThisRegion
+                            ? 'image-region-marquee-active'
+                            : 'image-region-marquee'
+                        }
+                        style={{
+                          left: `${reg.x}%`,
+                          top: `${reg.y}%`,
+                          width: `${reg.w}%`,
+                          height: `${reg.h}%`,
+                          backgroundColor: 'transparent',
+                        }}
+                        className={`absolute box-border border-0 p-0 pointer-events-none bg-transparent ${
+                          isThisRegion
+                            ? 'shadow-[0_0_0_1px_#FFFFFF] dark:shadow-[0_0_0_1px_#0F1115]'
+                            : 'shadow-[0_0_0_1px_#111318]'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute inset-0 rounded-[2px] pointer-events-none border-0 bg-transparent ${
+                            isThisRegion
+                              ? 'border-[#1072C3] shadow-[inset_0_0_0_1px_#1072C3]'
+                              : 'border-[#FFFFFF] shadow-[inset_0_0_0_1px_#FFFFFF]'
+                          }`}
+                        />
+                        <span
+                          className={`absolute top-0 ${
+                            reg.x > 85 ? 'right-0' : 'left-0'
+                          } text-[10px] font-semibold leading-none px-1 py-0.5 rounded-[2px] bg-[#111318] text-[#FFFFFF] tabular-nums pointer-events-none whitespace-nowrap transform-gpu`}
+                        >
+                          #{idx + 1}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
-                <div className="aspect-video flex items-center justify-center gap-2 text-[#FFFFFF] bg-[#111318] p-6">
+                <div className="aspect-video w-full flex items-center justify-center gap-2 text-[#FFFFFF] bg-[#111318] p-6">
                   <ImageIcon className="w-5 h-5" aria-hidden="true" />
                   <span className="text-xs">{src.title}</span>
                 </div>
               )}
-
-              {(src.regions ?? []).map((reg, idx) => {
-                const isThisRegion = reg.id === sl.regionId;
-                return (
-                  <div
-                    key={reg.id}
-                    data-testid={
-                      isThisRegion
-                        ? 'image-region-marquee-active'
-                        : 'image-region-marquee'
-                    }
-                    style={{
-                      left: `${reg.x}%`,
-                      top: `${reg.y}%`,
-                      width: `${reg.w}%`,
-                      height: `${reg.h}%`,
-                      backgroundColor: 'transparent',
-                    }}
-                    className={`absolute rounded-[4px] border-2 bg-transparent flex items-start justify-start p-1 ${
-                      isThisRegion
-                        ? 'border-[#1072C3] shadow-[0_0_0_1px_#FFFFFF] dark:shadow-[0_0_0_1px_#0F1115]'
-                        : 'border-[#FFFFFF] shadow-[0_0_0_1px_#111318]'
-                    }`}
-                  >
-                    <span className="text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-[4px] bg-[#111318] text-[#FFFFFF] tabular-nums transform-gpu">
-                      #{idx + 1}
-                    </span>
-                  </div>
-                );
-              })}
             </div>
             {activeRegion && (
               <p className="text-[14px] text-[var(--ink-secondary)] leading-[1.65]">
@@ -1309,6 +1329,7 @@ export function SourcesStage({
             anchorKind={sl.anchorKind}
             bbox={sl.bbox}
             figureCaption={sl.anchorKind === 'figure' ? figureCaption : null}
+            cacheKeySuffix={src.blobKey ?? null}
             defaultCollapsed={
               sl.anchorKind !== 'figure' &&
               !(sl.anchorKind === 'formula' && sl.bbox)
