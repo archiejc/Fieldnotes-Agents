@@ -6,10 +6,10 @@ import type {
   StageId,
   StudioState,
 } from '../../src/domain/apiTypes';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import { createSkillToolDispatcher } from '../agent/skillTools';
 import { schema, type AppDatabase } from '../db/client';
-import { softDeleteConfirmedDuplicateSourcesInDb } from '../db/sourceLifecycle';
+import { matchSourcesByTargetCandidates, softDeleteConfirmedDuplicateSourcesInDb } from '../db/sourceLifecycle';
 import { startLoopbackMcpBridge, type LoopbackMcpHandle } from '../mcp/mcpLoopbackBridge';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import type { SkillRegistry } from '../skills/registry';
@@ -23,10 +23,12 @@ import {
   detectStage01SourceLifecycleIntent,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
+  getSourceTargetCandidates,
   hasConditionalOrDeferredQualifier,
   hasNegatedDirective,
   isReportExplanationOrReadOnlyInquiry,
   isUnpunctuatedOrExplicitQuestion,
+  type SourceTargetCandidate,
 } from './stageIntentDetectors';
 
 export const CLI_HARNESS_RUNTIME_LABELS: Readonly<Record<CliHarnessProviderKind, string>> = {
@@ -248,6 +250,7 @@ export async function runAutonomousAgentTurn(
   const isZh = /[\u4e00-\u9fff]/.test(prompt);
   const turnWritePolicy = classifyTurnWritePolicy(prompt, stage, false);
   const srcLifecycle = detectStage01SourceLifecycleIntent(prompt, stage);
+  const targetCandidates = getSourceTargetCandidates(srcLifecycle);
   const blockedDeleteGuard = detectStage01BlockedDeleteGuard(prompt, stage);
   const hasDeleteTarget =
     srcLifecycle?.kind === 'delete_source' &&
@@ -261,6 +264,58 @@ export async function runAutonomousAgentTurn(
   const safePageUpdate = (pu: PageUpdateNotice | null): PageUpdateNotice | null =>
     pu ? { ...pu, summary: sanitizeResearcherSurfaceText(pu.summary) } : null;
 
+  const activeKind =
+    (await modelRouter.getSlotProviderKind('deep_reasoning')) ??
+    (await modelRouter.getSlotProviderKind('fast_extract'));
+
+  if (!activeKind) {
+    streamSanitizer.flush();
+    return { handled: false, replyText: '', latestWorkspace: null, latestPageUpdate: null, latestArtifact: null, actions: [], executedSkills: [], toolCallCount: 0 };
+  }
+
+  let resolvedTargetSourceId: string | null = null;
+  let matchedCandidate: SourceTargetCandidate | null = null;
+  let ambiguousSourceReply: string | null = null;
+
+  if (
+    !turnWritePolicy.readOnly &&
+    targetCandidates.length > 0 &&
+    (srcLifecycle?.kind === 'delete_source' || srcLifecycle?.kind === 'restore_source')
+  ) {
+    signal?.throwIfAborted();
+    const isDelete = srcLifecycle.kind === 'delete_source';
+    const candidatePool = await db
+      .select({ id: schema.sources.id, title: schema.sources.title, filename: schema.sources.filename })
+      .from(schema.sources)
+      .where(
+        and(
+          eq(schema.sources.projectId, projectId),
+          eq(schema.sources.isStagedPreset, false),
+          isDelete ? isNull(schema.sources.deletedAt) : isNotNull(schema.sources.deletedAt),
+        ),
+      )
+      .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.createdAt));
+    const matched = matchSourcesByTargetCandidates(candidatePool, targetCandidates);
+    if (matched.length > 1) {
+      const targetLabel = srcLifecycle.targetValue?.trim() || targetCandidates[0]!.targetValue;
+      const list = matched
+        .slice(0, 8)
+        .map((m) => (isZh ? `- 「${m.title}」（${m.id}，${m.filename}）` : `- "${m.title}" (${m.id}, ${m.filename})`))
+        .join('\n');
+      ambiguousSourceReply = isDelete
+        ? (isZh
+            ? `「${targetLabel}」匹配到 ${matched.length} 份活跃资料，存在歧义，未执行任何删除。请用书名号/引号包裹完整标题（如《完整标题》或 "..."），或提供明确资料 ID：\n${list}`
+            : `"${targetLabel}" matched ${matched.length} active sources (ambiguous; no changes made). Please wrap the exact title in quotes ("..." / 《...》) or provide the exact source ID:\n${list}`)
+        : (isZh
+            ? `回收站中有 ${matched.length} 份匹配「${targetLabel}」的资料，存在歧义，未执行恢复。请用书名号/引号包裹完整标题（如《完整标题》或 "..."），或指定明确资料 ID：\n${list}`
+            : `${matched.length} trashed sources matched "${targetLabel}" (ambiguous; no changes made). Please wrap the exact title in quotes ("..." / 《...》) or specify the exact source ID:\n${list}`);
+    } else if (matched.length === 1) {
+      const onlyMatch = matched[0]!;
+      resolvedTargetSourceId = onlyMatch.id;
+      matchedCandidate = targetCandidates.find((c) => matchSourcesByTargetCandidates([onlyMatch], [c]).length === 1) ?? targetCandidates[0]!;
+    }
+  }
+
   const dispatcher = createSkillToolDispatcher({
     db, blobStorage, modelRouter, skillRegistry, projectId, stage, userMsgId,
     readOnlyTurn: turnWritePolicy.readOnly,
@@ -272,6 +327,8 @@ export async function runAutonomousAgentTurn(
           targetMode: srcLifecycle.targetMode,
           sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
           query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
+          targetCandidates: targetCandidates.length > 0 ? targetCandidates : null,
+          resolvedSourceId: resolvedTargetSourceId,
         }
       : srcLifecycle?.kind === 'restore_source' && !turnWritePolicy.readOnly
         ? {
@@ -279,6 +336,8 @@ export async function runAutonomousAgentTurn(
             targetMode: srcLifecycle.targetMode,
             sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
             query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
+            targetCandidates: targetCandidates.length > 0 ? targetCandidates : null,
+            resolvedSourceId: resolvedTargetSourceId,
           }
         : null,
     signal,
@@ -289,15 +348,6 @@ export async function runAutonomousAgentTurn(
       onTokenDelta: (d) => streamSanitizer.push(d),
     },
   });
-
-  const activeKind =
-    (await modelRouter.getSlotProviderKind('deep_reasoning')) ??
-    (await modelRouter.getSlotProviderKind('fast_extract'));
-
-  if (!activeKind) {
-    streamSanitizer.flush();
-    return { handled: false, replyText: '', latestWorkspace: null, latestPageUpdate: null, latestArtifact: null, actions: [], executedSkills: [], toolCallCount: 0 };
-  }
 
   const runtimeLabel = isCliHarnessProviderKind(activeKind) ? CLI_HARNESS_RUNTIME_LABELS[activeKind] : 'agent-harness';
   safeEmitPlan(
@@ -432,10 +482,15 @@ export async function runAutonomousAgentTurn(
       return buildOutcome([summary, '', ...lines].join('\n'), activeKind, dispatcher.state.executedTools.length + 1);
     }
     if (srcLifecycle?.kind === 'delete_source') {
+      const effectiveCandidate =
+        matchedCandidate ??
+        (srcLifecycle.targetMode && srcLifecycle.targetValue
+          ? { targetMode: srcLifecycle.targetMode, targetValue: srcLifecycle.targetValue }
+          : null);
       const toolRes = await dispatcher.executeTool('delete_source', {
-        targetMode: srcLifecycle.targetMode,
-        sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
-        query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
+        targetMode: effectiveCandidate?.targetMode ?? null,
+        sourceId: effectiveCandidate?.targetMode === 'id' ? effectiveCandidate.targetValue : null,
+        query: effectiveCandidate?.targetMode === 'title' ? effectiveCandidate.targetValue : null,
       });
       const text = toolRes.ok
         ? (typeof toolRes.result.replyText === 'string' ? toolRes.result.replyText : String(toolRes.result.summary ?? ''))
@@ -443,10 +498,22 @@ export async function runAutonomousAgentTurn(
       return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
     }
     if (srcLifecycle?.kind === 'restore_source') {
+      const prior = dispatcher.getCommittedWrite('restore_source');
+      if (prior) {
+        const text = typeof prior.outcome.result.replyText === 'string'
+          ? prior.outcome.result.replyText
+          : String(prior.outcome.result.summary ?? '');
+        return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
+      }
+      const effectiveCandidate =
+        matchedCandidate ??
+        (srcLifecycle.targetMode && srcLifecycle.targetValue
+          ? { targetMode: srcLifecycle.targetMode, targetValue: srcLifecycle.targetValue }
+          : null);
       const toolRes = await dispatcher.executeTool('restore_source', {
-        targetMode: srcLifecycle.targetMode,
-        sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
-        query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
+        targetMode: effectiveCandidate?.targetMode ?? null,
+        sourceId: effectiveCandidate?.targetMode === 'id' ? effectiveCandidate.targetValue : null,
+        query: effectiveCandidate?.targetMode === 'title' ? effectiveCandidate.targetValue : null,
       });
       const text = toolRes.ok
         ? (typeof toolRes.result.replyText === 'string' ? toolRes.result.replyText : String(toolRes.result.summary ?? ''))
@@ -493,6 +560,11 @@ export async function runAutonomousAgentTurn(
           ? '当前仅支持整份资料软删除（移至回收站），不支持删除局部对象、多个目标或附加限定后缀，未执行任何删除。请使用标准整份指令，如「删除 SRC-01」「删除《完整标题》」「把《完整标题》这份资料删掉」。'
           : 'Only whole-source soft deletion (moving an entire source to Trash) is supported. Partial objects, multiple targets, and extra suffixes are not supported, so no changes were made. Use a whole-source command such as "delete source SRC-01" or "delete \"Exact Title\"".');
     return buildOutcome(text, activeKind, 0);
+  }
+
+  if (ambiguousSourceReply) {
+    streamSanitizer.flush();
+    return buildOutcome(ambiguousSourceReply, activeKind, 0);
   }
 
   // Only the locked, hash-verified batch operation may choose duplicate victims.

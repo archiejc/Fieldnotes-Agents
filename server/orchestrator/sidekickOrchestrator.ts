@@ -26,6 +26,7 @@ import type { ProjectUiStateJson } from '../db/schema';
 import { ingestCase04Preset, LensNotFoundError, ProjectNotFoundError, SourceNotFoundError, switchProjectLens } from '../db/workspaceHydrator';
 import {
   findDuplicateSourceGroupsInProject,
+  matchSourcesByTargetCandidates,
   restoreSourceInDb,
   softDeleteConfirmedDuplicateSourcesInDb,
   softDeleteSourceInDb,
@@ -56,6 +57,7 @@ import {
   detectStage01SourceLifecycleIntent,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
+  getSourceTargetCandidates,
   hasConditionalOrDeferredQualifier,
   hasNegatedDirective,
   isReportExplanationOrReadOnlyInquiry,
@@ -2062,9 +2064,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
 
         if (sourceLifecycle.kind === 'delete_source') {
           const active = ws0.sources;
-          const targetMode = sourceLifecycle.targetMode;
-          const targetValue = sourceLifecycle.targetValue?.trim() || '';
-          if (!targetMode || !targetValue) {
+          const candidates = getSourceTargetCandidates(sourceLifecycle);
+          if (candidates.length === 0) {
             const list = active
               .slice(0, 8)
               .map((s) => isZh
@@ -2079,14 +2080,12 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             await finalize({ stage: request.stage, text });
             return;
           }
-          const valLower = targetValue.toLowerCase();
-          const matches = targetMode === 'id'
-            ? active.filter((s) => s.id.toLowerCase() === valLower)
-            : active.filter((s) => s.title.trim().toLowerCase() === valLower);
+          const targetLabel = sourceLifecycle.targetValue?.trim() || candidates[0]!.targetValue;
+          const matches = matchSourcesByTargetCandidates(active, candidates);
           if (matches.length === 0) {
             const text = isZh
-              ? `未找到匹配「${targetValue}」的活跃资料，未执行任何删除。`
-              : `No active source matched "${targetValue}". No changes were made.`;
+              ? `未找到匹配「${targetLabel}」的活跃资料，未执行任何删除。`
+              : `No active source matched "${targetLabel}". No changes were made.`;
             await finalize({ stage: request.stage, text });
             return;
           }
@@ -2098,8 +2097,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
                 : `- "${m.title}" (${m.id}, ${m.filename})`)
               .join('\n');
             const text = isZh
-              ? `「${targetValue}」匹配到 ${matches.length} 份资料，请指定更明确的资料 ID 或完整标题（未执行任何删除）：\n${list}`
-              : `"${targetValue}" matched ${matches.length} active sources. Please specify an exact source ID or full title (no changes made):\n${list}`;
+              ? `「${targetLabel}」匹配到 ${matches.length} 份活跃资料，存在歧义，未执行任何删除。请用书名号/引号包裹完整标题（如《完整标题》或 "..."），或提供明确资料 ID：\n${list}`
+              : `"${targetLabel}" matched ${matches.length} active sources (ambiguous; no changes made). Please wrap the exact title in quotes ("..." / 《...》) or provide the exact source ID:\n${list}`;
             await finalize({ stage: request.stage, text });
             return;
           }
@@ -2127,6 +2126,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
         }
 
         if (sourceLifecycle.kind === 'restore_source') {
+          const candidates = getSourceTargetCandidates(sourceLifecycle);
           safeEmit('step_plan', {
             steps: [isZh ? '正在从回收站恢复资料…' : 'Restoring source from trash…'],
             skillChain: ['multimodal-slicer'],
@@ -2140,6 +2140,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
               {
                 query: sourceLifecycle.targetMode === 'title' ? sourceLifecycle.targetValue : null,
                 targetMode: sourceLifecycle.targetMode,
+                targetCandidates: candidates.length > 0 ? candidates : null,
               },
             );
             const summary = isZh
@@ -2166,8 +2167,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
                   : err instanceof SourceRestoreAmbiguousError
                     ? [
                         isZh
-                          ? `回收站中有 ${err.candidates.length} 份匹配「${err.query}」的资料，请指定明确 ID（未执行恢复）：`
-                          : `${err.candidates.length} trashed sources matched "${err.query}". Specify an exact source ID (no changes made):`,
+                          ? `回收站中有 ${err.candidates.length} 份匹配「${err.query}」的资料，存在歧义，未执行恢复。请用书名号/引号包裹完整标题（如《完整标题》或 "..."），或指定明确资料 ID：`
+                          : `${err.candidates.length} trashed sources matched "${err.query}" (ambiguous; no changes made). Please wrap the exact title in quotes ("..." / 《...》) or specify the exact source ID:`,
                         ...err.candidates.map((c) => isZh ? `- 「${c.title}」（${c.id}，${c.filename}）` : `- "${c.title}" (${c.id}, ${c.filename})`),
                       ].join('\n')
                     : err instanceof SourceRestoreBatchMismatchError

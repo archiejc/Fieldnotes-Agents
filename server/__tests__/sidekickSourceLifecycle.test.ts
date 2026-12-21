@@ -1466,4 +1466,316 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       await localDbCtx.close();
     }
   });
+
+  it('12. P0 ambiguous optional prefix/suffix titles & P1 single-turn restore deduplication (non-CLI, CLI real tool, and claude_cli zero-tool fallback)', async () => {
+    const { eq, isNull, and } = await import('drizzle-orm');
+    const localDbCtx = await createDatabase({ inMemory: true });
+    const ldb = localDbCtx.db;
+    try {
+      const pid = 'PROJ-SL-P0P1';
+      await ldb.insert(schema.projects).values({
+        id: pid,
+        title: 'P0 P1 Lifecycle Test',
+        description: 'Isolated P0/P1 test project',
+        caseDossierTitle: 'P0 P1 Lifecycle Test',
+        isCase04Seed: false,
+        isActive: false,
+        activeStage: 'sources',
+        ontologyColdStart: true,
+        schemaVersion: 1,
+        uiStateJson: { seq: 1 },
+        createdAt: new Date('2026-06-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+      });
+      await ldb.insert(schema.sources).values([
+        { id: 'SRC-01', title: '现场主记录', filename: 'main_01.txt', sortOrder: 0 },
+        { id: 'SRC-03', title: '备忘录', filename: 'memo_03.txt', sortOrder: 1 },
+        { id: 'SRC-07', title: 'Open', filename: 'open_07.txt', sortOrder: 2 },
+        { id: 'SRC-08', title: 'Open Source', filename: 'open_source_08.txt', sortOrder: 3 },
+        { id: 'SRC-09', title: '汇总', filename: 'summary_09.txt', sortOrder: 4 },
+        { id: 'SRC-10', title: '资料汇总', filename: 'source_summary_10.txt', sortOrder: 5 },
+      ].map((r, i) => ({
+        ...r,
+        projectId: pid,
+        modality: 'document' as const,
+        included: true,
+        contentSha256: null,
+        meta: 'TXT',
+        summary: `Summary ${r.id}`,
+        dateRecorded: '2026-06-01',
+        createdAt: new Date(`2026-06-0${i + 1}T00:00:00.000Z`),
+        updatedAt: new Date(`2026-06-0${i + 1}T00:00:00.000Z`),
+      })));
+
+      const activeIds = async () =>
+        (await ldb
+          .select({ id: schema.sources.id })
+          .from(schema.sources)
+          .where(and(eq(schema.sources.projectId, pid), isNull(schema.sources.deletedAt))))
+          .map((r) => r.id)
+          .sort();
+
+      const trashedIds = async () =>
+        (await ldb
+          .select({ id: schema.sources.id, deletedAt: schema.sources.deletedAt })
+          .from(schema.sources)
+          .where(eq(schema.sources.projectId, pid)))
+          .filter((r) => r.deletedAt !== null)
+          .map((r) => r.id)
+          .sort();
+
+      const nonCliRouter: ManageableModelRouter = {
+        isSlotConfigured: async () => false,
+        getOnboardingStatus: async () => ({ configured: false, allSlotsConfigured: false }),
+        generateStructured: async () => { throw new Error('generateStructured must not be called'); },
+        embedTexts: async () => ({ vectors: [], modelId: 'none' }),
+      } as unknown as ManageableModelRouter;
+
+      const orch = createSidekickOrchestrator({ db: ldb, blobStorage, modelRouter: nonCliRouter, skillRegistry: defaultSkillRegistry });
+      const ws = makeWorkspaceStub();
+
+      const runOrch = async (prompt: string) => {
+        const req = await orch.validateRequest(pid, { stage: 'sources', prompt });
+        const evts: Array<{ event: string; data: Record<string, unknown> }> = [];
+        await orch.runStream({ projectId: pid, request: req, emit: (event, data) => evts.push({ event, data: data as unknown as Record<string, unknown> }) });
+        return evts.find((e) => e.event === 'message_final')!;
+      };
+
+      const runAh = async (router: ManageableModelRouter, prompt: string, msgId: string) =>
+        runAutonomousAgentTurn({
+          db: ldb, blobStorage, modelRouter: router, skillRegistry: defaultSkillRegistry,
+          projectId: pid, userMsgId: msgId, prompt, stage: 'sources',
+          selectedGraphItemId: null, initialWorkspace: ws,
+          emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+          emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+        });
+
+      const claudeZeroToolRouter: ManageableModelRouter = {
+        getSlotProviderKind: async () => 'claude_cli',
+        isSlotConfigured: async () => true,
+        runAgentTurn: async () => ({ handled: true, providerKind: 'claude_cli', replyText: '', toolCallCount: 0 }),
+      } as unknown as ManageableModelRouter;
+
+      const makeClaudeToolRouter = (
+        onRun: (onToolCall: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<string>,
+      ): { router: ManageableModelRouter; getCalls: () => number } => {
+        let calls = 0;
+        const router: ManageableModelRouter = {
+          getSlotProviderKind: async () => 'claude_cli',
+          isSlotConfigured: async () => true,
+          runAgentTurn: async (params: {
+            onToolCall: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+          }) => {
+            calls += 1;
+            const replyText = await onRun(params.onToolCall);
+            return { handled: true, providerKind: 'claude_cli', replyText, toolCallCount: 1 };
+          },
+        } as unknown as ManageableModelRouter;
+        return { router, getCalls: () => calls };
+      };
+
+      const allSix = ['SRC-01', 'SRC-03', 'SRC-07', 'SRC-08', 'SRC-09', 'SRC-10'];
+      assert.deepEqual(await activeIds(), allSix);
+
+      // 12a. P0 EN Ambiguous ("SRC-07" = "Open", "SRC-08" = "Open Source")
+      {
+        const fin = await runOrch('delete source Open Source');
+        const txt = String((fin.data.message as { text: string }).text);
+        assert.deepEqual(await activeIds(), allSix);
+        assert.match(txt, /quotes|书名号|引号/i);
+        assert.match(txt, /ID/i);
+
+        const spy = makeClaudeToolRouter(async (onToolCall) => {
+          await onToolCall('delete_source', { query: 'Open', targetMode: 'title' });
+          return 'Should never run';
+        });
+        const ahSpy = await runAh(spy.router, 'delete source Open Source', 'MSG-P0-EN-AMB-TOOL');
+        assert.equal(spy.getCalls(), 0, 'ambiguous delete must short-circuit BEFORE LLM');
+        assert.equal(ahSpy.toolCallCount, 0);
+        assert.deepEqual(await activeIds(), allSix);
+        assert.match(ahSpy.replyText, /quotes|书名号|引号/i);
+        assert.match(ahSpy.replyText, /ID/i);
+
+        const ahFb = await runAh(claudeZeroToolRouter, 'delete source Open Source', 'MSG-P0-EN-AMB-FB');
+        assert.equal(ahFb.toolCallCount, 0);
+        assert.deepEqual(await activeIds(), allSix);
+        assert.match(ahFb.replyText, /quotes|书名号|引号/i);
+
+        // Quote disambiguation: deletes/restores ONLY SRC-08
+        await runOrch('delete source "Open Source"');
+        assert.deepEqual(await trashedIds(), ['SRC-08']);
+        assert.ok((await activeIds()).includes('SRC-07'));
+        await runOrch('restore "Open Source"');
+        assert.deepEqual(await trashedIds(), []);
+
+        await runAh(claudeZeroToolRouter, 'delete "Open Source"', 'MSG-P0-EN-Q-DEL');
+        assert.deepEqual(await trashedIds(), ['SRC-08']);
+        assert.ok((await activeIds()).includes('SRC-07'));
+        await runAh(claudeZeroToolRouter, 'restore "Open Source"', 'MSG-P0-EN-Q-RES');
+        assert.deepEqual(await trashedIds(), []);
+
+        // Restore ambiguity: trash both SRC-07 & SRC-08
+        await runOrch('delete source SRC-07');
+        await runOrch('delete source SRC-08');
+        assert.deepEqual(await trashedIds(), ['SRC-07', 'SRC-08']);
+
+        const finResAmb = await runOrch('restore source Open Source');
+        assert.deepEqual(await trashedIds(), ['SRC-07', 'SRC-08']);
+        assert.match(String((finResAmb.data.message as { text: string }).text), /quotes|书名号|引号/i);
+        assert.match(String((finResAmb.data.message as { text: string }).text), /ID/i);
+
+        const spyRes = makeClaudeToolRouter(async (onToolCall) => {
+          await onToolCall('restore_source', { query: 'Open', targetMode: 'title' });
+          return 'Should never run';
+        });
+        const ahResAmb = await runAh(spyRes.router, 'restore source Open Source', 'MSG-P0-EN-RAMB-TOOL');
+        assert.equal(spyRes.getCalls(), 0, 'ambiguous restore must short-circuit BEFORE LLM');
+        assert.equal(ahResAmb.toolCallCount, 0);
+        assert.deepEqual(await trashedIds(), ['SRC-07', 'SRC-08']);
+        assert.match(ahResAmb.replyText, /quotes|书名号|引号/i);
+
+        await runOrch('restore "Open Source"');
+        assert.deepEqual(await trashedIds(), ['SRC-07']);
+        await runOrch('restore source SRC-07');
+        assert.deepEqual(await trashedIds(), []);
+      }
+
+      // 12b. P0 ZH Ambiguous ("SRC-09" = "汇总", "SRC-10" = "资料汇总")
+      {
+        const fin = await runOrch('删除资料汇总');
+        const txt = String((fin.data.message as { text: string }).text);
+        assert.deepEqual(await activeIds(), allSix);
+        assert.match(txt, /书名号|引号|quotes/i);
+        assert.match(txt, /ID/i);
+
+        const spy = makeClaudeToolRouter(async (onToolCall) => {
+          await onToolCall('delete_source', { query: '汇总', targetMode: 'title' });
+          return 'Should never run';
+        });
+        const ahSpy = await runAh(spy.router, '删除资料汇总', 'MSG-P0-ZH-AMB-TOOL');
+        assert.equal(spy.getCalls(), 0, 'ambiguous ZH delete must short-circuit BEFORE LLM');
+        assert.equal(ahSpy.toolCallCount, 0);
+        assert.deepEqual(await activeIds(), allSix);
+        assert.match(ahSpy.replyText, /书名号|引号|quotes/i);
+
+        const ahFb = await runAh(claudeZeroToolRouter, '删除资料汇总', 'MSG-P0-ZH-AMB-FB');
+        assert.equal(ahFb.toolCallCount, 0);
+        assert.deepEqual(await activeIds(), allSix);
+        assert.match(ahFb.replyText, /书名号|引号|quotes/i);
+
+        // Quote disambiguation: deletes/restores ONLY SRC-10
+        await runOrch('删除《资料汇总》');
+        assert.deepEqual(await trashedIds(), ['SRC-10']);
+        assert.ok((await activeIds()).includes('SRC-09'));
+        await runOrch('恢复《资料汇总》');
+        assert.deepEqual(await trashedIds(), []);
+
+        await runAh(claudeZeroToolRouter, '删除《资料汇总》', 'MSG-P0-ZH-Q-DEL');
+        assert.deepEqual(await trashedIds(), ['SRC-10']);
+        assert.ok((await activeIds()).includes('SRC-09'));
+        await runAh(claudeZeroToolRouter, '恢复《资料汇总》', 'MSG-P0-ZH-Q-RES');
+        assert.deepEqual(await trashedIds(), []);
+
+        // Restore ambiguity: trash both SRC-09 & SRC-10
+        await runOrch('删除 SRC-09');
+        await runOrch('删除 SRC-10');
+        assert.deepEqual(await trashedIds(), ['SRC-09', 'SRC-10']);
+
+        const finResAmb = await runOrch('恢复资料汇总');
+        assert.deepEqual(await trashedIds(), ['SRC-09', 'SRC-10']);
+        assert.match(String((finResAmb.data.message as { text: string }).text), /书名号|引号|quotes/i);
+
+        const spyRes = makeClaudeToolRouter(async (onToolCall) => {
+          await onToolCall('restore_source', { query: '汇总', targetMode: 'title' });
+          return 'Should never run';
+        });
+        const ahResAmb = await runAh(spyRes.router, '恢复资料汇总', 'MSG-P0-ZH-RAMB-TOOL');
+        assert.equal(spyRes.getCalls(), 0, 'ambiguous ZH restore must short-circuit BEFORE LLM');
+        assert.equal(ahResAmb.toolCallCount, 0);
+        assert.deepEqual(await trashedIds(), ['SRC-09', 'SRC-10']);
+        assert.match(ahResAmb.replyText, /书名号|引号|quotes/i);
+
+        await runOrch('恢复《资料汇总》');
+        assert.deepEqual(await trashedIds(), ['SRC-09']);
+        await runOrch('恢复 SRC-09');
+        assert.deepEqual(await trashedIds(), []);
+      }
+
+      // 12c. P0 Unique Long Titles (remove SRC-07 & SRC-09 so only SRC-08 & SRC-10 remain)
+      await ldb.delete(schema.sources).where(eq(schema.sources.id, 'SRC-07'));
+      await ldb.delete(schema.sources).where(eq(schema.sources.id, 'SRC-09'));
+      const uniqueCases: Array<[string, string, string]> = [
+        ['delete source Open Source', 'restore source Open Source', 'SRC-08'],
+        ['删除资料汇总', '恢复资料汇总', 'SRC-10'],
+      ];
+      for (const [delP, resP, expectedId] of uniqueCases) {
+        const expectedTitle = expectedId === 'SRC-08' ? 'Open Source' : '资料汇总';
+        // Non-CLI orchestrator
+        await runOrch(delP);
+        assert.deepEqual(await trashedIds(), [expectedId], `orch unique delete "${delP}"`);
+        await runOrch(resP);
+        assert.deepEqual(await trashedIds(), [], `orch unique restore "${resP}"`);
+
+        // CLI real tool
+        const delTool = makeClaudeToolRouter(async (onToolCall) => {
+          const out = await onToolCall('delete_source', { query: expectedTitle, targetMode: 'title' });
+          assert.equal(out.sourceId, expectedId);
+          return String(out.replyText ?? '');
+        });
+        await runAh(delTool.router, delP, `MSG-P0-UQ-TD-${expectedId}`);
+        assert.equal(delTool.getCalls(), 1);
+        assert.deepEqual(await trashedIds(), [expectedId], `cli real tool unique delete "${delP}"`);
+
+        const resTool = makeClaudeToolRouter(async (onToolCall) => {
+          const out = await onToolCall('restore_source', { query: expectedTitle, targetMode: 'title' });
+          assert.equal(out.sourceId, expectedId);
+          return String(out.replyText ?? '');
+        });
+        await runAh(resTool.router, resP, `MSG-P0-UQ-TR-${expectedId}`);
+        assert.equal(resTool.getCalls(), 1);
+        assert.deepEqual(await trashedIds(), [], `cli real tool unique restore "${resP}"`);
+
+        // claude_cli zero-tool fallback
+        await runAh(claudeZeroToolRouter, delP, `MSG-P0-UQ-FD-${expectedId}`);
+        assert.deepEqual(await trashedIds(), [expectedId], `claude_cli fallback unique delete "${delP}"`);
+        await runAh(claudeZeroToolRouter, resP, `MSG-P0-UQ-FR-${expectedId}`);
+        assert.deepEqual(await trashedIds(), [], `claude_cli fallback unique restore "${resP}"`);
+      }
+
+      // 12d. P1 Single-Turn Undo Deduplication (SRC-01 earlier, SRC-03 later)
+      await ldb.update(schema.sources).set({ deletedAt: new Date('2026-06-20T01:00:00.000Z') }).where(eq(schema.sources.id, 'SRC-01'));
+      await ldb.update(schema.sources).set({ deletedAt: new Date('2026-06-20T02:00:00.000Z') }).where(eq(schema.sources.id, 'SRC-03'));
+      assert.deepEqual(await trashedIds(), ['SRC-01', 'SRC-03']);
+
+      const seqDedupe = makeClaudeToolRouter(async (onToolCall) => {
+        const r1 = await onToolCall('restore_source', {});
+        const r2 = await onToolCall('restore_source', { sourceId: null, query: null, targetMode: null });
+        assert.equal(r1.sourceId, 'SRC-03');
+        assert.equal(r2.deduplicated, true, '2nd restore_source call in same turn must be deduplicated');
+        assert.equal(r2.sourceId, 'SRC-03');
+        return String(r1.replyText ?? '');
+      });
+      await runAh(seqDedupe.router, '撤销删除', 'MSG-P1-SEQ-UNDO');
+      assert.deepEqual(await trashedIds(), ['SRC-01'], 'sequential duplicate undo must restore ONLY SRC-03');
+
+      // Re-trash SRC-03 with newer timestamp and test concurrent Promise.all same-turn calls
+      await ldb.update(schema.sources).set({ deletedAt: new Date('2026-06-20T03:00:00.000Z') }).where(eq(schema.sources.id, 'SRC-03'));
+      assert.deepEqual(await trashedIds(), ['SRC-01', 'SRC-03']);
+
+      const concDedupe = makeClaudeToolRouter(async (onToolCall) => {
+        const [c1, c2] = await Promise.all([
+          onToolCall('restore_source', {}),
+          onToolCall('restore_source', { sourceId: null, query: null, targetMode: null }),
+        ]);
+        assert.equal(c1.sourceId, 'SRC-03');
+        assert.equal(c2.sourceId, 'SRC-03');
+        assert.equal([c1.deduplicated === true, c2.deduplicated === true].filter(Boolean).length, 1, 'exactly one concurrent call must be marked deduplicated');
+        return String(c1.replyText ?? c2.replyText ?? '');
+      });
+      await runAh(concDedupe.router, '撤销删除', 'MSG-P1-CONC-UNDO');
+      assert.deepEqual(await trashedIds(), ['SRC-01'], 'concurrent duplicate undo must restore ONLY SRC-03');
+    } finally {
+      await localDbCtx.close();
+    }
+  });
 });

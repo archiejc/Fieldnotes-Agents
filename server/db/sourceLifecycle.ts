@@ -542,16 +542,46 @@ export async function softDeleteSourceInDb(
   };
 }
 
+export function matchSourcesByTargetCandidates<T extends { id: string; title: string }>(
+  sources: ReadonlyArray<T>,
+  candidates: ReadonlyArray<{ targetMode: 'id' | 'title'; targetValue: string }>,
+): T[] {
+  if (!candidates || candidates.length === 0 || sources.length === 0) return [];
+  const matchedIds = new Set<string>();
+  for (const cand of candidates) {
+    const val = cand.targetValue.trim().toLowerCase();
+    if (!val) continue;
+    for (const row of sources) {
+      if (matchedIds.has(row.id)) continue;
+      if (cand.targetMode === 'id') {
+        if (row.id.trim().toLowerCase() === val) {
+          matchedIds.add(row.id);
+        }
+      } else if (row.title.trim().toLowerCase() === val) {
+        matchedIds.add(row.id);
+      }
+    }
+  }
+  return sources.filter((row) => matchedIds.has(row.id));
+}
+
 export async function restoreSourceInDb(
   db: AppDatabase,
   projectId: string,
   sourceId?: string | null,
-  opts?: { query?: string | null; targetMode?: 'id' | 'title' | null; expectedDeletedAt?: string | null },
+  opts?: {
+    query?: string | null;
+    targetMode?: 'id' | 'title' | null;
+    targetCandidates?: ReadonlyArray<{ targetMode: 'id' | 'title'; targetValue: string }> | null;
+    expectedDeletedAt?: string | null;
+  },
 ): Promise<RestoreSourceResult> {
   await assertProjectExists(db, projectId);
 
   const explicitId = typeof sourceId === 'string' && sourceId.trim().length > 0 ? sourceId.trim() : null;
   const rawQuery = typeof opts?.query === 'string' && opts.query.trim().length > 0 ? opts.query.trim() : null;
+  const targetCandidates =
+    opts?.targetCandidates && opts.targetCandidates.length > 0 ? opts.targetCandidates : null;
   const expectedDeletedAt =
     typeof opts?.expectedDeletedAt === 'string' && opts.expectedDeletedAt.trim().length > 0
       ? opts.expectedDeletedAt.trim()
@@ -563,7 +593,35 @@ export async function restoreSourceInDb(
     await assertProjectExists(tx, projectId);
 
     let target: typeof schema.sources.$inferSelect | undefined;
-    if (mode === 'id') {
+    if (targetCandidates) {
+      const trashed = await tx
+        .select()
+        .from(schema.sources)
+        .where(and(
+          eq(schema.sources.projectId, projectId),
+          eq(schema.sources.isStagedPreset, false),
+          isNotNull(schema.sources.deletedAt),
+        ))
+        .orderBy(desc(schema.sources.deletedAt), desc(schema.sources.id));
+      const matches = matchSourcesByTargetCandidates(trashed, targetCandidates);
+      const fallbackLabel = rawQuery ?? explicitId ?? targetCandidates[0]!.targetValue;
+
+      if (matches.length === 0) {
+        throw new SourceNotFoundError(projectId, fallbackLabel);
+      }
+      if (matches.length > 1) {
+        throw new SourceRestoreAmbiguousError(
+          fallbackLabel,
+          matches.map((r) => ({
+            id: r.id,
+            title: r.title,
+            filename: r.filename,
+            deletedAt: (r.deletedAt ?? r.updatedAt).toISOString(),
+          })),
+        );
+      }
+      target = matches[0]!;
+    } else if (mode === 'id') {
       if (!explicitId) throw new SourceNotFoundError(projectId, '');
       // Exact ID match ONLY — never title, never latest fallback.
       [target] = await tx

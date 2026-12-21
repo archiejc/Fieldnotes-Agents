@@ -13,12 +13,44 @@ export interface TurnWritePolicy {
 }
 
 export type SourceTargetMode = 'id' | 'title';
+export interface SourceTargetCandidate {
+  targetMode: SourceTargetMode;
+  targetValue: string;
+}
 
 export type Stage01SourceLifecycleMatch =
   | { kind: 'find_duplicates' }
   | { kind: 'delete_duplicates'; hasCustomRetention?: boolean }
-  | { kind: 'delete_source'; targetMode: SourceTargetMode | null; targetValue: string | null; targetHint: string | null }
-  | { kind: 'restore_source'; targetMode: SourceTargetMode | null; targetValue: string | null; sourceIdHint: string | null; targetHint?: string | null };
+  | {
+      kind: 'delete_source';
+      targetMode: SourceTargetMode | null;
+      targetValue: string | null;
+      targetHint: string | null;
+      targetCandidates?: ReadonlyArray<SourceTargetCandidate>;
+    }
+  | {
+      kind: 'restore_source';
+      targetMode: SourceTargetMode | null;
+      targetValue: string | null;
+      sourceIdHint: string | null;
+      targetHint?: string | null;
+      targetCandidates?: ReadonlyArray<SourceTargetCandidate>;
+    };
+
+export function getSourceTargetCandidates(
+  intent: Stage01SourceLifecycleMatch | null | undefined,
+): ReadonlyArray<SourceTargetCandidate> {
+  if (!intent || (intent.kind !== 'delete_source' && intent.kind !== 'restore_source')) {
+    return [];
+  }
+  if (intent.targetCandidates && intent.targetCandidates.length > 0) {
+    return intent.targetCandidates;
+  }
+  if (intent.targetMode && intent.targetValue) {
+    return [{ targetMode: intent.targetMode, targetValue: intent.targetValue }];
+  }
+  return [];
+}
 
 const EVAL_WORD = 'eval' + 'uation';
 const QUOTED_SPAN_RE =
@@ -483,50 +515,25 @@ const ZH_DEMO_SOURCE_NOUN_TAIL_RE = /\s*(?:这|那|该|此)(?:份|篇|个)\s*(?:
 const ZH_BARE_SOURCE_NOUN_TAIL_RE = /\s*(?:这|那)?(?:份|篇|个)?(?:资料|材料|文件|素材|文档|来源)$/;
 const EN_SOURCE_NOUN_TAIL_RE = /\s+(?:source|file|material|document)$/i;
 
-function matchCompleteQuotePair(raw: string): string | null {
-  for (const re of COMPLETE_QUOTE_PAIR_PATTERNS) {
-    const m = raw.match(re);
-    if (m?.[1] !== undefined) {
-      const inner = m[1].trim();
-      return inner ? inner : null;
-    }
-  }
-  return null;
-}
-
-function stripOptionalSourceNounSuffix(cand: string, lang: 'zh' | 'en'): string {
-  let s = cand.trim();
-  if (!s) return s;
-  if (lang === 'zh') {
-    const noDemo = s.replace(ZH_DEMO_SOURCE_NOUN_TAIL_RE, '').trim();
-    if (noDemo && noDemo !== s) s = noDemo;
-    const bareTail = s.match(ZH_BARE_SOURCE_NOUN_TAIL_RE);
-    if (bareTail && bareTail.index !== undefined) {
-      const prefix = s.slice(0, bareTail.index).trim();
-      if (prefix && (matchCompleteQuotePair(prefix) !== null || BARE_SRC_ID_RE.test(prefix))) {
-        s = prefix;
-      }
-    }
-    return s;
-  }
-  const enTail = s.match(EN_SOURCE_NOUN_TAIL_RE);
-  if (enTail && enTail.index !== undefined) {
-    const prefix = s.slice(0, enTail.index).trim();
-    if (prefix) s = prefix;
-  }
-  return s;
-}
+const ZH_SOURCE_NOUN_PREFIX_RE = /^(?:这|那|该|此)?(?:份|篇|个)?\s*(?:资料|材料|文件|素材|文档|来源)\s*/;
+const ZH_RESTORE_DELETED_ONLY_PREFIX_RE = /^(?:这|那|该|此)?(?:份|篇|个)?\s*(?:被删除的?|已删除的?|回收站里?的?)\s*/;
+const ZH_RESTORE_DELETED_PREFIX_RE =
+  /^(?:这|那|该|此)?(?:份|篇|个)?\s*(?:被删除的?|已删除的?|回收站里?的?)\s*(?:(?:资料|材料|文件|素材|文档|来源)\s*)?/;
+const ZH_DEMO_BEFORE_QUOTE_OR_ID_RE =
+  /^(?:(?:这|那|该|此)(?:份|篇|个)?|(?:份|篇|个))\s*(?=SRC-|[《「『"'“])/i;
+const EN_DEMO_PREFIX_RE = /^(?:the|this|that|my)\s+/i;
+const EN_RESTORE_DELETED_PREFIX_RE = /^(?:deleted|trashed)\s+/i;
+const EN_SOURCE_NOUN_PREFIX_RE = /^(?:source|file|material|document)\s+/i;
 
 // Keep explicit graph/view/curation commands in their own routes. A word in
 // the middle of a source title does not by itself identify another command.
-const WORKSPACE_COMMAND_TARGET = /^(?:(?:节点|边|实体|连线|关系|三元组|切片|筛选|过滤)(?:\s+.*)?|(?:全部|所有|视频|音频|图片|文本)?切片|默认视图|(?:all |audio |video |image |text )?(?:nodes?|edges?|entities|entity|relations?|triples?|slices?|filters?|default view)(?:\s+.*)?)$/i;
+const WORKSPACE_COMMAND_TARGET =
+  /^(?:(?:全部|所有)?(?:节点|边|实体|连线|关系|三元组|假设|张力|虚线|实线|图谱|筛选|过滤)(?:\s+.*)?|(?:全部|所有|视频|音频|图片|文本)?切片|默认视图|(?:(?:all|this|that|the|weak|strong|dashed|solid|pending|conflicting|unconfirmed|provisional|causal|audio|video|image|text|hypothesis|tension|conflict)\s+)*(?:nodes?|edges?|links?|entities|entity|relations?|triples?|hypothes[ei]s|tensions?|slices?|filters?|default\s+view)(?:\s+.*)?)$/i;
 
 function parseStrictSourceTarget(
   rawTarget: string,
 ): { targetMode: SourceTargetMode; targetValue: string; quoted: boolean } | null {
-  const raw = (rawTarget || '').trim().replace(
-    /^(?:这|那|该|此)(?:份|篇|个)?\s*(?=SRC-|[《「『"'“])|^(?:份|篇|个)\s*(?=SRC-|[《「『"'“])/i, '',
-  );
+  const raw = (rawTarget || '').trim().replace(ZH_DEMO_BEFORE_QUOTE_OR_ID_RE, '');
   if (!raw) return null;
 
   // Priority 1: Complete matched quote pair spanning ^...$ (even 《SRC-02》 is ALWAYS title mode).
@@ -558,6 +565,92 @@ function parseStrictSourceTarget(
   return { targetMode: 'title', targetValue: raw, quoted: false };
 }
 
+function addUniqueVariant(list: string[], value: string): void {
+  const trimmed = value.trim();
+  if (trimmed && !list.includes(trimmed)) {
+    list.push(trimmed);
+  }
+}
+
+function applyPrefixRegex(list: string[], re: RegExp): void {
+  const snapshot = list.slice();
+  for (const item of snapshot) {
+    const m = item.match(re);
+    if (m && m[0].length > 0) {
+      addUniqueVariant(list, item.slice(m[0].length));
+    }
+  }
+}
+
+function enumerateTargetCandidates(
+  rawBody: string,
+  lang: 'zh' | 'en',
+  op: 'delete' | 'restore',
+): SourceTargetCandidate[] {
+  const raw = (rawBody || '').trim();
+  if (!raw) return [];
+
+  // Step A: Prefix variants (always keep unstripped rawBody first).
+  const prefixVariants: string[] = [raw];
+  if (lang === 'zh') {
+    applyPrefixRegex(prefixVariants, ZH_SOURCE_NOUN_PREFIX_RE);
+    if (op === 'restore') {
+      applyPrefixRegex(prefixVariants, ZH_RESTORE_DELETED_ONLY_PREFIX_RE);
+      applyPrefixRegex(prefixVariants, ZH_RESTORE_DELETED_PREFIX_RE);
+    }
+    applyPrefixRegex(prefixVariants, ZH_DEMO_BEFORE_QUOTE_OR_ID_RE);
+  } else {
+    applyPrefixRegex(prefixVariants, EN_DEMO_PREFIX_RE);
+    if (op === 'restore') {
+      applyPrefixRegex(prefixVariants, EN_RESTORE_DELETED_PREFIX_RE);
+    }
+    applyPrefixRegex(prefixVariants, EN_SOURCE_NOUN_PREFIX_RE);
+  }
+
+  // If stripping an optional prefix reveals a bare workspace command (e.g.
+  // "remove the audio slices", "restore the default view", "delete this node"),
+  // do not reinterpret the unstripped phrase as a source title.
+  for (const p of prefixVariants) {
+    if (p !== raw && WORKSPACE_COMMAND_TARGET.test(p)) {
+      return [];
+    }
+  }
+
+  // Step B: Suffix variants for each prefix variant (always unstripped first).
+  const allStrings: string[] = [];
+  for (const p of prefixVariants) {
+    addUniqueVariant(allStrings, p);
+    if (lang === 'zh') {
+      const noDemo = p.replace(ZH_DEMO_SOURCE_NOUN_TAIL_RE, '').trim();
+      if (noDemo && noDemo !== p) addUniqueVariant(allStrings, noDemo);
+      const bareTail = p.match(ZH_BARE_SOURCE_NOUN_TAIL_RE);
+      if (bareTail && bareTail.index !== undefined) {
+        const prefix = p.slice(0, bareTail.index).trim();
+        if (prefix) addUniqueVariant(allStrings, prefix);
+      }
+    } else {
+      const enTail = p.match(EN_SOURCE_NOUN_TAIL_RE);
+      if (enTail && enTail.index !== undefined) {
+        const prefix = p.slice(0, enTail.index).trim();
+        if (prefix) addUniqueVariant(allStrings, prefix);
+      }
+    }
+  }
+
+  // Step C: Parse & deduplicate in stable order (unstripped full title first).
+  const seen = new Set<string>();
+  const candidates: SourceTargetCandidate[] = [];
+  for (const s of allStrings) {
+    const parsed = parseStrictSourceTarget(s);
+    if (!parsed) continue;
+    const dedupeKey = `${parsed.targetMode}::${parsed.targetValue.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    candidates.push({ targetMode: parsed.targetMode, targetValue: parsed.targetValue });
+  }
+  return candidates;
+}
+
 const ZH_RECENT_UNDO_PATTERNS: ReadonlyArray<RegExp> = [
   /^(?:撤销|撤回)\s*(?:刚才|刚刚|最近|上次|上一次|刚)?(?:的)?\s*(?:删除|删掉|移除)$/,
   /^(?:(?:从回收站|回收站里?)\s*)?(?:恢复|还原)\s*(?:刚才|刚刚|最近|上次|上一次)(?:删除|删掉|移除)(?:的)?\s*(?:(?:这|那|该|此)?(?:份|篇|个)?\s*(?:资料|材料|文件|素材|文档|来源))?$/,
@@ -569,11 +662,11 @@ const EN_RECENT_UNDO_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 const ZH_RESTORE_DIRECT_RE =
-  /^(?:从回收站(?:中|里)?\s*)?(?:恢复|还原)\s*(?:(?:这|那|该|此)?(?:份|篇|个)?\s*(?:被删除的?|已删除的?|回收站里?的?)?\s*(?:资料|材料|文件|素材|文档|来源)\s*)?(.+)$/;
+  /^(?:从回收站(?:中|里)?\s*)?(?:恢复|还原)\s*(.+)$/;
 const ZH_RESTORE_BA_RE =
-  /^(?:把|将)\s*(?:(?:这|那|该|此)?(?:份|篇|个)?\s*(?:资料|材料|文件|素材|文档|来源)\s*)?(.+?)\s*(?:从回收站(?:中|里)?\s*)?(?:恢复|还原)$/;
+  /^(?:把|将)\s*(.+?)\s*(?:从回收站(?:中|里)?\s*)?(?:恢复|还原)$/;
 const EN_RESTORE_RE =
-  /^(?:restore|recover|undelete)\s+(?:(?:the|this|that|my)\s+)?(?:(?:deleted|trashed)\s+)?(?:(?:source|file|material|document)\s+)?(.+?)(?:\s+from\s+(?:the\s+)?trash)?$/i;
+  /^(?:restore|recover|undelete)\s+(.+?)(?:\s+from\s+(?:the\s+)?trash)?$/i;
 
 const ZH_BARE_EMPTY_DELETE_PATTERNS: ReadonlyArray<RegExp> = [
   /^(?:软)?(?:删除|删掉|删了|删去|移除)\s*(?:这|那|该|此)?(?:份|篇|个)?\s*(?:资料|材料|文件|素材|文档|来源)$/,
@@ -583,11 +676,11 @@ const EN_BARE_EMPTY_DELETE_RE =
   /^(?:soft[-\s]?delete|delete|remove|trash)\s+(?:(?:the|this|that)\s+)?(?:source|file|material|document)$/i;
 
 const ZH_DELETE_DIRECT_RE =
-  /^(?:软)?(?:删除|删掉|删了|删去|移除)\s*(?:(?:这|那|该|此)?(?:份|篇|个)?\s*(?:资料|材料|文件|素材|文档|来源)\s*)?(.+)$/;
+  /^(?:软)?(?:删除|删掉|删了|删去|移除)\s*(.+)$/;
 const ZH_DELETE_BA_RE =
-  /^(?:把|将)\s*(?:(?:这|那|该|此)?(?:份|篇|个)?\s*(?:资料|材料|文件|素材|文档|来源)\s*)?(.+?)\s*(?:软删除|删除|删掉|删了|删去|移除|放入回收站|移至回收站)$/;
+  /^(?:把|将)\s*(.+?)\s*(?:软删除|删除|删掉|删了|删去|移除|放入回收站|移至回收站)$/;
 const EN_DELETE_RE =
-  /^(?:soft[-\s]?delete|delete|remove|trash)\s+(?:(?:the|this|that)\s+)?(?:(?:source|file|material|document)\s+)?(.+)$/i;
+  /^(?:soft[-\s]?delete|delete|remove|trash)\s+(.+)$/i;
 
 export function detectStage01SourceLifecycleIntent(
   prompt: string,
@@ -636,17 +729,18 @@ export function detectStage01SourceLifecycleIntent(
     const rawCand = zhRestoreBa?.[1] ?? zhRestoreDir?.[1] ?? enRestore?.[1] ?? null;
     if (rawCand !== null) {
       const lang: 'zh' | 'en' = enRestore ? 'en' : 'zh';
-      const stripped = stripOptionalSourceNounSuffix(rawCand, lang);
-      const parsed = parseStrictSourceTarget(stripped);
-      if (!parsed) return null;
+      const candidates = enumerateTargetCandidates(rawCand, lang, 'restore');
+      if (candidates.length === 0) return null;
+      const primary = candidates[0]!;
       return blockedWrite
         ? null
         : {
             kind: 'restore_source',
-            targetMode: parsed.targetMode,
-            targetValue: parsed.targetValue,
-            sourceIdHint: parsed.targetMode === 'id' ? parsed.targetValue : null,
-            targetHint: parsed.targetMode === 'title' ? parsed.targetValue : null,
+            targetMode: primary.targetMode,
+            targetValue: primary.targetValue,
+            sourceIdHint: primary.targetMode === 'id' ? primary.targetValue : null,
+            targetHint: primary.targetMode === 'title' ? primary.targetValue : null,
+            ...(candidates.length > 1 ? { targetCandidates: candidates } : {}),
           };
     }
   }
@@ -669,16 +763,17 @@ export function detectStage01SourceLifecycleIntent(
   const rawDeleteCand = zhDeleteBa?.[1] ?? zhDeleteDir?.[1] ?? enDelete?.[1] ?? null;
   if (rawDeleteCand !== null) {
     const lang: 'zh' | 'en' = enDelete ? 'en' : 'zh';
-    const stripped = stripOptionalSourceNounSuffix(rawDeleteCand, lang);
-    const parsed = parseStrictSourceTarget(stripped);
-    if (!parsed) return null;
+    const candidates = enumerateTargetCandidates(rawDeleteCand, lang, 'delete');
+    if (candidates.length === 0) return null;
+    const primary = candidates[0]!;
     return blockedWrite
       ? null
       : {
           kind: 'delete_source',
-          targetMode: parsed.targetMode,
-          targetValue: parsed.targetValue,
-          targetHint: parsed.targetValue,
+          targetMode: primary.targetMode,
+          targetValue: primary.targetValue,
+          targetHint: primary.targetValue,
+          ...(candidates.length > 1 ? { targetCandidates: candidates } : {}),
         };
   }
 
