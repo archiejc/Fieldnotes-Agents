@@ -787,7 +787,7 @@ describe('AddSourceModal — Stop Import, live removal & 409 DUPLICATE_SOURCE re
 
       const stopBtn = container.querySelector('[data-testid="batch-stop-import-btn"]');
       assert.ok(stopBtn, 'Expected Stop Import button while uploading');
-      assert.equal(stopBtn.parentElement, submitBtn.parentElement, 'Stop replaces Cancel in the upload footer');
+      assert.equal(stopBtn.parentNode, submitBtn.parentNode, 'Stop replaces Cancel in the upload footer');
       assert.equal(stopBtn.hasAttribute('disabled'), false);
       await clickEl(stopBtn);
 
