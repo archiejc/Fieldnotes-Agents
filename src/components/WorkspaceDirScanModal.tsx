@@ -70,7 +70,7 @@ export function WorkspaceDirScanModal({
   const isEn = locale === 'en';
   const t = (zh: string, en: string) => (isEn ? en : zh);
 
-  const candidates = scanResult?.candidates ?? [];
+  const candidates = useMemo(() => scanResult?.candidates ?? [], [scanResult]);
   const newCandidates = useMemo(
     () => candidates.filter((c) => c.status === 'new'),
     [candidates],

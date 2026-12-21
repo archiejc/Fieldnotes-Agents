@@ -1246,6 +1246,14 @@ export default function App() {
         syncSummaryFromWorkspace(res.workspace);
       }
       const importedCount = res.imported?.length ?? 0;
+      if (res.failed?.length) {
+        const names = res.failed.map((file) => file.relativePath).join(', ');
+        setScanModalError(L(
+          `Imported ${importedCount}. Could not import: ${names}. Check the files and scan again.`,
+          `已导入 ${importedCount} 份资料。以下文件导入失败，请检查后重新扫描：${names}。`,
+        ));
+        return;
+      }
       const dupCount = res.skippedDuplicates?.length ?? 0;
       setScanModalOpen(false);
       showRecentPageUpdate({
@@ -1945,11 +1953,11 @@ export default function App() {
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {showWorkspaceDirDisconnectedBanner && (
-            <div role="status" data-testid="workspace-dir-disconnected-banner" className="shrink-0 bg-[var(--tension-tint)] border-b border-[var(--tension)] text-[var(--ink)] px-4 py-2 flex items-center justify-between gap-3">
+            <div role="status" data-testid="workspace-dir-disconnected-banner" className="shrink-0 bg-[var(--accent-tint)] border-b border-[var(--accent-border)] text-[var(--ink)] px-4 py-2 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0 flex-1 text-[12.5px]">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--tension-text)]" aria-hidden="true" />
+                <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
                 <span className="truncate">
-                  <span className="font-medium text-[var(--tension-text)]">
+                  <span className="font-medium text-[var(--accent-text)]">
                     {L('Local project folder is disconnected — editing and analysis are unaffected.', '本地项目文件夹未连接，项目编辑与分析不受影响。')}
                   </span>
                   {displayState.workspaceDir && (
