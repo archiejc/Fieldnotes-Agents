@@ -6,11 +6,13 @@ import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   DuplicateSourceApiError,
+  checkDuplicateSource,
+  computeFileSha256Hex,
   createApiClient,
   extractDuplicateSourceInfo,
   isDuplicateSourceError,
 } from '../../api/client';
-import type { DuplicateSourceHttpError, DuplicateSourceInfo, TrashedSourceItem } from '../../domain/apiTypes';
+import type { CheckDuplicateSourceResponse, DuplicateSourceHttpError, DuplicateSourceInfo, TrashedSourceItem } from '../../domain/apiTypes';
 import { INITIAL_SLICES, INITIAL_SOURCES } from '../../domain/data';
 import { LocaleProvider } from '../../domain/i18n';
 import { ThemeProvider } from '../../domain/theme';
@@ -592,6 +594,86 @@ describe('API Client — DuplicateSourceApiError & Source Lifecycle endpoints', 
       { method: 'DELETE', url: 'http://127.0.0.1:4321/api/projects/p%2F1/sources/trash' },
     ]);
   });
+
+  it('checkDuplicateSource sends POST JSON and forwards AbortSignal; default export exists', async () => {
+    assert.equal(typeof checkDuplicateSource, 'function');
+    let captured: { method?: string; url: string; body?: string; signal?: AbortSignal | null } | null = null;
+    const ac = new AbortController();
+    const resBody: CheckDuplicateSourceResponse = {
+      duplicate: true,
+      contentSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      existingSource: { id: 'SRC-7', title: 'Field Note', filename: 'note.md', modality: 'document', sliceCount: 3 },
+    };
+    const client = createApiClient({
+      baseUrl: 'http://127.0.0.1:4321',
+      fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+        captured = { method: init?.method, url: String(url), body: typeof init?.body === 'string' ? init.body : undefined, signal: init?.signal };
+        return new Response(JSON.stringify(resBody), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+
+    const out = await client.checkDuplicateSource('p/1', resBody.contentSha256, { signal: ac.signal });
+    assert.deepEqual(out, resBody);
+    assert.deepEqual(captured, {
+      method: 'POST',
+      url: 'http://127.0.0.1:4321/api/projects/p%2F1/sources/check-duplicate',
+      body: JSON.stringify({ contentSha256: resBody.contentSha256 }),
+      signal: ac.signal,
+    });
+  });
+
+  it('computeFileSha256Hex computes lowercase SHA-256 hex, propagates aborts before/after arrayBuffer/digest, and returns null without subtle', async () => {
+    const emptySha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    const digest = await computeFileSha256Hex(new Blob([]));
+    assert.equal(digest, emptySha);
+
+    const helloHex = await computeFileSha256Hex(new Blob(['hello']));
+    assert.equal(helloHex, '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824');
+
+    // Abort BEFORE arrayBuffer()
+    let readCalled = false;
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const fakeBlobPre = {
+      arrayBuffer: async () => { readCalled = true; return new ArrayBuffer(0); },
+    } as unknown as Blob;
+    await assert.rejects(() => computeFileSha256Hex(fakeBlobPre, preAborted.signal), { name: 'AbortError' });
+    assert.equal(readCalled, false, 'Must not read file.arrayBuffer() when already aborted');
+
+    // Abort AFTER arrayBuffer()
+    const midAc = new AbortController();
+    const fakeBlobMid = {
+      arrayBuffer: async () => { midAc.abort(); return new ArrayBuffer(4); },
+    } as unknown as Blob;
+    await assert.rejects(() => computeFileSha256Hex(fakeBlobMid, midAc.signal), { name: 'AbortError' });
+
+    // Abort AFTER crypto.subtle.digest()
+    const origCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    const postAc = new AbortController();
+    try {
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        value: {
+          subtle: {
+            digest: async () => {
+              postAc.abort();
+              return new ArrayBuffer(32);
+            },
+          },
+        },
+      });
+      await assert.rejects(() => computeFileSha256Hex(new Blob(['abc']), postAc.signal), { name: 'AbortError' });
+
+      // Missing subtle fallback -> null
+      Object.defineProperty(globalThis, 'crypto', { configurable: true, value: {} });
+      assert.equal(await computeFileSha256Hex(new Blob(['abc'])), null);
+    } finally {
+      if (origCryptoDesc) Object.defineProperty(globalThis, 'crypto', origCryptoDesc);
+    }
+  });
 });
 
 // =========================================================================
@@ -712,7 +794,7 @@ describe('AddSourceModal — Stop Import, live removal & 409 DUPLICATE_SOURCE re
 
       const banner = container.querySelector('[data-testid="batch-cancelled-summary"]');
       assert.ok(banner, 'Expected cancelled summary banner');
-      assert.match(banner.textContent, /已取消导入，剩余 2 份未导入（前 1 份已导入）/);
+      assert.match(banner.textContent, /已取消导入，剩余 2 份未导入，前 1 份已导入/);
 
       assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
         ['A.pdf', 'succeeded'],
@@ -800,8 +882,162 @@ describe('AddSourceModal — Stop Import, live removal & 409 DUPLICATE_SOURCE re
       ]);
       const banner = container.querySelector('[data-testid="batch-cancelled-summary"]');
       assert.ok(banner);
-      assert.match(banner.textContent, /Import cancelled — 1 remaining \(2 already imported\)/);
+      assert.match(banner.textContent, /Import cancelled — 1 remaining, 2 already imported/);
     });
+  });
+
+  it('ZH cancelled summary explicitly shows 前 0 份已导入 when cancelled on the first file during pre-check', async () => {
+    await withDom(async ({ container, render, selectFiles, clickEl, getQueueRows }) => {
+      const deferredCheck = createDeferred<DuplicateSourceInfo | null>();
+      let checkSignal: AbortSignal | undefined;
+      const uploaded: string[] = [];
+
+      await render(
+        React.createElement(AddSourceModal, {
+          open: true,
+          projectId: 'proj-pre-abort',
+          existingSources: [],
+          initialTab: 'upload',
+          onClose: noop,
+          onAddPreset: noop,
+          onAddCustom: () => null,
+          onCheckDuplicate: async (_file, opts) => {
+            checkSignal = opts?.signal;
+            return new Promise<DuplicateSourceInfo | null>((resolve, reject) => {
+              opts?.signal?.addEventListener('abort', () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              }, { once: true });
+              deferredCheck.promise.then(resolve, reject);
+            });
+          },
+          onUploadFile: async (file) => {
+            uploaded.push(file.name);
+          },
+        }),
+        'zh',
+      );
+
+      await selectFiles([
+        makeFile('first.pdf', 1000, 'application/pdf', 1),
+        makeFile('second.pdf', 1000, 'application/pdf', 2),
+      ]);
+
+      await clickEl(container.querySelector('[data-testid="upload-source-submit"]')!);
+      const stopBtn = container.querySelector('[data-testid="batch-stop-import-btn"]');
+      assert.ok(stopBtn, 'Stop Import button must appear during pre-upload duplicate check');
+      await clickEl(stopBtn);
+
+      assert.equal(checkSignal?.aborted, true, 'AbortSignal must be forwarded to onCheckDuplicate');
+      assert.deepEqual(uploaded, [], 'uploadFile must never run after abort during pre-check');
+
+      const banner = container.querySelector('[data-testid="batch-cancelled-summary"]');
+      assert.ok(banner, 'Expected cancelled summary banner');
+      assert.match(banner.textContent, /已取消导入，剩余 2 份未导入，前 0 份已导入/);
+
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['first.pdf', 'cancelled'],
+        ['second.pdf', 'pending'],
+      ]);
+    });
+  });
+
+  it('pre-upload onCheckDuplicate resolves Skip / Replace / Keep both in batch with zero 409 upload calls', async () => {
+    await withDom(async ({ container, render, selectFiles, clickEl, getQueueRows }) => {
+      const uploaded: Array<{ name: string; policy?: string }> = [];
+      const checked: string[] = [];
+
+      await render(
+        React.createElement(AddSourceModal, {
+          open: true,
+          projectId: 'proj-precheck',
+          existingSources: [],
+          initialTab: 'upload',
+          onClose: noop,
+          onAddPreset: noop,
+          onAddCustom: () => null,
+          onCheckDuplicate: async (file) => {
+            checked.push(file.name);
+            return {
+              id: `SRC-${file.name}`,
+              title: `Existing ${file.name}`,
+              filename: file.name,
+              modality: 'document',
+              sliceCount: 5,
+            };
+          },
+          onUploadFile: async (file, _title, opts) => {
+            uploaded.push({ name: file.name, policy: opts?.duplicatePolicy });
+          },
+        }),
+        'zh',
+      );
+
+      await selectFiles([
+        makeFile('skip.pdf', 1000, 'application/pdf', 1),
+        makeFile('replace.pdf', 1000, 'application/pdf', 2),
+        makeFile('keep.pdf', 1000, 'application/pdf', 3),
+      ]);
+
+      await clickEl(container.querySelector('[data-testid="upload-source-submit"]')!);
+
+      // 1) Skip -> zero upload calls for skip.pdf
+      assert.ok(container.querySelector('[data-testid="duplicate-source-conflict"]')?.textContent.includes('Existing skip.pdf'));
+      await clickEl(container.querySelector('[data-testid="duplicate-action-skip"]')!);
+
+      // 2) Replace -> uploadFile called once with duplicatePolicy: 'replace'
+      assert.ok(container.querySelector('[data-testid="duplicate-source-conflict"]')?.textContent.includes('Existing replace.pdf'));
+      await clickEl(container.querySelector('[data-testid="duplicate-action-replace"]')!);
+
+      // 3) Keep both -> uploadFile called once with duplicatePolicy: 'keep_both'
+      assert.ok(container.querySelector('[data-testid="duplicate-source-conflict"]')?.textContent.includes('Existing keep.pdf'));
+      await clickEl(container.querySelector('[data-testid="duplicate-action-keep-both"]')!);
+
+      assert.deepEqual(checked, ['skip.pdf', 'replace.pdf', 'keep.pdf']);
+      assert.deepEqual(uploaded, [
+        { name: 'replace.pdf', policy: 'replace' },
+        { name: 'keep.pdf', policy: 'keep_both' },
+      ]);
+      assert.deepEqual(getQueueRows().map((r) => [r.fileName, r.status]), [
+        ['skip.pdf', 'skipped'],
+        ['replace.pdf', 'succeeded'],
+        ['keep.pdf', 'succeeded'],
+      ]);
+    });
+  });
+
+  it('runBatchUploadQueue unit: single-file pre-check duplicate skips with 0 upload calls and falls back on non-abort error', async () => {
+    const f1 = makeFile('single.pdf', 512);
+    let q = enqueueFiles(createEmptyBatchQueueState(), [f1], false);
+    let uploadCalls = 0;
+    const res = await runBatchUploadQueue({
+      items: q.items,
+      isEn: false,
+      checkDuplicate: async () => ({ id: 'SRC-S', title: 'Old Single', filename: 'single.pdf', modality: 'document', sliceCount: 2 }),
+      uploadFile: async () => { uploadCalls += 1; },
+      onDuplicateConflict: async () => 'skip',
+      onItemStatusChange: (id, patch) => { q = updateQueueItem(q, id, patch); },
+    });
+    assert.equal(uploadCalls, 0);
+    assert.equal(res.skippedCount, 1);
+    assert.equal(res.duplicateCount, 1);
+    assert.equal(q.items[0]!.status, 'skipped');
+
+    // Non-abort error during checkDuplicate falls back to uploadFile seamlessly
+    let q2 = enqueueFiles(createEmptyBatchQueueState(), [makeFile('fallback.pdf', 512)], false);
+    let uploadCalls2 = 0;
+    const res2 = await runBatchUploadQueue({
+      items: q2.items,
+      isEn: false,
+      checkDuplicate: async () => { throw new Error('network hiccup'); },
+      uploadFile: async () => { uploadCalls2 += 1; },
+      onDuplicateConflict: async () => 'skip',
+      onItemStatusChange: (id, patch) => { q2 = updateQueueItem(q2, id, patch); },
+    });
+    assert.equal(uploadCalls2, 1);
+    assert.equal(res2.succeededCount, 1);
+    assert.equal(q2.items[0]!.status, 'succeeded');
   });
 
   it('runBatchUploadQueue unit: handles single-file duplicate conflict with replace policy', async () => {
@@ -999,6 +1235,55 @@ describe('Stage 01 Delete, Undo Toast, Trash Panel & AgentRail restore_source', 
     assert.match(html, /data-testid="agent-action-restore-source"/);
     assert.match(html, /撤销删除《重复报告》/);
     assertCleanEditorialMarkup(html, 'AgentRail(restore_source)');
+  });
+
+  it('AgentRail: parses paired **...** into <strong> and strips stray ** in assistant bubbles, streamingText, and UpdatedBadge while preserving user text', () => {
+    const base = createInitialStudioState();
+    const graph = deriveKnowledgeGraph(base, true);
+    const html = renderWithProviders(
+      React.createElement(AgentRail, {
+        projectId: 'proj-1',
+        stage: 'sources',
+        contextLabel: '01 Sources',
+        open: true,
+        workingState: {
+          prompt: 'Follow-up **user** prompt',
+          promptPersisted: true,
+          steps: ['Analyzing'],
+          activeStepIdx: 0,
+          streamingText: '正在**流式**输出 **未闭合',
+        },
+        recentPageUpdate: null,
+        graph,
+        messages: [
+          {
+            id: 'MSG-USER',
+            role: 'user',
+            timestamp: '12:00',
+            text: '用户原文保留 **原样**',
+          },
+          {
+            id: 'MSG-AGENT',
+            role: 'agent',
+            timestamp: '12:01',
+            pageUpdate: { stage: 'sources', summary: '已更新 **3** 条摘录' },
+            text: '关键结论：**存在冲突**，请重点核查 **未闭合标记',
+          },
+        ],
+        onToggleOpen: noop,
+        onSendMessage: noop,
+        onTriggerAction: noop,
+        onTraceGraphItem: noop,
+        onTriggerGapAction: noop,
+      }),
+      'zh',
+    );
+    assert.match(html, /<strong[^>]*>存在冲突<\/strong>/);
+    assert.match(html, /<strong[^>]*>流式<\/strong>/);
+    assert.match(html, /用户原文保留 \*\*原样\*\*/);
+    const withoutUserBubble = html.replace(/用户原文保留 \*\*原样\*\*/g, '');
+    assert.doesNotMatch(withoutUserBubble, /\*\*/, 'Assistant bubbles, streamingText, and UpdatedBadge must never render literal **');
+    assertCleanEditorialMarkup(html, 'AgentRail(boldParsing)');
   });
 
   it('renders clean editorial markup (zero rounded-full controls, zero backdrop-filter, zero font-mono, zero violet)', () => {

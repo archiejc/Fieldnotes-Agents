@@ -312,10 +312,40 @@ function SidekickThinkingWaveCard({ workingState, engineCompactLabel, isEn }: {
   );
 }
 
+const SIDEKICK_BOLD_SPAN_RE = /\*\*([^\n]+?)\*\*/g;
+
+export function renderSidekickInlineText(text: string): React.ReactNode {
+  if (!text || !text.includes('**')) return text;
+  const nodes: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let matchIdx = 0;
+  SIDEKICK_BOLD_SPAN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SIDEKICK_BOLD_SPAN_RE.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(text.slice(lastIdx, match.index).replace(/\*\*/g, ''));
+    }
+    const inner = match[1]!.replace(/\*\*/g, '');
+    if (inner) {
+      nodes.push(
+        <strong key={`sb-${matchIdx}`} className="font-semibold text-[var(--ink)]">
+          {inner}
+        </strong>,
+      );
+      matchIdx += 1;
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx).replace(/\*\*/g, ''));
+  }
+  return nodes.length === 1 ? nodes[0] : nodes;
+}
+
 const UpdatedBadge = ({ summary, isEn }: { summary: string, isEn: boolean }) => (
   <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-[var(--success-tint)] border border-[var(--success-border)] text-[var(--success-text)] text-[11.5px] font-semibold">
     <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-    <span>{`${isEn ? 'Updated' : '已更新'} · ${sanitizeAgentUiText(summary, isEn)}`}</span>
+    <span>{`${isEn ? 'Updated' : '已更新'} · ${sanitizeAgentUiText(summary, isEn).replace(/\*\*/g, '')}`}</span>
   </div>
 );
 
@@ -773,7 +803,9 @@ export function AgentRail({
             return (
               <div key={`${idx}-${msg.id}`} className={msg.role === 'user' ? CLS_USER_BUBBLE : CLS_ASST_BUBBLE}>
                 {msg.pageUpdate && <UpdatedBadge summary={msg.pageUpdate.summary} isEn={isEn} />}
-                <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                <p className="whitespace-pre-wrap break-words">
+                  {msg.role === 'agent' ? renderSidekickInlineText(msg.text) : msg.text}
+                </p>
                 {isSetupCardVisible && idx === latestSetupMsgIdx && setupCardEl}
                 {msg.artifact && (
                   <div className="space-y-2">
@@ -835,7 +867,7 @@ export function AgentRail({
                   {workingState.pageUpdate && <UpdatedBadge summary={workingState.pageUpdate.summary} isEn={isEn} />}
                   {workingState.streamingText && (
                     <p data-testid="sidekick-streaming-text" className="text-[13px] leading-[1.58] text-[var(--ink)] whitespace-pre-wrap break-words">
-                      {workingState.streamingText}
+                      {renderSidekickInlineText(workingState.streamingText)}
                     </p>
                   )}
                 </div>

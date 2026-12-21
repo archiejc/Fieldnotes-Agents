@@ -404,6 +404,12 @@ export type DuplicateUploadPolicy = 'reject' | 'replace' | 'keep_both';
 export interface DuplicateSourceInfo {
   id: string; title: string; filename: string; modality: SourceModality; sliceCount: number;
 }
+export interface CheckDuplicateSourceRequest { contentSha256: string }
+export interface CheckDuplicateSourceResponse {
+  duplicate: boolean;
+  contentSha256: string;
+  existingSource: DuplicateSourceInfo | null;
+}
 export interface DuplicateSourceHttpError {
   errorCode: 'DUPLICATE_SOURCE'; code: 'DUPLICATE_SOURCE';
   message: string; error: string; contentSha256: string;

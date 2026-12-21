@@ -6,7 +6,7 @@ import {
 import type {
   ActivateProjectResponse, AddNoteSourceRequest, AddPresetSourceRequest,
   AntigravityAcpStatus, BootstrapResponse, BuildKnowledgeGraphRequest,
-  BuildKnowledgeGraphResponse, CliHarnessId, CliHarnessStatus,
+  BuildKnowledgeGraphResponse, CheckDuplicateSourceResponse, CliHarnessId, CliHarnessStatus,
   CloudAuthConfigResponse, CodexCliStatus, CreateProjectRequest,
   CreateProjectResponse, CreateUserMcpTokenResponse, CurationPatchRequest,
   DeleteProjectResponse, DeleteProviderResponse, DeleteSourceResponse,
@@ -332,6 +332,23 @@ function createAbortError(reason?: unknown): Error {
 }
 
 const isAbortError = (err: unknown): boolean => isRecord(err) && err.name === 'AbortError';
+
+export async function computeFileSha256Hex(file: Blob, signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof subtle.digest !== 'function') return null;
+  if (typeof file?.arrayBuffer !== 'function') return null;
+  const buf = await file.arrayBuffer();
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  const digest = await subtle.digest('SHA-256', buf);
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i]!.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
 
 const VALID_SLOTS = new Set<TaskModelSlot>(['multimodal_ingest', 'fast_extract', 'deep_reasoning', 'embedding']);
 const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
@@ -877,6 +894,14 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     deleteProject: (projectId: string, opts?: ApiRequestOptions) => sendJson<DeleteProjectResponse>('DELETE', `/api/projects/${enc(projectId)}`, undefined, opts),
     getWorkspace: (projectId: string, opts?: ApiRequestOptions) => getJson<WorkspaceResponse>(`/api/projects/${enc(projectId)}/workspace`, opts),
     getProjectExportUrl, fetchProjectExport, downloadProjectExport, importProjectBackup,
+    checkDuplicateSource: (projectId: string, contentSha256: string, opts?: ApiRequestOptions) =>
+      sendJson<CheckDuplicateSourceResponse>(
+        'POST',
+        `/api/projects/${enc(projectId)}/sources/check-duplicate`,
+        { contentSha256 },
+        opts,
+        { Accept: 'application/json' },
+      ),
     uploadSourceFile, rebindSourceBlob,
     resliceSource: (projectId: string, sourceId: string, opts?: ApiRequestOptions) =>
       sendJson<UploadSourceResponse>('POST', `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/reslice`, undefined, opts, { Accept: 'application/json' }),
@@ -947,7 +972,7 @@ const defaultClient = createApiClient();
 export const {
   getHealth, getBootstrap, listProjects, createProject, seedCase04Project,
   activateProject, deleteProject, getWorkspace, getProjectExportUrl, fetchProjectExport,
-  downloadProjectExport, importProjectBackup, uploadSourceFile, rebindSourceBlob,
+  downloadProjectExport, importProjectBackup, checkDuplicateSource, uploadSourceFile, rebindSourceBlob,
   resliceSource, deleteSource, restoreSource, listTrashedSources, emptySourceTrash,
   createSourceNote, ingestSourcePreset, patchCuration, getSourceMediaUrl,
   getBlobUrl, switchOntologyLens, buildKnowledgeGraph, getModelStatus, getCodexStatus,

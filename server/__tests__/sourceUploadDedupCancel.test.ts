@@ -865,4 +865,250 @@ describe('source upload dedup, cancellation, and lifecycle routes', () => {
     assert.equal(observedSignalAborted, true, 'Expected client disconnect to abort upload AbortSignal');
     slowMode = false;
   });
+
+  it('7. POST /api/projects/:projectId/sources/check-duplicate supports new & legacy backfill, ignores trash, validates sha256, handles abort, and preserves 409 on upload', async () => {
+    const pCheck = (await createBlankProject(db, { title: 'Check Duplicate Route' })).project.id;
+
+    let readBlobStarted!: () => void;
+    const readBlobStartedPromise = new Promise<void>((resolve) => {
+      readBlobStarted = resolve;
+    });
+    let releaseReadBlob!: () => void;
+    let delayReadBlob = false;
+    let unhandledServerError: unknown = null;
+
+    const delayedStorage: BlobStorageAdapter = {
+      mode: 'local',
+      putBlob: (input) => blobStorage.putBlob(input),
+      getBlobStreamUrl: (pid, bk) => blobStorage.getBlobStreamUrl(pid, bk),
+      deleteProjectBlobs: (pid) => blobStorage.deleteProjectBlobs(pid),
+      deleteBlob: (pid, bk) => blobStorage.deleteBlob(pid, bk),
+      async readBlobBuffer(pid, bk) {
+        if (delayReadBlob) {
+          readBlobStarted();
+          await new Promise<void>((resolve) => {
+            releaseReadBlob = resolve;
+            setTimeout(resolve, 1_500);
+          });
+        }
+        return blobStorage.readBlobBuffer(pid, bk);
+      },
+    };
+
+    const checkApp = express();
+    checkApp.use(express.json({ limit: '4mb' }));
+    checkApp.use(
+      '/api',
+      createSourcesRouter({
+        db,
+        blobStorage: delayedStorage,
+        modelRouter: makeMockRouter() as never,
+      }),
+    );
+    checkApp.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      if (err instanceof HttpRequestError) {
+        res.status(err.statusCode).json({ errorCode: err.code, code: err.code, message: err.message, error: err.message });
+        return;
+      }
+      if (err instanceof ProjectNotFoundError || err instanceof SourceNotFoundError) {
+        res.status(err.statusCode).json({ errorCode: err.code, code: err.code, message: err.message, error: err.message });
+        return;
+      }
+      unhandledServerError = err;
+      if (!res.headersSent) {
+        res.status(500).json({ errorCode: 'INTERNAL_SERVER_ERROR', message: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    const checkServer = http.createServer(checkApp);
+    await new Promise<void>((resolve) => checkServer.listen(0, '127.0.0.1', () => resolve()));
+    const checkBase = `http://127.0.0.1:${(checkServer.address() as { port: number }).port}`;
+
+    try {
+      // 7a. Invalid sha256 -> 400 BAD_REQUEST
+      for (const badBody of [{}, { contentSha256: '' }, { contentSha256: 'abc123' }, { contentSha256: 'z'.repeat(64) }, { contentSha256: 123 }]) {
+        const resInvalid = await fetch(`${checkBase}/api/projects/${pCheck}/sources/check-duplicate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(badBody),
+        });
+        assert.equal(resInvalid.status, 400, `Expected 400 for body ${JSON.stringify(badBody)}`);
+        assert.equal(((await resInvalid.json()) as { errorCode: string }).errorCode, 'BAD_REQUEST');
+      }
+
+      // 7b. Non-duplicate hash -> 200 { duplicate: false, existingSource: null } (normalized lowercase)
+      const absentSha = 'a'.repeat(64);
+      const resMiss = await fetch(`${checkBase}/api/projects/${pCheck}/sources/check-duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contentSha256: absentSha.toUpperCase() }),
+      });
+      assert.equal(resMiss.status, 200);
+      assert.deepEqual(await resMiss.json(), {
+        duplicate: false,
+        contentSha256: absentSha,
+        existingSource: null,
+      });
+
+      // 7c. Upload a new source -> check-duplicate returns 200 { duplicate: true, existingSource }
+      const docBytes = Buffer.from('# Precheck Doc\nUnique bytes for check-duplicate route.', 'utf8');
+      const docSha = computeBufferSha256(docBytes);
+      const docMp = buildMultipartBody({
+        filename: 'precheck.md',
+        contentType: 'text/markdown',
+        content: docBytes,
+        fields: { title: 'Precheck Doc' },
+      });
+      const resUp = await fetch(`${checkBase}/api/projects/${pCheck}/sources/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${docMp.boundary}` },
+        body: new Uint8Array(docMp.body),
+      });
+      assert.equal(resUp.status, 200);
+      const upJson = (await resUp.json()) as { source: { id: string; title: string; filename: string; modality: string }; slices: unknown[] };
+
+      const resHit = await fetch(`${checkBase}/api/projects/${pCheck}/sources/check-duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contentSha256: docSha.toUpperCase() }),
+      });
+      assert.equal(resHit.status, 200);
+      assert.deepEqual(await resHit.json(), {
+        duplicate: true,
+        contentSha256: docSha,
+        existingSource: {
+          id: upJson.source.id,
+          title: upJson.source.title,
+          filename: upJson.source.filename,
+          modality: upJson.source.modality,
+          sliceCount: upJson.slices.length,
+        },
+      });
+
+      // 7d. POST /sources/upload without duplicatePolicy STILL returns HTTP 409 DUPLICATE_SOURCE
+      const resUploadDup = await fetch(`${checkBase}/api/projects/${pCheck}/sources/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${docMp.boundary}` },
+        body: new Uint8Array(docMp.body),
+      });
+      assert.equal(resUploadDup.status, 409);
+      const upDupJson = (await resUploadDup.json()) as { errorCode: string; existingSourceId: string; contentSha256: string };
+      assert.equal(upDupJson.errorCode, 'DUPLICATE_SOURCE');
+      assert.equal(upDupJson.existingSourceId, upJson.source.id);
+      assert.equal(upDupJson.contentSha256, docSha);
+
+      // 7e. Soft-deleted source does NOT match as duplicate
+      const resDel = await fetch(`${checkBase}/api/projects/${pCheck}/sources/${upJson.source.id}`, { method: 'DELETE' });
+      assert.equal(resDel.status, 200);
+      const resAfterTrash = await fetch(`${checkBase}/api/projects/${pCheck}/sources/check-duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contentSha256: docSha }),
+      });
+      assert.equal(resAfterTrash.status, 200);
+      assert.deepEqual(await resAfterTrash.json(), {
+        duplicate: false,
+        contentSha256: docSha,
+        existingSource: null,
+      });
+
+      // 7f. Legacy source (content_sha256 IS NULL with stored blob) matches AND backfills content_sha256
+      const legacyPng = makeValidPng(3, 3, 0x77);
+      const legacySha = computeBufferSha256(legacyPng);
+      const legacyBlob = await blobStorage.putBlob({
+        projectId: pCheck,
+        filename: 'legacy.png',
+        mimeType: 'image/png',
+        buffer: legacyPng,
+      });
+      const legacySourceId = 'SRC-LEGACY-NULL-SHA';
+      await db.insert(schema.sources).values({
+        id: legacySourceId,
+        projectId: pCheck,
+        title: 'Legacy Photo',
+        filename: 'legacy.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        blobKey: legacyBlob.blobKey,
+        hasBlob: true,
+        sizeBytes: legacyBlob.sizeBytes,
+        contentSha256: null,
+        deletedAt: null,
+      });
+
+      const resLegacy = await fetch(`${checkBase}/api/projects/${pCheck}/sources/check-duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contentSha256: legacySha }),
+      });
+      assert.equal(resLegacy.status, 200);
+      assert.deepEqual(await resLegacy.json(), {
+        duplicate: true,
+        contentSha256: legacySha,
+        existingSource: {
+          id: legacySourceId,
+          title: 'Legacy Photo',
+          filename: 'legacy.png',
+          modality: 'image',
+          sliceCount: 0,
+        },
+      });
+      const [backfilled] = await db.select().from(schema.sources).where(and(eq(schema.sources.projectId, pCheck), eq(schema.sources.id, legacySourceId)));
+      assert.equal(backfilled?.contentSha256, legacySha);
+
+      // 7g. Aborted client request during check-duplicate cleans up cleanly without 500
+      const legacyAbortPng = makeValidPng(4, 4, 0x55);
+      const legacyAbortBlob = await blobStorage.putBlob({
+        projectId: pCheck,
+        filename: 'legacy-abort.png',
+        mimeType: 'image/png',
+        buffer: legacyAbortPng,
+      });
+      await db.insert(schema.sources).values({
+        id: 'SRC-LEGACY-ABORT',
+        projectId: pCheck,
+        title: 'Legacy Abort Photo',
+        filename: 'legacy-abort.png',
+        modality: 'image',
+        mimeType: 'image/png',
+        blobKey: legacyAbortBlob.blobKey,
+        hasBlob: true,
+        sizeBytes: legacyAbortBlob.sizeBytes,
+        contentSha256: null,
+        deletedAt: null,
+      });
+
+      delayReadBlob = true;
+      const payload = JSON.stringify({ contentSha256: 'b'.repeat(64) });
+      const abortReq = http.request(
+        `${checkBase}/api/projects/${pCheck}/sources/check-duplicate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+        },
+        (res) => res.resume(),
+      );
+      abortReq.on('error', () => undefined);
+      abortReq.write(payload);
+      abortReq.end();
+      await readBlobStartedPromise;
+      abortReq.destroy();
+      await new Promise<void>((r) => setTimeout(r, 80));
+      delayReadBlob = false;
+      releaseReadBlob?.();
+      await new Promise<void>((r) => setTimeout(r, 80));
+      assert.equal(unhandledServerError, null, 'Expected zero 500 errors on aborted check-duplicate');
+
+      // Server remains healthy afterward
+      const resPostAbort = await fetch(`${checkBase}/api/projects/${pCheck}/sources/check-duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contentSha256: legacySha }),
+      });
+      assert.equal(resPostAbort.status, 200);
+      assert.equal(((await resPostAbort.json()) as { duplicate: boolean }).duplicate, true);
+    } finally {
+      await new Promise<void>((resolve) => checkServer.close(() => resolve()));
+    }
+  });
 });

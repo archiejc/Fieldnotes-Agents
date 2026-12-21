@@ -46,6 +46,7 @@ export interface AddSourceModalProps {
   autoStartUpload?: boolean;
   onInitialFilesConsumed?: () => void;
   onClose: () => void;
+  onCheckDuplicate?: (file: File, opts?: { signal?: AbortSignal }) => Promise<DuplicateSourceInfo | null>;
   onUploadFile?: (
     file: File,
     customTitle?: string,
@@ -153,7 +154,7 @@ export function resolveUploadParsingBadgeInfo(
 export function AddSourceModal({
   open, existingSources, projectId, isCase04Seed, initialTab, defaultUploading = false,
   parserStatus = null, modelStatus = null, initialFiles = null, autoStartUpload = false,
-  onInitialFilesConsumed, onClose, onUploadFile, onAddPreset, onAddCustom, onRequireModelSetup,
+  onInitialFilesConsumed, onClose, onCheckDuplicate, onUploadFile, onAddPreset, onAddCustom, onRequireModelSetup,
 }: AddSourceModalProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -312,6 +313,9 @@ export function AddSourceModal({
         targetItemIds: targetIds,
         signal: controller.signal,
         getCurrentItems: () => queueRef.current.items,
+        checkDuplicate: onCheckDuplicate
+          ? (file, opts) => onCheckDuplicate(file, { signal: opts?.signal })
+          : undefined,
         uploadFile: (file, customTitle, opts) =>
           onUploadFile(file, customTitle, {
             keepModalOpen: true,
@@ -940,8 +944,8 @@ export function AddSourceModal({
         >
           <p className="text-[12.5px] font-medium text-[var(--ink)] tabular-nums">
             {t(
-              `已取消导入，剩余 ${cancelledSummary.remaining} 份未导入${cancelledSummary.succeeded > 0 ? `（前 ${cancelledSummary.succeeded} 份已导入）` : ''}`,
-              `Import cancelled — ${cancelledSummary.remaining} remaining${cancelledSummary.succeeded > 0 ? ` (${cancelledSummary.succeeded} already imported)` : ''}`,
+              `已取消导入，剩余 ${cancelledSummary.remaining} 份未导入，前 ${cancelledSummary.succeeded} 份已导入`,
+              `Import cancelled — ${cancelledSummary.remaining} remaining, ${cancelledSummary.succeeded} already imported`,
             )}
           </p>
           {(summary.hasCancelled || summary.hasPending) && (

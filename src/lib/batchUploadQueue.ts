@@ -339,6 +339,10 @@ export interface RunBatchUploadQueueOptions {
   isEn: boolean;
   singleCustomTitle?: string;
   signal?: AbortSignal;
+  checkDuplicate?: (
+    file: File,
+    opts?: { signal?: AbortSignal },
+  ) => Promise<DuplicateSourceInfo | null>;
   uploadFile: (
     file: File,
     customTitle?: string,
@@ -373,6 +377,7 @@ export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): 
     isEn,
     singleCustomTitle,
     signal,
+    checkDuplicate,
     uploadFile,
     onItemStatusChange,
     onDuplicateConflict,
@@ -456,6 +461,76 @@ export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): 
     });
 
     let duplicatePolicy: 'replace' | 'keep_both' | undefined;
+    let skipUpload = false;
+
+    if (checkDuplicate) {
+      let preDup: DuplicateSourceInfo | null = null;
+      try {
+        preDup = await checkDuplicate(item.file, { signal });
+      } catch (err: unknown) {
+        if (isAbortLikeError(err, signal)) {
+          item.status = 'cancelled';
+          item.error = null;
+          onItemStatusChange?.(item.id, { status: 'cancelled', error: null });
+          cancelled = true;
+          cancelledCount = 1 + countLiveRemainingPending(runPos + 1);
+          break;
+        }
+        // Non-abort pre-check error gracefully falls back to normal upload (server 409 check).
+        preDup = null;
+      }
+      if (signal?.aborted || isCancelled?.()) {
+        item.status = 'cancelled';
+        item.error = null;
+        onItemStatusChange?.(item.id, { status: 'cancelled', error: null });
+        cancelled = true;
+        cancelledCount = 1 + countLiveRemainingPending(runPos + 1);
+        break;
+      }
+      if (preDup && onDuplicateConflict) {
+        item.duplicateInfo = preDup;
+        item.status = 'duplicate';
+        item.error = null;
+        onItemStatusChange?.(item.id, { status: 'duplicate', error: null, duplicateInfo: preDup });
+        const decision = await onDuplicateConflict({ ...item }, preDup);
+        if (decision === 'cancel' || signal?.aborted || isCancelled?.()) {
+          item.status = 'cancelled';
+          item.error = null;
+          onItemStatusChange?.(item.id, { status: 'cancelled', error: null, duplicateInfo: preDup });
+          cancelled = true;
+          cancelledCount = 1 + countLiveRemainingPending(runPos + 1);
+          break;
+        }
+        if (decision === 'skip') {
+          item.status = 'skipped';
+          item.error = null;
+          duplicateCount += 1;
+          skippedCount += 1;
+          onItemStatusChange?.(item.id, { status: 'skipped', error: null, duplicateInfo: preDup });
+          skipUpload = true;
+        } else {
+          if (getCurrentItems) {
+            const live = getCurrentItems().find((it) => it.id === item.id);
+            if (!live) {
+              skippedCount += 1;
+              skipUpload = true;
+            }
+          }
+          if (!skipUpload) {
+            duplicatePolicy = decision;
+            item.status = 'uploading';
+            item.error = null;
+            item.duplicateInfo = null;
+            onItemStatusChange?.(item.id, { status: 'uploading', error: null, duplicateInfo: null });
+          }
+        }
+      }
+    }
+
+    if (skipUpload) {
+      continue;
+    }
+
     let doneWithItem = false;
 
     while (!doneWithItem) {

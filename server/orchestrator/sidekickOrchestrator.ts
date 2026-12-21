@@ -1919,20 +1919,31 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
           if (scan.duplicateGroups.length === 0) {
             const text = isZh
-              ? `已检查当前 **${scan.totalActiveSources}** 份资料，未发现重复内容（未执行任何改动）。`
-              : `Scanned **${scan.totalActiveSources}** active source(s) and found no duplicates (no workspace changes made).`;
+              ? `已检查当前 ${scan.totalActiveSources} 份资料，未发现重复内容（未执行任何改动）。`
+              : `Scanned ${scan.totalActiveSources} active source(s) and found no duplicates (no workspace changes made).`;
             await finalize({ stage: request.stage, text });
             return;
           }
           const lines = [
             isZh
-              ? `在 **${scan.totalActiveSources}** 份活跃资料中发现 **${scan.duplicateGroups.length}** 组重复资料（共 **${scan.duplicateSourceCount}** 份多余副本，未执行任何改动）：`
-              : `Found **${scan.duplicateGroups.length}** duplicate group(s) (**${scan.duplicateSourceCount}** redundant copy/copies) across **${scan.totalActiveSources}** active source(s) (no workspace changes made):`,
+              ? `在 ${scan.totalActiveSources} 份活跃资料中发现 ${scan.duplicateGroups.length} 组重复资料（共 ${scan.duplicateSourceCount} 份多余副本，未执行任何改动）：`
+              : `Found ${scan.duplicateGroups.length} duplicate group(s) (${scan.duplicateSourceCount} redundant copy/copies) across ${scan.totalActiveSources} active source(s) (no workspace changes made):`,
             '',
           ];
           scan.duplicateGroups.forEach((g, idx) => {
-            const items = g.sources.map((s) => `\`${s.id}\` 「${s.title}」（${s.filename}，${s.sliceCount} ${isZh ? '条摘录' : 'excerpt(s)'}）`).join(' / ');
-            lines.push(`- ${isZh ? `第 ${idx + 1} 组` : `Group ${idx + 1}`} (${g.matchKind}): ${items}`);
+            const matchLabel = g.matchKind === 'content_sha256'
+              ? (isZh ? '内容一致' : 'identical content')
+              : (isZh ? '标题与文件名相同' : 'same title & filename');
+            const items = g.sources
+              .map((s) => isZh
+                ? `「${s.title}」（${s.id}，${s.filename}，${s.sliceCount} 条摘录）`
+                : `"${s.title}" (${s.id}, ${s.filename}, ${s.sliceCount} excerpt(s))`)
+              .join(' / ');
+            lines.push(
+              isZh
+                ? `- 第 ${idx + 1} 组（${matchLabel}）：${items}`
+                : `- Group ${idx + 1} (${matchLabel}): ${items}`,
+            );
           });
           lines.push('', isZh ? '如需清理多余副本，请明确指令「删除重复资料」（将保留每组最早导入的一份，并移至回收站）。' : 'To clean up redundant copies, explicitly ask to "delete duplicate sources" (the earliest source per group is kept and duplicates move to trash).');
           await finalize({ stage: request.stage, text: lines.join('\n') });
@@ -1950,8 +1961,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
           if (scan.duplicateGroups.length === 0) {
             const text = isZh
-              ? `已检查 **${scan.totalActiveSources}** 份活跃资料，未发现重复资料，未执行任何删除。`
-              : `Scanned **${scan.totalActiveSources}** active source(s); no duplicates were found and no deletions were performed.`;
+              ? `已检查 ${scan.totalActiveSources} 份活跃资料，未发现重复资料，未执行任何删除。`
+              : `Scanned ${scan.totalActiveSources} active source(s); no duplicates were found and no deletions were performed.`;
             await finalize({ stage: request.stage, text });
             return;
           }
@@ -1979,8 +1990,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
               });
               lines.push(
                 isZh
-                  ? `- 已移除副本「${delRes.title}」（\`${delRes.sourceId}\`，保留「${kept?.title ?? kept?.id}」）：隐藏 ${delRes.sliceCount} 条摘录、${delRes.orphanNodeCount} 个孤立节点、${delRes.orphanEdgeCount} 条孤立关系`
-                  : `- Trashed duplicate "${delRes.title}" (\`${delRes.sourceId}\`, kept "${kept?.title ?? kept?.id}"): hid ${delRes.sliceCount} excerpt(s), ${delRes.orphanNodeCount} orphan node(s), ${delRes.orphanEdgeCount} orphan edge(s)`,
+                  ? `- 已移除副本「${delRes.title}」（${delRes.sourceId}，保留「${kept?.title ?? kept?.id}」）：隐藏 ${delRes.sliceCount} 条摘录、${delRes.orphanNodeCount} 个孤立节点、${delRes.orphanEdgeCount} 条孤立关系`
+                  : `- Trashed duplicate "${delRes.title}" (${delRes.sourceId}, kept "${kept?.title ?? kept?.id}"): hid ${delRes.sliceCount} excerpt(s), ${delRes.orphanNodeCount} orphan node(s), ${delRes.orphanEdgeCount} orphan edge(s)`,
               );
             }
           }
@@ -1998,7 +2009,12 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           const active = ws0.sources;
           const hint = sourceLifecycle.targetHint?.trim() || '';
           if (!hint) {
-            const list = active.slice(0, 8).map((s) => `- \`${s.id}\` 「${s.title}」（${s.filename}）`).join('\n');
+            const list = active
+              .slice(0, 8)
+              .map((s) => isZh
+                ? `- 「${s.title}」（${s.id}，${s.filename}）`
+                : `- "${s.title}" (${s.id}, ${s.filename})`)
+              .join('\n');
             const text = active.length === 0
               ? (isZh ? '当前课题暂无可删除的活跃资料。' : 'There are no active sources to delete in this project.')
               : (isZh
@@ -2019,10 +2035,15 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             return;
           }
           if (matches.length > 1) {
-            const list = matches.slice(0, 8).map((m) => `- \`${m.id}\` 「${m.title}」（${m.filename}）`).join('\n');
+            const list = matches
+              .slice(0, 8)
+              .map((m) => isZh
+                ? `- 「${m.title}」（${m.id}，${m.filename}）`
+                : `- "${m.title}" (${m.id}, ${m.filename})`)
+              .join('\n');
             const text = isZh
-              ? `「${hint}」匹配到 **${matches.length}** 份资料，请指定更明确的资料 ID 或完整标题（未执行任何删除）：\n${list}`
-              : `"${hint}" matched **${matches.length}** active sources. Please specify an exact source ID or full title (no changes made):\n${list}`;
+              ? `「${hint}」匹配到 ${matches.length} 份资料，请指定更明确的资料 ID 或完整标题（未执行任何删除）：\n${list}`
+              : `"${hint}" matched ${matches.length} active sources. Please specify an exact source ID or full title (no changes made):\n${list}`;
             await finalize({ stage: request.stage, text });
             return;
           }
@@ -2034,8 +2055,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           emitStepProgress(isZh ? '执行软删除并同步摘录与图谱投影…' : 'Soft-deleting source & updating projection…', 'multimodal-slicer');
           const delRes = await softDeleteSourceInDb(db, projectId, target.id);
           const summary = isZh
-            ? `已将「${delRes.title}」（\`${delRes.sourceId}\`）移至回收站：隐藏 **${delRes.sliceCount}** 条摘录、**${delRes.orphanNodeCount}** 个关联实体节点和 **${delRes.orphanEdgeCount}** 条关系。可点击下方按钮撤销删除。`
-            : `Moved "${delRes.title}" (\`${delRes.sourceId}\`) to trash: hid **${delRes.sliceCount}** excerpt(s), **${delRes.orphanNodeCount}** orphan node(s), and **${delRes.orphanEdgeCount}** orphan edge(s). Use the chip below to undo.`;
+            ? `已将「${delRes.title}」（${delRes.sourceId}）移至回收站：隐藏 ${delRes.sliceCount} 条摘录、${delRes.orphanNodeCount} 个关联实体节点和 ${delRes.orphanEdgeCount} 条关系。可点击下方按钮撤销删除。`
+            : `Moved "${delRes.title}" (${delRes.sourceId}) to trash: hid ${delRes.sliceCount} excerpt(s), ${delRes.orphanNodeCount} orphan node(s), and ${delRes.orphanEdgeCount} orphan edge(s). Use the chip below to undo.`;
           const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
           const actions: AgentActionChip[] = [{
             id: `act-restore-source-${delRes.sourceId}`,
@@ -2058,8 +2079,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           try {
             const res = await restoreSourceInDb(db, projectId, sourceLifecycle.sourceIdHint);
             const summary = isZh
-              ? `已恢复「${res.title}」（\`${res.sourceId}\`）：恢复 **${res.sliceCount}** 条摘录、**${res.restoredNodeCount}** 个关联实体节点和 **${res.restoredEdgeCount}** 条关系。`
-              : `Restored "${res.title}" (\`${res.sourceId}\`): restored **${res.sliceCount}** excerpt(s), **${res.restoredNodeCount}** node(s), and **${res.restoredEdgeCount}** edge(s).`;
+              ? `已恢复「${res.title}」（${res.sourceId}）：恢复 ${res.sliceCount} 条摘录、${res.restoredNodeCount} 个关联实体节点和 ${res.restoredEdgeCount} 条关系。`
+              : `Restored "${res.title}" (${res.sourceId}): restored ${res.sliceCount} excerpt(s), ${res.restoredNodeCount} node(s), and ${res.restoredEdgeCount} edge(s).`;
             const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
             await emitEnrichedPatch(res.workspace);
             safeEmit('page_update', pageUpdate);
@@ -2070,8 +2091,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
               const text = err instanceof TrashEmptyError
                 ? (isZh ? '回收站为空，没有可恢复的已删除资料。' : 'Trash is empty; there are no deleted sources to restore.')
                 : err instanceof SourceNotTrashedError
-                  ? (isZh ? `资料「${err.title}」（\`${err.sourceId}\`）当前处于活跃状态，不在回收站中。` : `Source "${err.title}" (\`${err.sourceId}\`) is already active and not in trash.`)
-                  : (isZh ? `未在回收站中找到资料 \`${sourceLifecycle.sourceIdHint}\`，未恢复其他资料。` : `Source \`${sourceLifecycle.sourceIdHint}\` was not found in trash. No other source was restored.`);
+                  ? (isZh ? `资料「${err.title}」（${err.sourceId}）当前处于活跃状态，不在回收站中。` : `Source "${err.title}" (${err.sourceId}) is already active and not in trash.`)
+                  : (isZh ? `未在回收站中找到资料 ${sourceLifecycle.sourceIdHint}，未恢复其他资料。` : `Source ${sourceLifecycle.sourceIdHint} was not found in trash. No other source was restored.`);
               await finalize({ stage: request.stage, text });
               return;
             }

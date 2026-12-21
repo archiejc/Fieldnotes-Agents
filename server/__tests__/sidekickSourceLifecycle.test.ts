@@ -507,13 +507,19 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     assert.ok(!((scanPlan?.data.skillChain as string[] | undefined) ?? []).includes('curation-scoper'));
     const scanFinal = scanEvts.find((e) => e.event === 'message_final');
     assert.ok(scanFinal);
-    assert.match(String((scanFinal.data.message as { text: string }).text), /Duplicate Field Note/);
+    const scanText = String((scanFinal.data.message as { text: string }).text);
+    assert.match(scanText, /Duplicate Field Note/);
+    assert.doesNotMatch(scanText, /\*\*/, 'find_duplicates reply must not contain raw ** markdown');
+    assert.doesNotMatch(scanText, /`/, 'find_duplicates reply must not contain raw backticks');
+    assert.doesNotMatch(scanText, /content_sha256|title_filename/, 'find_duplicates reply must not leak internal matchKind tokens');
 
     // 5b. ZH delete duplicate materials soft-deletes copy (SRC-E2E-2), keeps earliest (SRC-E2E-1), attaches restore_source chip
     const delDupEvts = await runTurn('删除重复材料');
     const delDupFinal = delDupEvts.find((e) => e.event === 'message_final');
     assert.ok(delDupFinal);
     const delDupMsg = delDupFinal.data.message as { text: string; actions?: Array<{ actionType: string; payload: string }> };
+    assert.doesNotMatch(delDupMsg.text, /\*\*/, 'delete_duplicates reply must not contain raw ** markdown');
+    assert.doesNotMatch(delDupMsg.text, /`/, 'delete_duplicates reply must not contain raw backticks');
     assert.ok(delDupMsg.actions?.some((a) => a.actionType === 'restore_source' && a.payload === 'SRC-E2E-2'));
     const delDupWs = delDupFinal.data.workspace as StudioState;
     assert.ok(delDupWs.sources.some((s) => s.id === 'SRC-E2E-1'));
@@ -523,13 +529,34 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     const undoEvts = await runTurn('undo last delete');
     const undoFinal = undoEvts.find((e) => e.event === 'message_final');
     assert.ok(undoFinal);
+    const undoMsg = undoFinal.data.message as { text: string };
+    assert.doesNotMatch(undoMsg.text, /\*\*/, 'restore_source reply must not contain raw ** markdown');
+    assert.doesNotMatch(undoMsg.text, /`/, 'restore_source reply must not contain raw backticks');
     const undoWs = undoFinal.data.workspace as StudioState;
     assert.ok(undoWs.sources.some((s) => s.id === 'SRC-E2E-2'));
+
+    // 5c2. Explicit delete_source & restore_source replies contain zero ** or backticks
+    const delOneEvts = await runTurn('删掉 SRC-E2E-2');
+    const delOneFinal = delOneEvts.find((e) => e.event === 'message_final');
+    assert.ok(delOneFinal);
+    const delOneText = String((delOneFinal.data.message as { text: string }).text);
+    assert.doesNotMatch(delOneText, /\*\*/, 'delete_source reply must not contain raw ** markdown');
+    assert.doesNotMatch(delOneText, /`/, 'delete_source reply must not contain raw backticks');
+
+    const resOneEvts = await runTurn('恢复 SRC-E2E-2');
+    const resOneFinal = resOneEvts.find((e) => e.event === 'message_final');
+    assert.ok(resOneFinal);
+    const resOneText = String((resOneFinal.data.message as { text: string }).text);
+    assert.doesNotMatch(resOneText, /\*\*/, 'explicit restore_source reply must not contain raw ** markdown');
+    assert.doesNotMatch(resOneText, /`/, 'explicit restore_source reply must not contain raw backticks');
 
     // 5d. Ambiguous delete ("删除资料") makes 0 mutations and returns clarification
     const ambEvts = await runTurn('删除资料');
     const ambFinal = ambEvts.find((e) => e.event === 'message_final');
     assert.ok(ambFinal);
+    const ambText = String((ambFinal.data.message as { text: string }).text);
+    assert.doesNotMatch(ambText, /\*\*/, 'ambiguous delete_source reply must not contain raw ** markdown');
+    assert.doesNotMatch(ambText, /`/, 'ambiguous delete_source reply must not contain raw backticks');
     const ambWs = ambFinal.data.workspace as StudioState;
     assert.equal(ambWs.sources.length, undoWs.sources.length);
 

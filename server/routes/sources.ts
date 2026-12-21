@@ -4,6 +4,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import type {
+  CheckDuplicateSourceResponse,
   CurationPatchRequest,
   DeleteSourceResponse,
   DuplicateSourceHttpError,
@@ -528,6 +529,76 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       blobsReclaimed: result.blobsReclaimed,
       workspace,
     } satisfies EmptyTrashResponse);
+  }));
+
+  // POST /api/projects/:projectId/sources/check-duplicate
+  // Lightweight pre-upload duplicate check (MUST be registered before /:sourceId routes).
+  router.post('/projects/:projectId/sources/check-duplicate', asyncHandler(async (req, res) => {
+    const { projectId } = req.params;
+    const abortController = new AbortController();
+    const onAbort = () => {
+      if (!abortController.signal.aborted) {
+        const err = new Error('Duplicate check cancelled by client disconnect.');
+        err.name = 'AbortError';
+        abortController.abort(err);
+      }
+    };
+    const onResClose = () => {
+      if (!res.writableEnded) onAbort();
+    };
+    req.on('aborted', onAbort);
+    res.on('close', onResClose);
+    if (req.aborted || res.destroyed) onAbort();
+
+    try {
+      assertSafeProjectId(projectId);
+      await assertProjectExists(db, projectId);
+      if (abortController.signal.aborted || res.writableEnded || res.destroyed) return;
+
+      const rawSha = isPlainObject(req.body) ? req.body.contentSha256 : undefined;
+      if (typeof rawSha !== 'string' || !/^[0-9a-f]{64}$/i.test(rawSha.trim())) {
+        throw new HttpRequestError(
+          400,
+          'BAD_REQUEST',
+          'Field "contentSha256" must be a 64-character hex SHA-256 string.',
+        );
+      }
+      const contentSha256 = rawSha.trim().toLowerCase();
+
+      const dup = await findActiveDuplicateBySha256(db, blobStorage, projectId, contentSha256, {
+        backfillLegacyBlobs: true,
+      });
+      if (abortController.signal.aborted || res.writableEnded || res.destroyed) return;
+
+      if (dup) {
+        res.status(200).json({
+          duplicate: true,
+          contentSha256,
+          existingSource: {
+            id: dup.id,
+            title: dup.title,
+            filename: dup.filename,
+            modality: dup.modality,
+            sliceCount: dup.sliceCount,
+          },
+        } satisfies CheckDuplicateSourceResponse);
+        return;
+      }
+
+      res.status(200).json({
+        duplicate: false,
+        contentSha256,
+        existingSource: null,
+      } satisfies CheckDuplicateSourceResponse);
+    } catch (err: unknown) {
+      if (isAbortLikeError(err, abortController.signal) || res.writableEnded || res.destroyed) {
+        return;
+      }
+      throw err;
+    } finally {
+      req.off('aborted', onAbort);
+      res.off('close', onResClose);
+    }
   }));
 
   // DELETE /api/projects/:projectId/sources/:sourceId (?permanent=true|1)

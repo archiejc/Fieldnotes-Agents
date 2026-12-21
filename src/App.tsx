@@ -12,7 +12,7 @@ import {
   type OntologyLensId, type PageUpdateNotice, type SliceFocusThemeId,
   type SourceModality, type StageId,
 } from './domain/data';
-import type { ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem } from './domain/apiTypes';
+import type { DuplicateSourceInfo, ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem } from './domain/apiTypes';
 import {
   addCustomNoteSource, addPresetSource, applyCurateFilters, applyOntologyLens,
   applySliceFocusCluster, approveAllHighStakesLeads, approveGraphLead,
@@ -22,7 +22,8 @@ import {
   type CurateFilterPatch, type EvidenceGapAction, type StudioState,
 } from './domain/workspace';
 import {
-  ApiHttpError, activateProject, buildKnowledgeGraph, createProject, createSourceNote,
+  ApiHttpError, activateProject, buildKnowledgeGraph, checkDuplicateSource, computeFileSha256Hex,
+  createProject, createSourceNote,
   deleteProject, deleteSource, downloadProjectExport, emptySourceTrash, fetchProjectExport,
   getBootstrap, getMcpInstallGuide, importProjectBackup, ingestSourcePreset,
   isDuplicateSourceError, isModelNotConfiguredError, listProjects, listTrashedSources,
@@ -1255,6 +1256,30 @@ export default function App() {
     return true;
   };
 
+  const handleCheckDuplicateSource = async (
+    file: File,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DuplicateSourceInfo | null> => {
+    const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId) return null;
+    try {
+      const sha256 = await computeFileSha256Hex(file, opts?.signal);
+      if (!sha256) return null;
+      if (opts?.signal?.aborted) {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        throw err;
+      }
+      const res = await checkDuplicateSource(reqProjectId, sha256, { signal: opts?.signal });
+      return res?.duplicate && res.existingSource ? res.existingSource : null;
+    } catch (err: unknown) {
+      if (opts?.signal?.aborted || (typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError')) {
+        throw err;
+      }
+      return null;
+    }
+  };
+
   const handleUploadSourceFile = async (
     file: File,
     customTitle?: string,
@@ -1827,7 +1852,7 @@ export default function App() {
           setPendingDroppedFiles(null);
           setState((prev) => ({ ...prev, addSourceModalOpen: false }));
         }}
-        onUploadFile={handleUploadSourceFile} onAddPreset={handleAddPresetSource} onAddCustom={handleAddCustomNoteSource} onRequireModelSetup={handleRequireModelSetup} />
+        onCheckDuplicate={handleCheckDuplicateSource} onUploadFile={handleUploadSourceFile} onAddPreset={handleAddPresetSource} onAddCustom={handleAddCustomNoteSource} onRequireModelSetup={handleRequireModelSetup} />
       <GoogleDriveModal open={driveModalOpen} projectId={activeProjectId} projectTitle={displayState.projectTitle ?? displayState.caseDossierTitle ?? CASE_DOSSIER_TITLE}
         exportTitle={activeExportArtifact?.title ?? ''} exportMarkdown={artifactMarkdown} onClose={() => setDriveModalOpen(false)} onUploadFile={handleUploadSourceFile}
         onBuildProjectBackupJson={handleBuildProjectBackupJson} onRestoreProjectBackup={handleRestoreProjectBackup} onRequireModelSetup={handleRequireModelSetup} />
