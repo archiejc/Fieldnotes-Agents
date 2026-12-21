@@ -113,6 +113,7 @@ async function fetchWithTimeout(
 export async function getLocalVlmStatus(
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
   fetchFn?: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<LocalVlmStatus> {
   const sourceEnv = env ?? process.env;
   const rawUrl = sourceEnv.FIELDNOTES_LOCAL_VLM_URL;
@@ -125,10 +126,10 @@ export async function getLocalVlmStatus(
   const effectiveFetch = fetchFn ?? globalThis.fetch;
   const headers = buildAuthHeaders(apiKey);
   try {
-    let res = await fetchWithTimeout(effectiveFetch, `${baseUrl}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS);
+    let res = await fetchWithTimeout(effectiveFetch, `${baseUrl}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS, signal);
     let endpoint = baseUrl;
     if (res.status === 404 && appendedV1) {
-      const fb = await fetchWithTimeout(effectiveFetch, `${rawTrimmed}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS);
+      const fb = await fetchWithTimeout(effectiveFetch, `${rawTrimmed}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS, signal);
       if (fb.ok) {
         res = fb;
         endpoint = rawTrimmed;
@@ -177,14 +178,14 @@ export async function parsePdfWithLocalVlm(
   let modelId = sourceEnv.FIELDNOTES_LOCAL_VLM_MODEL?.trim() || '';
   if (!modelId) {
     throwIfLocalVlmAborted(signal);
-    const status = await getLocalVlmStatus(sourceEnv, effectiveFetch);
+    const status = await getLocalVlmStatus(sourceEnv, effectiveFetch, signal);
     throwIfLocalVlmAborted(signal);
     modelId = status.model || status.availableModels[0] || 'default';
   }
   const headers = buildAuthHeaders(apiKey, true);
 
   const res = await runVisionPdfPipeline({
-    input, ctx, startedAt, env: sourceEnv, keepFiles: false, allowPureJsFallback: opts?.allowPureJsFallback,
+    input, ctx, signal, startedAt, env: sourceEnv, keepFiles: false, allowPureJsFallback: opts?.allowPureJsFallback,
     maxPages: opts?.maxPages, dpi: opts?.dpi, forceRenderBackend: opts?.forceRenderBackend, concurrency, batchPages,
     provenance: 'local_vlm_openai', parserMode: 'local_vlm_openai', accelerator: 'local_vlm_openai',
     emitStepMessage: 'Rasterizing PDF pages for Local VLM vision extraction',

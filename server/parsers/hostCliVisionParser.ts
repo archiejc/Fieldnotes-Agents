@@ -212,7 +212,7 @@ export async function parsePdfWithHostCliVision(
   };
 
   const res = await runVisionPdfPipeline({
-    input, ctx, startedAt, env: sourceEnv, keepFiles: true, allowPureJsFallback: opts?.allowPureJsFallback,
+    input, ctx, signal, startedAt, env: sourceEnv, keepFiles: true, allowPureJsFallback: opts?.allowPureJsFallback,
     maxPages: opts?.maxPages, dpi: opts?.dpi, forceRenderBackend: opts?.forceRenderBackend, concurrency, batchPages,
     provenance: 'host_cli_vision', parserMode: 'host_cli_vision', accelerator: `host_cli_vision:${chosen.id}`,
     emitStepMessage: `Rasterizing PDF pages for ${chosen.id} (${chosen.protocol}) vision`,

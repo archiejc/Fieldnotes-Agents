@@ -261,6 +261,7 @@ export function parseVisionExtractionToBlocks(
 export interface VisionPdfPipelineConfig {
   input: Pick<ModalityParseInput, 'buffer' | 'filename' | 'title' | 'localPath'>;
   ctx?: Partial<ModalityParserContext>;
+  signal?: AbortSignal;
   startedAt: number; env: NodeJS.ProcessEnv | Record<string, string | undefined>; keepFiles: boolean;
   allowPureJsFallback?: boolean; maxPages?: number; dpi?: number; forceRenderBackend?: PdfRenderBackend;
   concurrency: number; batchPages: number; provenance: string; parserMode: string; accelerator: string;
@@ -278,12 +279,18 @@ export async function runVisionPdfPipeline(
   | { ok: true; blocks: PPStructureLayoutBlock[]; numPages: number; elapsedMs: number; renderBackend: PdfRenderBackend }
   | { ok: false; reason: string; elapsedMs: number }
 > {
+  const signal = cfg.signal ?? cfg.ctx?.signal;
+  const checkCancelled = () => {
+    if (signal?.aborted) throw new DOMException('PDF extraction cancelled.', 'AbortError');
+  };
+  checkCancelled();
   let pdfBuffer = cfg.input.buffer;
   if ((!pdfBuffer || pdfBuffer.byteLength === 0) && cfg.input.localPath) {
     const fs = await import('node:fs/promises');
     try {
-      pdfBuffer = await fs.readFile(cfg.input.localPath);
+      pdfBuffer = await fs.readFile(cfg.input.localPath, { signal });
     } catch (err) {
+      checkCancelled();
       return { ok: false, reason: `Failed to read PDF file: ${err instanceof Error ? err.message : String(err)}`, elapsedMs: Math.max(1, Date.now() - cfg.startedAt) };
     }
   }
@@ -295,6 +302,7 @@ export async function runVisionPdfPipeline(
   let rendered: Awaited<ReturnType<typeof renderPdfPagesToPng>>;
   try {
     rendered = await renderPdfPagesToPng(pdfBuffer, {
+      signal,
       maxPages: cfg.maxPages,
       dpi: cfg.dpi,
       env: cfg.env,
@@ -302,10 +310,12 @@ export async function runVisionPdfPipeline(
       forceBackend: cfg.forceRenderBackend,
     });
   } catch (err) {
+    checkCancelled();
     return { ok: false, reason: `PDF rasterization failed: ${err instanceof Error ? err.message : String(err)}`, elapsedMs: Math.max(1, Date.now() - cfg.startedAt) };
   }
 
   try {
+    checkCancelled();
     if (rendered.backend === 'pure_js_fallback' && !cfg.allowPureJsFallback) {
       return { ok: false, reason: cfg.noNativeRasterizerError, elapsedMs: Math.max(1, Date.now() - cfg.startedAt) };
     }
@@ -317,6 +327,7 @@ export async function runVisionPdfPipeline(
     const meta = { provenance: cfg.provenance, parserMode: cfg.parserMode, accelerator: cfg.accelerator };
 
     const outcomes = await runWithConcurrency(batches, cfg.concurrency, async (batch) => {
+      checkCancelled();
       const pageNumbers = batch.map((p) => p.pageNo);
       const prompt = buildVisionPageExtractionPrompt({ filename, pageNumbers, totalPages: rendered.totalPages });
       try {
@@ -330,6 +341,7 @@ export async function runVisionPdfPipeline(
       }
     });
 
+    checkCancelled();
     const elapsedMs = Math.max(1, Date.now() - cfg.startedAt);
     const allBlocks: PPStructureLayoutBlock[] = [];
     const errors: string[] = [];
