@@ -1378,6 +1378,9 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       ['把《访谈》这份资料删掉', '恢复《访谈》', 'SRC-INT'],
       ['delete source SRC-01', 'restore source SRC-01', 'SRC-01'],
       ['删除初稿', '撤销删除', 'SRC-DRAFT'],
+      ['删除现场主记录', '恢复现场主记录', 'SRC-01'],
+      ['删除这份 SRC-01', '恢复 SRC-01', 'SRC-01'],
+      ['删除《访谈》这资料', '恢复《访谈》', 'SRC-INT'],
       ['删除《采访的记录》', '撤销删除', 'SRC-REC'],
     ];
     for (const [delPrompt, resPrompt, expectedId] of roundTrips) {

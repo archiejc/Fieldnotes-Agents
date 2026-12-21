@@ -398,7 +398,7 @@ export function detectStage03GovernanceAdjudicationIntent(prompt: string, stage:
 }
 
 const ALL_QUOTED_AND_BOOK_TITLE_RE =
-  /《[^《》\n]*》|「[^「」\n]*」|『[^『』\n]*』|"[^"\n]*"|\u201c[^\u201c\u201d\n]*\u201d/g;
+  /《[^《》\n]*》|「[^「」\n]*」|『[^『』\n]*』|'[^'\n]*'|"[^"\n]*"|\u201c[^\u201c\u201d\n]*\u201d/g;
 const stripAllQuotedAndBookTitles = (raw: string): string =>
   (raw || '').replace(ALL_QUOTED_AND_BOOK_TITLE_RE, ' ');
 
@@ -406,10 +406,6 @@ const GRAPH_TARGET_EXCLUDE_RE =
   /(?:节点|实体|连线|关系|三元组|假设|张力|虚线|实线|图谱|\bnodes?\b|\bentities\b|\bentity\b|\bedges?\b|\blinks?\b|\brelations?\b|\btriples?\b|\bREL-\d+|\bTR-\d+|\bgraph\b)/i;
 const SLICE_OR_FILTER_EXCLUDE_RE =
   /(?:切片|筛选|过滤|\bslices?\b|\bcurate\b|\bfilters?\b)/i;
-const NON_SOURCE_NOUN_EXCLUDE_RE =
-  /(?:报告|简报|备忘录|章节|项目|课题|透镜|本体|\breport\b|\bsection\b|\bproject\b|\blens(?:es)?\b|\bontology\b)/i;
-const SUB_SOURCE_DELETE_EXCLUDE_RE =
-  /(?:第\s*[0-9一二三四五六七八九十两]+\s*[页段行句字词图表列条项]|最后一[页段行句字词图表列条项]|首[页段行]|[这那每一]个?[页段行句字词图表列]|的[页段行句字词图表列]|多[余重]复?的?[页段行句字词图表列]|重复的?[页段行句字词图表列]|(?<![资料材料文件文档])(?:删除|删掉|删了|删去|移除|清理)\s*(?:所有|全部|重复的?)?\s*(?:页|段|行|句|字|词|图|表|边)(?=$|[\s，,。！？!?])|页|段落|空行|换行|重复行|重复段|句子|字词|词语|字符|汉字|单词|文字|插图|图表|图片|附图|表格|表头|单元格|切片|摘录|片段|节点|实体|边|连线|关系|三元组|姓名|人名|名字|字段|记录|敏感信息|隐私|手机号|邮箱|身份证|里的|中的|里面的|当中的|之中的|\b(?:pages?|paragraphs?|paras?|lines?|blank\s+lines?|empty\s+lines?|rows?|sentences?|words?|characters?|chars?|tokens?|letters?|figures?|figs?|charts?|diagrams?|images?|tables?|columns?|cells?|slices?|excerpts?|segments?|snippets?|passages?|nodes?|entities|entity|edges?|links?|relations?|triples?|names?|fields?|records?|pii|emails?|phones?)\b|\b(?:of|from|in|inside|within)\s+(?:SRC-[A-Za-z0-9_-]+|the\s+source|this\s+source|that\s+source)\b)/i;
 const NON_SOURCE_RESTORE_EXCLUDE_RE =
   /(?:默认|视图|设置|筛选|过滤|状态|界面|主题|布局|全部|所有|\bdefault\b|\bview\b|\bsettings?\b|\bfilters?\b|\blayout\b|\btheme\b|\ball\b)/i;
 const DUP_CHECK_NEGATED_RE =
@@ -484,7 +480,7 @@ const BARE_GENERIC_TARGET_RE =
   /^(?:(?:这|那|该|此)(?:份|篇|个)?|它|资料|材料|文件|素材|文档|来源|(?:全部|所有)(?:资料|材料|文件|素材|文档|来源)?|重复.*|source|file|material|document|this|that|it|one|all(?:\s+(?:sources?|files?|materials?|documents?))?|everything|duplicates?.*)$/i;
 
 const ZH_DEMO_SOURCE_NOUN_TAIL_RE = /\s*(?:这|那|该|此)(?:份|篇|个)\s*(?:资料|材料|文件|素材|文档|来源)$/;
-const ZH_BARE_SOURCE_NOUN_TAIL_RE = /\s*(?:资料|材料|文件|素材|文档|来源)$/;
+const ZH_BARE_SOURCE_NOUN_TAIL_RE = /\s*(?:这|那)?(?:份|篇|个)?(?:资料|材料|文件|素材|文档|来源)$/;
 const EN_SOURCE_NOUN_TAIL_RE = /\s+(?:source|file|material|document)$/i;
 
 function matchCompleteQuotePair(raw: string): string | null {
@@ -521,10 +517,16 @@ function stripOptionalSourceNounSuffix(cand: string, lang: 'zh' | 'en'): string 
   return s;
 }
 
+// Keep explicit graph/view/curation commands in their own routes. A word in
+// the middle of a source title does not by itself identify another command.
+const WORKSPACE_COMMAND_TARGET = /^(?:(?:节点|边|实体|连线|关系|三元组|切片|筛选|过滤)(?:\s+.*)?|(?:全部|所有|视频|音频|图片|文本)?切片|默认视图|(?:all |audio |video |image |text )?(?:nodes?|edges?|entities|entity|relations?|triples?|slices?|filters?|default view)(?:\s+.*)?)$/i;
+
 function parseStrictSourceTarget(
   rawTarget: string,
 ): { targetMode: SourceTargetMode; targetValue: string; quoted: boolean } | null {
-  const raw = (rawTarget || '').trim();
+  const raw = (rawTarget || '').trim().replace(
+    /^(?:这|那|该|此)(?:份|篇|个)?\s*(?=SRC-|[《「『"'“])|^(?:份|篇|个)\s*(?=SRC-|[《「『"'“])/i, '',
+  );
   if (!raw) return null;
 
   // Priority 1: Complete matched quote pair spanning ^...$ (even 《SRC-02》 is ALWAYS title mode).
@@ -547,10 +549,8 @@ function parseStrictSourceTarget(
     ANY_SRC_ID_TOKEN_RE.test(raw) ||
     UNQUOTED_ZH_REJECT_RE.test(raw) ||
     UNQUOTED_EN_REJECT_RE.test(raw) ||
-    BARE_GENERIC_TARGET_RE.test(raw) ||
-    GRAPH_TARGET_EXCLUDE_RE.test(raw) ||
-    SLICE_OR_FILTER_EXCLUDE_RE.test(raw) ||
-    NON_SOURCE_NOUN_EXCLUDE_RE.test(raw)
+    WORKSPACE_COMMAND_TARGET.test(raw) ||
+    BARE_GENERIC_TARGET_RE.test(raw)
   ) {
     return null;
   }
@@ -629,7 +629,7 @@ export function detectStage01SourceLifecycleIntent(
       : { kind: 'restore_source', targetMode: null, targetValue: null, sourceIdHint: null, targetHint: null };
   }
 
-  if (!SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) && !GRAPH_TARGET_EXCLUDE_RE.test(unquoted)) {
+  {
     const zhRestoreBa = norm.match(ZH_RESTORE_BA_RE);
     const zhRestoreDir = zhRestoreBa ? null : norm.match(ZH_RESTORE_DIRECT_RE);
     const enRestore = zhRestoreBa || zhRestoreDir ? null : norm.match(EN_RESTORE_RE);
@@ -639,9 +639,6 @@ export function detectStage01SourceLifecycleIntent(
       const stripped = stripOptionalSourceNounSuffix(rawCand, lang);
       const parsed = parseStrictSourceTarget(stripped);
       if (!parsed) return null;
-      if (parsed.targetMode === 'title' && !parsed.quoted && NON_SOURCE_RESTORE_EXCLUDE_RE.test(parsed.targetValue)) {
-        return null;
-      }
       return blockedWrite
         ? null
         : {
@@ -654,16 +651,8 @@ export function detectStage01SourceLifecycleIntent(
     }
   }
 
-  // 4. Delete single source (strict whitelist ^...$ ONLY).
-  if (
-    DUPLICATE_DELETE_STEM_RE.test(unquoted) ||
-    GRAPH_TARGET_EXCLUDE_RE.test(unquoted) ||
-    SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) ||
-    NON_SOURCE_NOUN_EXCLUDE_RE.test(unquoted) ||
-    SUB_SOURCE_DELETE_EXCLUDE_RE.test(unquoted)
-  ) {
-    return null;
-  }
+  // A qualified duplicate command must not become a single-title deletion.
+  if (DUPLICATE_DELETE_STEM_RE.test(unquoted)) return null;
 
   if (
     ZH_BARE_EMPTY_DELETE_PATTERNS.some((re) => re.test(norm)) ||
