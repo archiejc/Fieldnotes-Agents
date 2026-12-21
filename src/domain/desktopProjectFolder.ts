@@ -1,3 +1,14 @@
+import type { StudioState } from './workspace';
+
+type FolderFields = Pick<StudioState, 'projectId' | 'workspaceDir' | 'workspaceDirStatus'>;
+
+// Lens, graph and agent responses can omit desktop-only fields.
+export function retainProjectFolder<T extends FolderFields>(prev: FolderFields, next: T): T {
+  if (!prev.projectId || next.projectId !== prev.projectId ||
+      next.workspaceDir !== undefined || next.workspaceDirStatus !== undefined) return next;
+  return { ...next, workspaceDir: prev.workspaceDir, workspaceDirStatus: prev.workspaceDirStatus };
+}
+
 export interface DesktopProjectFolderSelectOptions {
   defaultPath?: string;
   title?: string;

@@ -9,6 +9,7 @@ import type {
   WorkspaceDirScanImportResponse,
 } from '../../domain/apiTypes';
 import {
+  retainProjectFolder,
   formatShortFolderName,
   getDesktopProjectFolderBridge,
   isDesktopProjectFolderAvailable,
@@ -480,4 +481,14 @@ describe('hq23 — Project Workspace Dir Mirror UI & Desktop Gating', () => {
     );
     assert.doesNotMatch(scanModalSrc, /\brounded-full\b/, 'WorkspaceDirScanModal must not use rounded-full');
   });
+});
+
+it('keeps the current folder across partial workspace updates but respects unlink and project changes', () => {
+  const prev = { projectId: 'a', workspaceDir: '/study', workspaceDirStatus: {
+    state: 'connected' as const, accessible: true, writable: true, path: '/study', lastSyncedAt: null,
+  } };
+  assert.deepEqual(retainProjectFolder(prev, { projectId: 'a' }), prev);
+  const unlinked = { projectId: 'a', workspaceDir: null };
+  assert.deepEqual(retainProjectFolder(prev, unlinked), unlinked);
+  assert.deepEqual(retainProjectFolder(prev, { projectId: 'b' }), { projectId: 'b' });
 });

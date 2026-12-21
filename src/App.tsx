@@ -49,7 +49,7 @@ import { PluginConnectModal, type UnifiedConnectMode } from './components/Plugin
 import { SidekickModelSetupCard, type SetupChannelTab } from './components/SidekickModelSetupCard';
 import { DesktopUpdateModal } from './components/DesktopUpdateModal';
 import { DesktopUpdaterProvider } from './domain/desktopUpdater';
-import { formatShortFolderName, getDesktopProjectFolderBridge, isWorkspaceDirDisconnected } from './domain/desktopProjectFolder';
+import { retainProjectFolder, formatShortFolderName, getDesktopProjectFolderBridge, isWorkspaceDirDisconnected } from './domain/desktopProjectFolder';
 import { WorkspaceDirScanModal } from './components/WorkspaceDirScanModal';
 import { useCloudAuth } from './auth/CloudAuthContext';
 import { getDriveAuthSnapshot, initDriveAuth } from './lib/googleDriveAuth';
@@ -168,7 +168,7 @@ function normalizeWorkspaceMessages(ws: StudioState, prevSeq = 0): StudioState {
 }
 
 function mergeWorkspacePreservingUi(prev: StudioState, incoming: StudioState, stage = prev.stage): StudioState {
-  const normalized = normalizeWorkspaceMessages(incoming, prev.seq);
+  const normalized = normalizeWorkspaceMessages(retainProjectFolder(prev, incoming), prev.seq);
   const hasNew = normalized.slices.length > prev.slices.length || normalized.sources.length > prev.sources.length;
   const slices = hasNew
     ? reconcileSlicesAfterLiveUpdate(normalized.slices, normalized.sources, {
@@ -189,7 +189,7 @@ function mergeWorkspacePreservingUi(prev: StudioState, incoming: StudioState, st
 }
 
 function mergeWorkspaceWithFinalMessage(prev: StudioState, incoming: StudioState, finalMessage: AgentMessage): StudioState {
-  const base = normalizeWorkspaceMessages(incoming, prev.seq);
+  const base = normalizeWorkspaceMessages(retainProjectFolder(prev, incoming), prev.seq);
   const enriched = enrichMessageArtifactMarkdown(base, finalMessage);
   const agentMessages = base.agentMessages.some((m) => m.id === enriched.id)
     ? base.agentMessages.map((m) => (m.id === enriched.id ? enriched : m))
@@ -608,7 +608,7 @@ export default function App() {
     const base = normalizeWorkspaceMessages(workspace, state.seq);
     const nextWs = resetScope ? resetSourcesScope(base, highlightedSliceId) : { ...base, stage: 'sources' as StageId, highlightedSliceId };
     setState((prev) => ({
-      ...nextWs,
+      ...retainProjectFolder(prev, nextWs),
       seq: computeMonotonicSeq(prev.seq, nextWs.seq, nextWs.agentMessages),
       sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
       sourceFilterId: resetScope ? null : prev.sourceFilterId,
