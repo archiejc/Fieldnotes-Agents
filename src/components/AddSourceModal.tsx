@@ -584,11 +584,11 @@ export function AddSourceModal({
     }
   };
 
-  const footer = (btn: React.ReactNode, cancelOff = false) => (
+  const footer = (btn: React.ReactNode, cancelOff = false, stop?: React.ReactNode) => (
     <>
       {error && <p role="alert" className="text-[12.5px] text-[var(--danger-text)]">{error}</p>}
       <div className="flex justify-end gap-2 pt-1">
-        <button type="button" disabled={cancelOff} onClick={handleExplicitClose} className={C_CANCEL}>{t('取消', 'Cancel')}</button>
+        {stop ?? <button type="button" disabled={cancelOff} onClick={handleExplicitClose} className={C_CANCEL}>{t('取消', 'Cancel')}</button>}
         {btn}
       </div>
     </>
@@ -1063,7 +1063,6 @@ export function AddSourceModal({
                   : t('阶段 01 · 正在提取锚点、主题聚类与证据边界…', 'Stage 01 · Extracting anchors, themes, and evidence boundaries…')}
               </span>
             </div>
-            {uploading && stopImportButton}
           </div>
           <p className="text-[11.5px] text-[var(--ink-secondary)] pl-6">
             {t('先整理后建构：当前仅提取阶段 01 摘录，不触发本体框架或知识图谱综合。', 'Curate first, structure second: only Stage 01 excerpts are extracted now; Ontology and Graph synthesis are not triggered.')}
@@ -1077,6 +1076,7 @@ export function AddSourceModal({
           <span>{primaryLabel}</span>
         </button>,
         slicing,
+        uploading ? stopImportButton : undefined,
       )}
     </form>
   );
