@@ -3,11 +3,21 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  safeStorage,
+  shell,
+} = require('electron');
 const {
   buildSecureWebPreferences,
   evaluateDesktopNavigation,
 } = require('./securityPolicy.cjs');
+const { createDesktopUpdater, normalizeVersionString } = require('./updater.cjs');
 const { resolveMainWindowIconPath } = require('./windowIcon.cjs');
 
 const LIGHT_WINDOW_BG = '#FFFFFF';
@@ -15,9 +25,12 @@ const DARK_WINDOW_BG = '#0F1115';
 const VALID_THEME_SOURCES = new Set(['light', 'dark', 'system']);
 const UI_PREFERENCES_FILENAME = 'ui-preferences.json';
 const SHOW_FALLBACK_TIMEOUT_MS = 1500;
+const UPDATER_STATE_CHANGED_CHANNEL = 'fieldnotes:updater:state-changed';
 
 let mainWindow = null;
 let backendController = null;
+let updaterController = null;
+let shutdownPromise = null;
 let isShuttingDown = false;
 let persistedThemeMode = 'system';
 
@@ -25,25 +38,55 @@ function normalizeThemeMode(mode) {
   return VALID_THEME_SOURCES.has(mode) ? mode : 'system';
 }
 
+function normalizeDismissedVersion(version) {
+  return normalizeVersionString(version);
+}
+
 function getUiPreferencesPath() {
   return path.join(app.getPath('userData'), UI_PREFERENCES_FILENAME);
 }
 
-function readPersistedThemeModeSync() {
+function readRawUiPreferencesObjectSync() {
   try {
     const raw = fs.readFileSync(getUiPreferencesPath(), 'utf8');
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      return normalizeThemeMode(parsed.themeMode);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed;
     }
   } catch {
-    // Missing or malformed ui-preferences.json defaults safely to 'system'
+    // Missing or malformed ui-preferences.json defaults safely
   }
-  return 'system';
+  return {};
 }
 
-function writePersistedThemeModeSync(mode) {
-  const normalized = normalizeThemeMode(mode);
+function readUiPreferencesSync() {
+  const parsed = readRawUiPreferencesObjectSync();
+  return {
+    ...parsed,
+    themeMode: normalizeThemeMode(parsed.themeMode),
+    dismissedVersion: normalizeDismissedVersion(parsed.dismissedVersion),
+  };
+}
+
+function writeUiPreferencesPatchSync(patch) {
+  const existing = readRawUiPreferencesObjectSync();
+  const next = { ...existing };
+
+  if (patch && typeof patch === 'object') {
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === 'themeMode') {
+        next.themeMode = normalizeThemeMode(value);
+      } else if (key === 'dismissedVersion') {
+        next.dismissedVersion = normalizeDismissedVersion(value);
+      } else if (value !== undefined) {
+        next[key] = value;
+      }
+    }
+  }
+
+  next.themeMode = normalizeThemeMode(next.themeMode);
+  next.dismissedVersion = normalizeDismissedVersion(next.dismissedVersion);
+
   const prefsPath = getUiPreferencesPath();
   const dir = path.dirname(prefsPath);
   const tmpPath = `${prefsPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -51,7 +94,7 @@ function writePersistedThemeModeSync(mode) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(
       tmpPath,
-      `${JSON.stringify({ themeMode: normalized }, null, 2)}\n`,
+      `${JSON.stringify(next, null, 2)}\n`,
       { encoding: 'utf8', mode: 0o600 },
     );
     fs.chmodSync(tmpPath, 0o600);
@@ -66,7 +109,125 @@ function writePersistedThemeModeSync(mode) {
       // Ignore temporary file cleanup errors
     }
   }
+  return next;
+}
+
+function readPersistedThemeModeSync() {
+  return readUiPreferencesSync().themeMode;
+}
+
+function writePersistedThemeModeSync(mode) {
+  const normalized = normalizeThemeMode(mode);
+  writeUiPreferencesPatchSync({ themeMode: normalized });
   return normalized;
+}
+
+function readPersistedDismissedVersionSync() {
+  return readUiPreferencesSync().dismissedVersion;
+}
+
+function writePersistedDismissedVersionSync(version) {
+  const normalized = normalizeDismissedVersion(version);
+  writeUiPreferencesPatchSync({ dismissedVersion: normalized });
+  return normalized;
+}
+
+function getAppVersionSafe() {
+  try {
+    if (typeof app.getVersion === 'function') {
+      const v = app.getVersion();
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+  } catch {
+    // Ignore version lookup failures under minimal test mocks
+  }
+  return '0.0.0';
+}
+
+function getAppNameSafe() {
+  try {
+    if (typeof app.name === 'string' && app.name.trim()) {
+      return app.name.trim();
+    }
+  } catch {
+    // Ignore app.name lookup failures under minimal test mocks
+  }
+  return 'FieldNotes';
+}
+
+function getAppLocaleSafe() {
+  try {
+    if (typeof app.getLocale === 'function') {
+      const loc = app.getLocale();
+      if (typeof loc === 'string' && loc.trim()) return loc.trim();
+    }
+  } catch {
+    // Ignore locale lookup failures under minimal test mocks
+  }
+  return 'en-US';
+}
+
+function isZhLocale(locale) {
+  return typeof locale === 'string' && locale.toLowerCase().startsWith('zh');
+}
+
+function broadcastUpdaterState(state) {
+  if (!BrowserWindow || typeof BrowserWindow.getAllWindows !== 'function') {
+    return;
+  }
+  let windows = [];
+  try {
+    windows = BrowserWindow.getAllWindows();
+  } catch {
+    return;
+  }
+  for (const win of windows) {
+    if (
+      win &&
+      !win.isDestroyed() &&
+      win.webContents &&
+      typeof win.webContents.send === 'function' &&
+      !(typeof win.webContents.isDestroyed === 'function' && win.webContents.isDestroyed())
+    ) {
+      win.webContents.send(UPDATER_STATE_CHANGED_CHANNEL, state);
+    }
+  }
+}
+
+function stopBackendBeforeQuit() {
+  if (shutdownPromise) {
+    return shutdownPromise;
+  }
+  const ctrl = backendController;
+  // Keep before-quit guarded until PGlite has finished flushing.
+  shutdownPromise = Promise.resolve()
+    .then(() => ctrl?.stop())
+    .then(() => {
+      isShuttingDown = true;
+      backendController = null;
+      updaterController?.dispose();
+    })
+    .catch((error) => {
+      shutdownPromise = null;
+      throw error;
+    });
+  return shutdownPromise;
+}
+
+function getOrCreateUpdaterController() {
+  if (updaterController) {
+    return updaterController;
+  }
+  updaterController = createDesktopUpdater({
+    currentVersion: getAppVersionSafe(),
+    isPackaged: Boolean(app.isPackaged),
+    shell,
+    readDismissedVersion: readPersistedDismissedVersionSync,
+    writeDismissedVersion: writePersistedDismissedVersionSync,
+    onStateChange: broadcastUpdaterState,
+    stopBackendBeforeQuit,
+  });
+  return updaterController;
 }
 
 function resolveIsDarkTheme(mode = persistedThemeMode) {
@@ -91,11 +252,171 @@ function focusMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore();
+  if (mainWindow.isMinimized?.()) {
+    mainWindow.restore?.();
   }
-  mainWindow.show();
-  mainWindow.focus();
+  mainWindow.show?.();
+  mainWindow.focus?.();
+}
+
+function buildApplicationMenuTemplate({
+  appName = 'FieldNotes',
+  platform = process.platform,
+  locale = 'en-US',
+  onCheckForUpdates,
+} = {}) {
+  const resolvedAppName =
+    typeof appName === 'string' && appName.trim() ? appName.trim() : 'FieldNotes';
+  const checkLabel = isZhLocale(locale) ? '检查更新…' : 'Check for Updates…';
+  const checkForUpdatesItem = {
+    label: checkLabel,
+    click: () => {
+      if (typeof onCheckForUpdates === 'function') {
+        onCheckForUpdates();
+      }
+    },
+  };
+
+  if (platform === 'darwin') {
+    return [
+      {
+        label: resolvedAppName,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          checkForUpdatesItem,
+          { type: 'separator' },
+          { role: 'services' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
+      {
+        label: 'File',
+        submenu: [{ role: 'close' }],
+      },
+      {
+        label: 'Edit',
+        submenu: [
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'pasteAndMatchStyle' },
+          { role: 'delete' },
+          { type: 'separator' },
+          { role: 'selectAll' },
+        ],
+      },
+      {
+        label: 'View',
+        submenu: [
+          { role: 'reload' },
+          { role: 'forceReload' },
+          { role: 'toggleDevTools' },
+          { type: 'separator' },
+          { role: 'resetZoom' },
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { type: 'separator' },
+          { role: 'togglefullscreen' },
+        ],
+      },
+      {
+        label: 'Window',
+        submenu: [
+          { role: 'minimize' },
+          { role: 'zoom' },
+          { type: 'separator' },
+          { role: 'front' },
+          { type: 'separator' },
+          { role: 'close' },
+        ],
+      },
+    ];
+  }
+
+  return [
+    {
+      label: 'File',
+      submenu: [{ role: 'quit' }],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'delete' },
+        { type: 'separator' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'close' },
+      ],
+    },
+    {
+      label: 'Help',
+      submenu: [checkForUpdatesItem],
+    },
+  ];
+}
+
+function handleMenuCheckForUpdates() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    focusMainWindow();
+  } else if (backendController) {
+    mainWindow = createMainWindow(backendController.getOrigin());
+  }
+  return getOrCreateUpdaterController().requestMenuCheck();
+}
+
+function installApplicationMenu() {
+  if (
+    !Menu ||
+    typeof Menu.buildFromTemplate !== 'function' ||
+    typeof Menu.setApplicationMenu !== 'function'
+  ) {
+    return null;
+  }
+  const template = buildApplicationMenuTemplate({
+    appName: getAppNameSafe(),
+    platform: process.platform,
+    locale: getAppLocaleSafe(),
+    onCheckForUpdates: () => {
+      void handleMenuCheckForUpdates();
+    },
+  });
+  const menu = Menu.buildFromTemplate(template);
+  Menu.setApplicationMenu(menu);
+  return menu;
 }
 
 function createGoogleDriveSecretProtector() {
@@ -285,6 +606,8 @@ async function bootDesktopApp() {
   });
 
   mainWindow = createMainWindow(backendController.getOrigin());
+  installApplicationMenu();
+  getOrCreateUpdaterController().start();
 }
 
 if (gotLock) {
@@ -305,6 +628,30 @@ if (gotLock) {
       themeSource: nativeTheme.themeSource,
       shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
     };
+  });
+
+  ipcMain.handle('fieldnotes:updater:get-state', () => {
+    return getOrCreateUpdaterController().getState();
+  });
+
+  ipcMain.handle('fieldnotes:updater:check', () => {
+    return getOrCreateUpdaterController().checkForUpdates({ manual: true });
+  });
+
+  ipcMain.handle('fieldnotes:updater:download', () => {
+    return getOrCreateUpdaterController().downloadUpdate();
+  });
+
+  ipcMain.handle('fieldnotes:updater:quit-and-install', () => {
+    return getOrCreateUpdaterController().quitAndInstall();
+  });
+
+  ipcMain.handle('fieldnotes:updater:dismiss-version', (_event, version) => {
+    return getOrCreateUpdaterController().dismissVersion(version);
+  });
+
+  ipcMain.handle('fieldnotes:updater:open-release-page', (_event, url) => {
+    return getOrCreateUpdaterController().openReleasePage(url);
   });
 
   nativeTheme.on('updated', () => {
@@ -339,15 +686,10 @@ if (gotLock) {
       return;
     }
     event.preventDefault();
-    isShuttingDown = true;
-    const ctrl = backendController;
-    backendController = null;
-    void ctrl
-      .stop()
-      .catch(() => undefined)
-      .finally(() => {
-        app.quit();
-      });
+    if (shutdownPromise) return;
+    void stopBackendBeforeQuit().then(() => app.quit()).catch(() => {
+      process.stderr.write('[fieldnotes-desktop] Backend shutdown failed. Quit cancelled.\n');
+    });
   });
 }
 
@@ -356,11 +698,22 @@ module.exports = {
   DARK_WINDOW_BG,
   UI_PREFERENCES_FILENAME,
   SHOW_FALLBACK_TIMEOUT_MS,
+  UPDATER_STATE_CHANGED_CHANNEL,
   normalizeThemeMode,
+  normalizeDismissedVersion,
   getUiPreferencesPath,
+  readUiPreferencesSync,
+  writeUiPreferencesPatchSync,
   readPersistedThemeModeSync,
   writePersistedThemeModeSync,
+  readPersistedDismissedVersionSync,
+  writePersistedDismissedVersionSync,
   resolveIsDarkTheme,
   resolveWindowBackgroundColor,
+  buildApplicationMenuTemplate,
+  installApplicationMenu,
+  handleMenuCheckForUpdates,
+  stopBackendBeforeQuit,
+  getOrCreateUpdaterController,
   createMainWindow,
 };

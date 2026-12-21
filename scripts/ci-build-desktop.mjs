@@ -209,6 +209,7 @@ export function planDesktopBuild({
       args.push(
         '--mac',
         'dmg',
+        'zip',
         `--${arch}`,
         '--publish',
         'never',
@@ -227,6 +228,7 @@ export function planDesktopBuild({
       args.push(
         '--mac',
         'dmg',
+        'zip',
         `--${arch}`,
         '--publish',
         'never',
@@ -244,6 +246,7 @@ export function planDesktopBuild({
       args.push(
         '--mac',
         'dmg',
+        'zip',
         `--${arch}`,
         '--publish',
         'never',
@@ -358,37 +361,125 @@ export function ensureTargetDarwinCanvasPackage({
   }
 }
 
+function inferMacArchFromFilenames(fileNames) {
+  let hasArm64 = false;
+  let hasX64 = false;
+  for (const name of fileNames) {
+    if (/(?:^|[-_.])arm64(?:[-_.]|$)/i.test(name)) {
+      hasArm64 = true;
+    }
+    if (/(?:^|[-_.])x64(?:[-_.]|$)/i.test(name)) {
+      hasX64 = true;
+    }
+  }
+  if (hasArm64 && !hasX64) {
+    return 'arm64';
+  }
+  if (hasX64 && !hasArm64) {
+    return 'x64';
+  }
+  return null;
+}
+
 export function stageDesktopArtifacts({
   releaseDir = path.join(ROOT_DIR, 'release'),
   stageDir,
   platform,
+  arch,
 }) {
   if (!stageDir) {
     throw new Error('stageDir is required.');
   }
-  const ext = platform === 'mac' ? '.dmg' : platform === 'win' ? '.exe' : '';
-  if (!ext) {
+  if (platform !== 'mac' && platform !== 'win') {
     throw new Error(`Unsupported platform "${String(platform)}" for staging.`);
+  }
+  if (arch !== undefined && arch !== '' && arch !== 'arm64' && arch !== 'x64') {
+    throw new Error(
+      `Unsupported desktop build architecture "${String(arch)}" for staging. Expected "arm64" or "x64".`,
+    );
   }
   if (!fs.existsSync(releaseDir)) {
     throw new Error(`Release output directory does not exist: ${releaseDir}`);
   }
 
-  const matches = fs
+  const fileNames = fs
     .readdirSync(releaseDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(ext))
+    .filter((entry) => entry.isFile())
     .map((entry) => entry.name)
     .sort();
 
-  if (matches.length === 0) {
-    throw new Error(`No ${ext} desktop installer artifacts found in ${releaseDir}`);
+  const copyPlan = [];
+
+  if (platform === 'mac') {
+    const dmgFiles = fileNames.filter((name) => name.toLowerCase().endsWith('.dmg'));
+    const dmgBlockmaps = fileNames.filter((name) =>
+      name.toLowerCase().endsWith('.dmg.blockmap'),
+    );
+    const zipFiles = fileNames.filter((name) => name.toLowerCase().endsWith('.zip'));
+    const zipBlockmaps = fileNames.filter((name) =>
+      name.toLowerCase().endsWith('.zip.blockmap'),
+    );
+    const latestMac = fileNames.find((name) => name === 'latest-mac.yml');
+
+    const missing = [];
+    if (dmgFiles.length === 0) missing.push('.dmg');
+    if (dmgBlockmaps.length === 0) missing.push('.dmg.blockmap');
+    if (zipFiles.length === 0) missing.push('.zip');
+    if (zipBlockmaps.length === 0) missing.push('.zip.blockmap');
+    if (!latestMac) missing.push('latest-mac.yml');
+
+    if (missing.length > 0) {
+      throw new Error(
+        `Missing required macOS release artifact(s) in ${releaseDir}: ${missing.join(', ')}`,
+      );
+    }
+
+    const artifactFiles = [
+      ...dmgFiles,
+      ...dmgBlockmaps,
+      ...zipFiles,
+      ...zipBlockmaps,
+    ];
+    for (const fileName of artifactFiles) {
+      copyPlan.push({ srcName: fileName, dstName: fileName });
+    }
+
+    const resolvedArch =
+      arch === 'arm64' || arch === 'x64'
+        ? arch
+        : inferMacArchFromFilenames([...zipFiles, ...dmgFiles]);
+    const metadataDstName = resolvedArch
+      ? `latest-mac-${resolvedArch}.yml`
+      : 'latest-mac.yml';
+    copyPlan.push({ srcName: latestMac, dstName: metadataDstName });
+  } else {
+    const exeFiles = fileNames.filter((name) => name.toLowerCase().endsWith('.exe'));
+    const exeBlockmaps = fileNames.filter((name) =>
+      name.toLowerCase().endsWith('.exe.blockmap'),
+    );
+    const latestWin = fileNames.find((name) => name === 'latest.yml');
+
+    const missing = [];
+    if (exeFiles.length === 0) missing.push('.exe');
+    if (exeBlockmaps.length === 0) missing.push('.exe.blockmap');
+    if (!latestWin) missing.push('latest.yml');
+
+    if (missing.length > 0) {
+      throw new Error(
+        `Missing required Windows release artifact(s) in ${releaseDir}: ${missing.join(', ')}`,
+      );
+    }
+
+    for (const fileName of [...exeFiles, ...exeBlockmaps, latestWin]) {
+      copyPlan.push({ srcName: fileName, dstName: fileName });
+    }
   }
 
   fs.mkdirSync(stageDir, { recursive: true });
   const copiedPaths = [];
-  for (const fileName of matches) {
-    const src = path.join(releaseDir, fileName);
-    const dst = path.join(stageDir, fileName);
+  for (const { srcName, dstName } of copyPlan) {
+    const src = path.join(releaseDir, srcName);
+    const dst = path.join(stageDir, dstName);
     fs.copyFileSync(src, dst);
     copiedPaths.push(dst);
   }
@@ -537,6 +628,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         releaseDir: path.join(ROOT_DIR, 'release'),
         stageDir: resolvedStageDir,
         platform: plan.platform,
+        arch: plan.arch,
       });
       process.stdout.write(
         `[ci-build-desktop] Staged ${copied.length} artifact(s) into ${resolvedStageDir}\n`,

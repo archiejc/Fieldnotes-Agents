@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const VALID_THEME_MODES = new Set(['light', 'dark', 'system']);
+const UPDATER_STATE_CHANGED_CHANNEL = 'fieldnotes:updater:state-changed';
 
 function readLiveThemeModeSync() {
   try {
@@ -12,6 +13,45 @@ function readLiveThemeModeSync() {
     return undefined;
   }
 }
+
+const updater = Object.freeze({
+  getState: () => ipcRenderer.invoke('fieldnotes:updater:get-state'),
+  checkForUpdates: () => ipcRenderer.invoke('fieldnotes:updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('fieldnotes:updater:download'),
+  quitAndInstall: () => ipcRenderer.invoke('fieldnotes:updater:quit-and-install'),
+  dismissVersion: (version) => {
+    if (version !== null && typeof version !== 'string') {
+      return Promise.reject(new Error('Invalid dismissed version argument.'));
+    }
+    return ipcRenderer.invoke('fieldnotes:updater:dismiss-version', version);
+  },
+  openReleasePage: (url) => {
+    if (url !== undefined && url !== null && typeof url !== 'string') {
+      return Promise.reject(new Error('Invalid release page URL argument.'));
+    }
+    return ipcRenderer.invoke('fieldnotes:updater:open-release-page', url);
+  },
+  onStateChange: (listener) => {
+    if (typeof listener !== 'function') {
+      throw new TypeError('Updater state change listener must be a function.');
+    }
+    if (typeof ipcRenderer.on !== 'function') {
+      return () => {};
+    }
+    let active = true;
+    const wrapped = (_event, state) => {
+      listener(state);
+    };
+    ipcRenderer.on(UPDATER_STATE_CHANGED_CHANNEL, wrapped);
+    return () => {
+      if (!active) return;
+      active = false;
+      if (typeof ipcRenderer.removeListener === 'function') {
+        ipcRenderer.removeListener(UPDATER_STATE_CHANGED_CHANNEL, wrapped);
+      }
+    };
+  },
+});
 
 contextBridge.exposeInMainWorld(
   'fieldnotesDesktop',
@@ -26,5 +66,6 @@ contextBridge.exposeInMainWorld(
       }
       return ipcRenderer.invoke('fieldnotes:set-theme-source', mode);
     },
+    updater,
   }),
 );

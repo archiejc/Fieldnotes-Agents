@@ -23,6 +23,7 @@ import {
   SIDEKICK_CLI_ORDER, getCliHarnessCompactLabel, getCliHarnessDisplayName,
   isSupportedSidekickCliId, useLocale,
 } from '../domain/i18n';
+import { clampPercent, formatVersionTag, useDesktopUpdater } from '../domain/desktopUpdater';
 import {
   CLS_BADGE_ACCENT, CLS_BADGE_ERR, CLS_BADGE_NEUTRAL, CLS_BADGE_OK,
   CLS_BTN_ACCENT_OUTLINE, CLS_BTN_DANGER, CLS_BTN_SECONDARY, CLS_CARD_OPT,
@@ -400,6 +401,7 @@ export function SidekickModelSetupCard({
   onDeleteProvider, onResetConfig, onUpdateBindings, onTestProvider, onOpenPluginConnect, onOpenPlugins, onClose,
 }: SidekickModelSetupCardProps) {
   const { locale } = useLocale();
+  const updater = useDesktopUpdater();
   const isEn = locale === 'en';
   const t = (en: string, zh: string) => (isEn ? en : zh);
   const providers = (modelStatus?.providers ?? []).filter((p) => (p.kind as string) !== 'gemini_cli');
@@ -2023,6 +2025,83 @@ export function SidekickModelSetupCard({
 
       {feedbackError && <SetupFeedbackBanner tone="error" testId="setup-feedback-error" text={feedbackError} />}
       {feedbackSuccess && <SetupFeedbackBanner tone="success" testId="setup-feedback-success" text={feedbackSuccess} />}
+
+      {updater.isAvailable && updater.state && (() => {
+        const uState = updater.state;
+        const currentTag = formatVersionTag(uState.currentVersion) || `v${uState.currentVersion}`;
+        const availTag = formatVersionTag(uState.availableVersion);
+        const hasActionableUpdate =
+          uState.status === 'available' ||
+          uState.status === 'downloading' ||
+          uState.status === 'downloaded';
+        const statusText = (() => {
+          switch (uState.status) {
+            case 'checking':
+              return t('Checking for updates…', '正在检查更新…');
+            case 'available':
+              return t(`Update available: ${availTag}`, `发现新版本：${availTag}`);
+            case 'downloading':
+              return t(
+                `Downloading ${availTag} (${clampPercent(uState.progress?.percent ?? 0)}%)`,
+                `正在下载 ${availTag}（${clampPercent(uState.progress?.percent ?? 0)}%）`,
+              );
+            case 'downloaded':
+              return t(
+                `Ready to install ${availTag}`,
+                `${availTag} 已下载完成，重启即可安装`,
+              );
+            case 'not-available':
+              return t('Up to date', '已是最新版本');
+            case 'unsupported':
+              return t('Auto-update unavailable in this build', '当前构建不支持自动更新');
+            case 'error':
+              return t('Update check failed', '检查更新失败');
+            default:
+              return t('Desktop app ready', '桌面端就绪');
+          }
+        })();
+        return (
+          <div
+            data-testid="desktop-updater-settings-footer"
+            className="border-t border-[var(--border-subtle)] pt-3 flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] min-w-0">
+              <span className="font-semibold text-[var(--ink)] tabular-nums">FieldNotes {currentTag}</span>
+              <span aria-hidden="true" className="text-[var(--sep-dot)]">·</span>
+              <span
+                data-testid="desktop-updater-settings-status"
+                className={
+                  uState.status === 'error'
+                    ? 'text-[var(--danger-text)] tabular-nums'
+                    : hasActionableUpdate
+                      ? 'text-[var(--accent-text)] font-medium tabular-nums'
+                      : uState.status === 'not-available'
+                        ? 'text-[var(--success-text)] tabular-nums'
+                        : 'text-[var(--ink-secondary)] tabular-nums'
+                }
+              >
+                {statusText}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="desktop-updater-settings-check-btn"
+              disabled={uState.status === 'checking'}
+              onClick={() => {
+                if (hasActionableUpdate) {
+                  updater.openModal();
+                } else {
+                  updater.openModal();
+                  void updater.checkForUpdates();
+                }
+              }}
+              className={CLS_BTN_SECONDARY}
+            >
+              {hasActionableUpdate ? t('View update', '查看更新') : t('Check for updates', '检查更新')}
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 }
