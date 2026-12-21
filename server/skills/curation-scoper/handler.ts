@@ -8,6 +8,7 @@ import {
   ilike,
   inArray,
   isNotNull,
+  isNull,
   notInArray,
   or,
   sql,
@@ -104,7 +105,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       ctx.db
         .select({ id: schema.sources.id, title: schema.sources.title, modality: schema.sources.modality, included: schema.sources.included })
         .from(schema.sources)
-        .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.isStagedPreset, false)))
+        .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.isStagedPreset, false), isNull(schema.sources.deletedAt)))
         .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
       ctx.db
         .select({ id: schema.projectThemes.id, slug: schema.projectThemes.slug, label: schema.projectThemes.label, takeaway: schema.projectThemes.takeaway })
@@ -114,7 +115,13 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       ctx.db
         .select({ id: schema.dataSlices.id, sourceId: schema.dataSlices.sourceId, signals: schema.dataSlices.signals, themeIds: schema.dataSlices.themeIds, focused: schema.dataSlices.focused })
         .from(schema.dataSlices)
-        .where(and(eq(schema.dataSlices.projectId, ctx.projectId), eq(schema.dataSlices.isStagedPreset, false)))
+        .innerJoin(schema.sources, eq(schema.dataSlices.sourceId, schema.sources.id))
+        .where(and(
+          eq(schema.dataSlices.projectId, ctx.projectId),
+          eq(schema.dataSlices.isStagedPreset, false),
+          eq(schema.sources.isStagedPreset, false),
+          isNull(schema.sources.deletedAt),
+        ))
         .orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
     ]);
 
@@ -250,10 +257,12 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
         inputSummary: { prompt: cleanPrompt || null, mode: 'reset_all' },
         outputSummary: { mode: 'reset_all', matchedSliceCount: allIds.length, focusedSliceCount: allIds.length, totalSliceCount, zeroMatchSafeguard: false },
         mutateScope: async (tx, now) => {
-          await tx.update(schema.dataSlices).set({ focused: true, updatedAt: now })
-            .where(and(eq(schema.dataSlices.projectId, ctx.projectId), eq(schema.dataSlices.isStagedPreset, false)));
+          if (allIds.length > 0) {
+            await tx.update(schema.dataSlices).set({ focused: true, updatedAt: now })
+              .where(and(eq(schema.dataSlices.projectId, ctx.projectId), eq(schema.dataSlices.isStagedPreset, false), inArray(schema.dataSlices.id, allIds)));
+          }
           await tx.update(schema.sources).set({ included: true, updatedAt: now })
-            .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.isStagedPreset, false)));
+            .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.isStagedPreset, false), isNull(schema.sources.deletedAt)));
         },
       });
     }
@@ -263,6 +272,7 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       eq(schema.dataSlices.projectId, ctx.projectId),
       eq(schema.dataSlices.isStagedPreset, false),
       eq(schema.sources.isStagedPreset, false),
+      isNull(schema.sources.deletedAt),
     ];
     let hasStructuralOrKeywordPredicate = false;
     let hasNarrowingFilterCondition = false;
@@ -513,13 +523,21 @@ export const curationScoperSkill: SkillModule<CurationScoperInput, CurationScope
       inputSummary: { prompt: cleanPrompt || null, compiledPlan },
       outputSummary: { mode: 'filter', matchedSliceIds: matchedIds, focusedSliceCount: matchedIds.length, totalSliceCount, usedSemanticVector: Boolean(queryEmbedding), zeroMatchSafeguard: false },
       mutateScope: async (tx, now) => {
+        const activeSliceIds = activeSlices.map((sl) => sl.id);
         await tx.update(schema.dataSlices).set({ focused: true, updatedAt: now })
           .where(and(eq(schema.dataSlices.projectId, ctx.projectId), eq(schema.dataSlices.isStagedPreset, false), inArray(schema.dataSlices.id, matchedIds)));
-        await tx.update(schema.dataSlices).set({ focused: false, updatedAt: now })
-          .where(and(eq(schema.dataSlices.projectId, ctx.projectId), eq(schema.dataSlices.isStagedPreset, false), notInArray(schema.dataSlices.id, matchedIds)));
+        if (activeSliceIds.length > 0) {
+          await tx.update(schema.dataSlices).set({ focused: false, updatedAt: now })
+            .where(and(
+              eq(schema.dataSlices.projectId, ctx.projectId),
+              eq(schema.dataSlices.isStagedPreset, false),
+              inArray(schema.dataSlices.id, activeSliceIds),
+              notInArray(schema.dataSlices.id, matchedIds),
+            ));
+        }
         for (const upd of sourceUpdates) {
           await tx.update(schema.sources).set({ included: upd.included, updatedAt: now })
-            .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.id, upd.sourceId)));
+            .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.id, upd.sourceId), isNull(schema.sources.deletedAt)));
         }
       },
     });

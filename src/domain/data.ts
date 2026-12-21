@@ -63,6 +63,7 @@ export interface ProjectSource {
   durationSec?: number; waveform?: number[]; imageUrl?: string | null; mediaUrl?: string | null;
   blobKey?: string | null; hasBlob?: boolean; missingOriginalBlob?: boolean;
   mimeType?: string | null; sizeBytes?: number | null;
+  contentSha256?: string | null; deletedAt?: string | null;
   ingestStatus?: 'processing' | 'ready' | 'failed'; ingestError?: string | null;
   segments?: SourceSegment[]; regions?: ImageRegion[]; keyframes?: VideoKeyframe[];
 }
@@ -112,7 +113,8 @@ export interface AgentActionChip {
   id: string; label: string;
   actionType:
     | 'goto_stage' | 'focus_theme' | 'apply_lens' | 'inspect_slice' | 'inspect_source'
-    | 'approve_lead' | 'generate_artifact' | 'open_add_source' | 'open_model_setup' | 'induce_lenses';
+    | 'approve_lead' | 'generate_artifact' | 'open_add_source' | 'open_model_setup' | 'induce_lenses'
+    | 'restore_source';
   payload: string;
 }
 export interface PageUpdateNotice { stage: StageId; summary: string }

@@ -850,7 +850,7 @@ export async function runGraphCurator(rawInput: GraphCuratorInput, ctx: SkillExe
         `Surviving Canonical Nodes (${survivingNodes.length}):`,
         ...survivingNodes.map((n) => `- [${n.id}] "${n.canonicalName}" (type=${n.primaryTypeId}${n.aliases?.length ? `, aliases=${JSON.stringify(n.aliases)}` : ''})`), '',
         `All Raw Nodes Including Previously Merged (${allRawNodes.length}):`,
-        ...allRawNodes.filter((r) => r.mergedIntoId !== null).map((r) => `- [${r.id}] "${r.canonicalName}" (mergedInto=${r.mergedIntoId})`), '',
+        ...allRawNodes.filter((r) => r.mergedIntoId !== null && survivingNodesMap.has(r.mergedIntoId)).map((r) => `- [${r.id}] "${r.canonicalName}" (mergedInto=${r.mergedIntoId})`), '',
         `Governed Active Edges (${hydrated.relations.length}):`,
         ...hydrated.relations.map((r) => {
           const rName = poolRelationTypes.find((x) => x.id === r.relationTypeId)?.name ?? r.relationTypeId;

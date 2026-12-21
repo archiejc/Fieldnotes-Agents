@@ -1,4 +1,4 @@
-import { and, asc, cosineDistance, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, cosineDistance, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { AgentActionChip, EdgeNature, VerificationStatus } from '../../../src/domain/data';
 import * as schema from '../../db/schema';
 import { hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceHydrator';
@@ -562,16 +562,57 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
     if (!project) throw new ProjectNotFoundError(pid);
     projectExists = true;
 
-    const [allSources, allAnchors, allSlices, poolEntityTypes, poolRelationTypes, allMemberships, rawNodes, rawMentions, rawTriples, rawOverrides] = await Promise.all([
-      ctx.db.select().from(schema.sources).where(eq(schema.sources.projectId, pid)).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
-      ctx.db.select().from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)).orderBy(asc(schema.sourceAnchors.sortOrder), asc(schema.sourceAnchors.id)),
-      ctx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, pid)).orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
+    const [allSources, allAnchors, allSlices, poolEntityTypes, poolRelationTypes, allMemberships, rawNodes, rawMentions, deletedMentionNodeRows, rawTriples, rawOverrides] = await Promise.all([
+      ctx.db.select().from(schema.sources)
+        .where(and(eq(schema.sources.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+      ctx.db.select({
+        id: schema.sourceAnchors.id, projectId: schema.sourceAnchors.projectId, sourceId: schema.sourceAnchors.sourceId,
+        anchorKind: schema.sourceAnchors.anchorKind, pageNo: schema.sourceAnchors.pageNo, locator: schema.sourceAnchors.locator,
+        startSec: schema.sourceAnchors.startSec, endSec: schema.sourceAnchors.endSec, bboxJson: schema.sourceAnchors.bboxJson,
+        speaker: schema.sourceAnchors.speaker, rawText: schema.sourceAnchors.rawText,
+        structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson, sortOrder: schema.sourceAnchors.sortOrder,
+        createdAt: schema.sourceAnchors.createdAt,
+      }).from(schema.sourceAnchors)
+        .innerJoin(schema.sources, eq(schema.sourceAnchors.sourceId, schema.sources.id))
+        .where(and(eq(schema.sourceAnchors.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.sourceAnchors.sortOrder), asc(schema.sourceAnchors.id)),
+      ctx.db.select({
+        id: schema.dataSlices.id, projectId: schema.dataSlices.projectId, sourceId: schema.dataSlices.sourceId,
+        anchorId: schema.dataSlices.anchorId, method: schema.dataSlices.method, locator: schema.dataSlices.locator,
+        headline: schema.dataSlices.headline, summary: schema.dataSlices.summary, fieldsJson: schema.dataSlices.fieldsJson,
+        signals: schema.dataSlices.signals, themeIds: schema.dataSlices.themeIds, epistemicBoundary: schema.dataSlices.epistemicBoundary,
+        rawQuote: schema.dataSlices.rawQuote, highlightSpan: schema.dataSlices.highlightSpan,
+        audioRangeJson: schema.dataSlices.audioRangeJson, videoRangeJson: schema.dataSlices.videoRangeJson,
+        regionId: schema.dataSlices.regionId, keyframeId: schema.dataSlices.keyframeId,
+        focused: schema.dataSlices.focused, isStagedPreset: schema.dataSlices.isStagedPreset, presetId: schema.dataSlices.presetId,
+        embedding: schema.dataSlices.embedding, embeddingSpaceId: schema.dataSlices.embeddingSpaceId,
+        sortOrder: schema.dataSlices.sortOrder, createdAt: schema.dataSlices.createdAt, updatedAt: schema.dataSlices.updatedAt,
+      }).from(schema.dataSlices)
+        .innerJoin(schema.sources, eq(schema.dataSlices.sourceId, schema.sources.id))
+        .where(and(eq(schema.dataSlices.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
       ctx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, pid)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
       ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid))
         .orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
       ctx.db.select().from(schema.lensTypeMemberships).where(eq(schema.lensTypeMemberships.projectId, pid)).orderBy(asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
       ctx.db.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, pid)).orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
-      ctx.db.select().from(schema.entityMentions).where(eq(schema.entityMentions.projectId, pid)).orderBy(asc(schema.entityMentions.createdAt), asc(schema.entityMentions.id)),
+      ctx.db.select({
+        id: schema.entityMentions.id, projectId: schema.entityMentions.projectId, canonicalNodeId: schema.entityMentions.canonicalNodeId,
+        canonicalName: schema.entityMentions.canonicalName, entityTypeId: schema.entityMentions.entityTypeId,
+        sourceId: schema.entityMentions.sourceId, sliceId: schema.entityMentions.sliceId, anchorId: schema.entityMentions.anchorId,
+        segmentId: schema.entityMentions.segmentId, regionId: schema.entityMentions.regionId, locator: schema.entityMentions.locator,
+        excerpt: schema.entityMentions.excerpt, confidence: schema.entityMentions.confidence, rationale: schema.entityMentions.rationale,
+        status: schema.entityMentions.status, isStagedPreset: schema.entityMentions.isStagedPreset, presetId: schema.entityMentions.presetId,
+        createdAt: schema.entityMentions.createdAt, updatedAt: schema.entityMentions.updatedAt,
+      }).from(schema.entityMentions)
+        .innerJoin(schema.sources, eq(schema.entityMentions.sourceId, schema.sources.id))
+        .where(and(eq(schema.entityMentions.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.entityMentions.createdAt), asc(schema.entityMentions.id)),
+      ctx.db.selectDistinct({ canonicalNodeId: schema.entityMentions.canonicalNodeId })
+        .from(schema.entityMentions)
+        .innerJoin(schema.sources, eq(schema.entityMentions.sourceId, schema.sources.id))
+        .where(and(eq(schema.entityMentions.projectId, pid), eq(schema.entityMentions.isStagedPreset, false), isNotNull(schema.sources.deletedAt))),
       ctx.db.select().from(schema.relationTriples).where(eq(schema.relationTriples.projectId, pid)).orderBy(asc(schema.relationTriples.createdAt), asc(schema.relationTriples.id)),
       ctx.db.select().from(schema.userGraphOverrides).where(eq(schema.userGraphOverrides.projectId, pid)).orderBy(asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
     ]);
@@ -626,11 +667,20 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
     const preLocks = buildGovernanceLockIndex({ rawNodes, rawTriples, rawOverrides });
     const rawOriginalTypeById = new Map(rawNodes.map((n) => [n.id, n.primaryTypeId]));
     const reservedDbNodeIds = new Set(rawNodes.map((n) => n.id));
+    const activeMentionNodeIds = new Set(rawMentions.filter((m) => !m.isStagedPreset).map((m) => preLocks.resolveNodeId(m.canonicalNodeId)));
+    const trashedOnlyNodeIds = new Set<string>();
+    for (const r of deletedMentionNodeRows) {
+      const rid = preLocks.resolveNodeId(r.canonicalNodeId);
+      if (!activeMentionNodeIds.has(rid)) {
+        trashedOnlyNodeIds.add(r.canonicalNodeId);
+        trashedOnlyNodeIds.add(rid);
+      }
+    }
     let workingNodes = new Map<string, WorkingCanonicalNode>();
     const missingEmbNodes: WorkingCanonicalNode[] = [];
 
     for (const row of rawNodes) {
-      if (preLocks.resolveNodeId(row.id) !== row.id || preLocks.deletedNodeIds.has(row.id)) continue;
+      if (preLocks.resolveNodeId(row.id) !== row.id || preLocks.deletedNodeIds.has(row.id) || trashedOnlyNodeIds.has(row.id)) continue;
       const lockedName = preLocks.lockedNodeNames.get(row.id);
       const aliases = Array.from(new Set(row.aliases ?? []));
       if (lockedName && row.canonicalName !== lockedName && !aliases.includes(row.canonicalName)) aliases.push(row.canonicalName);
@@ -729,7 +779,7 @@ export async function runKgExtractorResolver(rawInput: KgExtractorInput, ctx: Sk
             const nearest = await ctx.db.select({ id: schema.canonicalNodes.id, similarity: simExpr }).from(schema.canonicalNodes)
               .where(and(eq(schema.canonicalNodes.projectId, pid), eq(schema.canonicalNodes.embeddingSpaceId, spaceId), isNotNull(schema.canonicalNodes.embedding)))
               .orderBy(desc(simExpr)).limit(8);
-            pgMatchesByIdx.set(i, nearest.map((r) => ({ id: r.id, similarity: Number(r.similarity) })));
+            pgMatchesByIdx.set(i, nearest.filter((r) => !trashedOnlyNodeIds.has(r.id)).map((r) => ({ id: r.id, similarity: Number(r.similarity) })));
           }
         }
 

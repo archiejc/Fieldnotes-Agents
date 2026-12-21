@@ -5,6 +5,12 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import type { AgentMessage, PageUpdateNotice, ProjectThemeItem, SourceAnchorKind, SourceModality } from '../../../src/domain/data';
 import { case04TemplateId } from '../../../src/domain/case04Ids';
 import * as schema from '../../db/schema';
+import {
+  DuplicateSourceError,
+  SourceTargetConflictError,
+  computeBufferSha256,
+  isBlobReferencedAnywhere,
+} from '../../db/sourceLifecycle';
 import { ProjectNotFoundError, hydrateWorkspaceState } from '../../db/workspaceHydrator';
 import {
   createDefaultModalityParser, formatTimeRangeLocator, inferSourceModality, isBinaryMediaInput,
@@ -72,6 +78,29 @@ function allocatePrefixedId(existingIds: Set<string>, prefix: string, startNum: 
   const id = `${prefix}${String(n).padStart(2, '0')}`;
   existingIds.add(id);
   return id;
+}
+
+async function allocateMonotonicSourceId(
+  tx: SkillExecutionContext['db'],
+  liveSourceIds: Set<string>,
+): Promise<string> {
+  await tx.execute(sql`CREATE SEQUENCE IF NOT EXISTS fieldnotes_source_id_seq START WITH 1`);
+  const maxExisting = maxIdSuffix(liveSourceIds, 'SRC-');
+  const seqRes = await tx.execute(sql`SELECT nextval('fieldnotes_source_id_seq')::bigint AS val`);
+  const seqRow = (seqRes.rows as Array<{ val?: string | number }> | undefined)?.[0];
+  let nextNum = Number(seqRow?.val ?? 1);
+  if (!Number.isFinite(nextNum) || nextNum <= maxExisting) {
+    nextNum = maxExisting + 1;
+    await tx.execute(sql`SELECT setval('fieldnotes_source_id_seq', ${nextNum}, true)`);
+  }
+  let candidate = `SRC-${String(nextNum).padStart(2, '0')}`;
+  while (liveSourceIds.has(candidate)) {
+    nextNum += 1;
+    await tx.execute(sql`SELECT setval('fieldnotes_source_id_seq', ${nextNum}, true)`);
+    candidate = `SRC-${String(nextNum).padStart(2, '0')}`;
+  }
+  liveSourceIds.add(candidate);
+  return candidate;
 }
 
 function dedupeAnchorId(candidate: string, sourceId: string, usedIds: Set<string>, fallbackIdx: number): string {
@@ -283,6 +312,21 @@ async function cleanupBlobBestEffort(blobStorage: SkillExecutionContext['blobSto
   } catch { /* preserve DB outcome */ }
 }
 
+function makeAbortError(message = 'Source ingestion cancelled by caller AbortSignal.', signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && signal.reason.name === 'AbortError') return signal.reason;
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfAborted(signal?: AbortSignal, message?: string): void {
+  if (signal?.aborted) throw makeAbortError(message, signal);
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || (err instanceof Error && err.name === 'AbortError');
+}
+
 async function runBatchedLlmSynthesis(p: {
   ctx: SkillExecutionContext; slot: 'multimodal_ingest' | 'fast_extract'; isSlowCli: boolean; isPPStructureDoc: boolean;
   projectTitle: string; sourceId: string; rawTitle: string; modality: SourceModality; summary: string;
@@ -305,8 +349,10 @@ async function runBatchedLlmSynthesis(p: {
   let modelId: string | null = null;
 
   for (let w = 0; w < batches.length; w += concurrency) {
+    throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
     const results = await Promise.all(
       batches.slice(w, w + concurrency).map(async (batch, relIdx) => {
+        throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
         const batchNum = w + relIdx + 1;
         const anchorsBlock = batch
           .map((a) => {
@@ -326,18 +372,34 @@ async function runBatchedLlmSynthesis(p: {
           '', directive, anchorsBlock,
         ].join('\n');
         let timer: ReturnType<typeof setTimeout> | null = null;
+        let onAbort: (() => void) | null = null;
         try {
           const call = ctx.modelRouter.generateStructured({
             slot, schemaName: 'multimodal_slice_synthesis',
             outputSchema: LlmSliceSynthesisSchema, systemInstruction: p.systemInstruction, userPrompt,
+            signal: ctx.signal,
           });
           const timeout = new Promise<never>((_r, rej) => { timer = setTimeout(() => rej(new Error(`Stage 01 slice synthesis batch ${batchNum} timed out`)), timeoutMs); });
-          return await Promise.race([call, timeout]);
+          const abortPromise = ctx.signal
+            ? new Promise<never>((_r, rej) => {
+                onAbort = () => rej(makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal));
+                if (ctx.signal!.aborted) onAbort();
+                else ctx.signal!.addEventListener('abort', onAbort, { once: true });
+              })
+            : null;
+          return await Promise.race(abortPromise ? [call, timeout, abortPromise] : [call, timeout]);
         } catch (err) {
+          if (isAbortError(err, ctx.signal)) {
+            throw makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal);
+          }
           return err instanceof ModelNotConfiguredError ? null : null;
-        } finally { if (timer) clearTimeout(timer); }
+        } finally {
+          if (timer) clearTimeout(timer);
+          if (onAbort && ctx.signal) ctx.signal.removeEventListener('abort', onAbort);
+        }
       }),
     );
+    throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
     for (const res of results) {
       if (!res) continue;
       providerId ??= res.providerId;
@@ -432,9 +494,11 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
     name: 'multimodal-slicer', slot: 'multimodal_ingest', skillMdPath: SKILL_MD_PATH, inputSchema: MultimodalSlicerInputSchema, outputSchema: MultimodalSlicerOutputSchema,
 
     async run(rawInput: MultimodalSlicerInput, ctx: SkillExecutionContext): Promise<MultimodalSlicerOutput> {
+      throwIfAborted(ctx.signal);
       const startedAt = new Date();
       const skillDoc = loadSkillMarkdown(SKILL_MD_PATH);
       const input = MultimodalSlicerInputSchema.parse(rawInput ?? {});
+      const duplicatePolicy = input.duplicatePolicy ?? 'reject';
 
       // 1. Preload project, Stage 01 rows & global source IDs (anchor/slice collisions resolved under LOCK TABLE in tx)
       const [projectRows, existingSources, existingThemes, existingSlices, allGlobalSources] = await Promise.all([
@@ -453,6 +517,16 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
         if (owner && owner.projectId !== ctx.projectId) throw new Error(`Source ID "${requestedSourceId}" already exists in another project ("${owner.projectId}").`);
       }
       const existingSource = requestedSourceId ? existingSources.find((s) => s.id === requestedSourceId) : undefined;
+      if (requestedSourceId && existingSource && existingSource.deletedAt !== null) {
+        throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+      }
+      if (requestedSourceId && duplicatePolicy === 'replace' && !existingSource) {
+        throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+      }
+      const hadExistingSource = Boolean(existingSource);
+      const expectedUpdatedAtMs = existingSource?.updatedAt ? new Date(existingSource.updatedAt).getTime() : null;
+      const expectedContentSha256 = existingSource?.contentSha256 ?? null;
+      const expectedBlobKey = existingSource?.blobKey ?? null;
 
       // 2. Resolve binary/text payload before checking slot gate or writing blobs
       const hasFreshInline = Boolean(input.fileBase64?.trim() && !input.blobKey?.trim());
@@ -485,18 +559,28 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       const isBinary = isBinaryMediaInput({ mimeType: resolvedMimeType || null, filename: filenameHint ?? rawFilename, buffer, textContent: input.content ?? undefined });
       if (!resolvedMimeType) resolvedMimeType = detectBufferMimeType(buffer, input.filename, rawModality) || inferDefaultMimeType(filenameHint ?? '', rawModality, isBinary);
 
+      const contentSha256 =
+        input.contentSha256?.trim().toLowerCase() ||
+        (buffer && buffer.byteLength > 0
+          ? computeBufferSha256(buffer)
+          : hasFreshNoteOnly && input.content !== null && input.content !== undefined
+            ? computeBufferSha256(Buffer.from(input.content, 'utf8'))
+            : existingSource?.contentSha256 ?? null);
+
       const globalSourceIds = new Set(allGlobalSources.map((s) => s.id));
       const sourceId = existingSource?.id || requestedSourceId || allocatePrefixedId(globalSourceIds, 'SRC-', Math.max(existingSources.length + 1, maxIdSuffix(globalSourceIds, 'SRC-') + 1));
 
       // 3. Parse source into granular anchors
+      throwIfAborted(ctx.signal);
       const activeParser = options?.parser ?? ctx.modalityParser ?? parserAdapter;
       const parseResult = await activeParser.parse(
         {
           projectId: ctx.projectId, sourceId, title: rawTitle, filename: rawFilename, mimeType: resolvedMimeType, modality: rawModality, buffer, localPath,
           textContent: input.content ?? undefined, dateRecorded: input.dateRecorded ?? existingSource?.dateRecorded ?? undefined,
         },
-        { modelRouter: ctx.modelRouter, emitStep: ctx.emitStep },
+        { modelRouter: ctx.modelRouter, emitStep: ctx.emitStep, signal: ctx.signal },
       );
+      throwIfAborted(ctx.signal);
 
       const modality = parseResult.modality;
       const seenAnchorIds = new Set<string>();
@@ -525,6 +609,7 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       let usedProviderId: string | null = parseResult.providerId;
       let usedModelId: string | null = parseResult.modelId;
 
+      throwIfAborted(ctx.signal);
       if (synthesisSlot) {
         ctx.emitStep?.(`Synthesizing Stage 01 slices, themes, signals & epistemic boundaries (${synthesisSlot})…`);
         const batched = await runBatchedLlmSynthesis({
@@ -538,6 +623,7 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
         ctx.emitStep?.('Synthesizing deterministic Stage 01 slices & epistemic boundaries…');
         synthesisPayload = buildDeterministicSliceSynthesis({ sourceTitle: rawTitle, modality, anchors, existingThemes, existingSignals: distinctSignals, parserId: parseResult.parserId });
       }
+      throwIfAborted(ctx.signal);
 
       const validSlices = synthesisPayload.slices.filter((sl) => anchorMap.has(sl.anchorId));
       if (isPPStructureDoc && validSlices.length < anchors.length) {
@@ -577,14 +663,17 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       });
 
       // 6. Compute 768-d normalized embeddings if `embedding` slot is configured
+      throwIfAborted(ctx.signal);
       let sliceEmbeddings: Array<number[] | null> = preparedSlices.map(() => null);
       let resolvedEmbeddingModelId: string | null = null;
       let embeddingSpaceId: string | null = null;
       let embeddedSliceCount = 0;
       if (await ctx.modelRouter.isSlotConfigured('embedding')) {
+        throwIfAborted(ctx.signal);
         ctx.emitStep?.('Computing 768-d semantic slice embeddings…');
         try {
-          const embRes = await ctx.modelRouter.embedTexts(preparedSlices.map((s) => s.embeddingText), { isQuery: false });
+          const embRes = await ctx.modelRouter.embedTexts(preparedSlices.map((s) => s.embeddingText), { isQuery: false, signal: ctx.signal });
+          throwIfAborted(ctx.signal);
           resolvedEmbeddingModelId = embRes.modelId;
           embeddingSpaceId = embRes.embeddingSpaceId ?? embRes.modelId;
           sliceEmbeddings = preparedSlices.map((_, idx) => {
@@ -595,7 +684,10 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             embeddedSliceCount += 1;
             return norm;
           });
-        } catch {
+        } catch (embErr) {
+          if (isAbortError(embErr, ctx.signal)) {
+            throw makeAbortError('Embedding computation cancelled by caller AbortSignal.', ctx.signal);
+          }
           sliceEmbeddings = preparedSlices.map(() => null);
           resolvedEmbeddingModelId = embeddingSpaceId = null;
           embeddedSliceCount = 0;
@@ -605,16 +697,6 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       // 7. Persist binary blob & verify FK safety for `providerId` before opening tx
       let newlyWrittenBlobKey: string | null = null;
       const sizeBytes = buffer?.byteLength ?? (hasFreshInline || hasFreshNoteOnly ? null : (existingSource?.sizeBytes ?? null));
-      if (isBinary && buffer && (hasFreshInline || !resolvedBlobKey)) {
-        ctx.emitStep?.(`Storing multimodal blob "${rawFilename}"…`);
-        const stored = await ctx.blobStorage.putBlob({ projectId: ctx.projectId, filename: rawFilename, mimeType: resolvedMimeType, buffer });
-        newlyWrittenBlobKey = resolvedBlobKey = stored.blobKey;
-      }
-      const fkSafeProviderId = usedProviderId
-        ? (await ctx.db.select({ id: schema.providerProfiles.id }).from(schema.providerProfiles).where(eq(schema.providerProfiles.id, usedProviderId)))[0]?.id ?? null
-        : null;
-
-      // 8. Atomic Stage 01 DB persistence (Strict Curate-First: zero writes to Stage 02/03 tables)
       const now = new Date();
       let finalSourceId = sourceId;
       let committedAnchors = anchors;
@@ -624,13 +706,33 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       let committedAssistantMessage!: AgentMessage;
 
       try {
+        throwIfAborted(ctx.signal);
+        if (isBinary && buffer && (hasFreshInline || !resolvedBlobKey)) {
+          ctx.emitStep?.(`Storing multimodal blob "${rawFilename}"…`);
+          throwIfAborted(ctx.signal);
+          const stored = await ctx.blobStorage.putBlob({ projectId: ctx.projectId, filename: rawFilename, mimeType: resolvedMimeType, buffer });
+          newlyWrittenBlobKey = resolvedBlobKey = stored.blobKey;
+          // Immediately re-check cancellation to close the write-blob abort window.
+          throwIfAborted(ctx.signal);
+        }
+        const fkSafeProviderId = usedProviderId
+          ? (await ctx.db.select({ id: schema.providerProfiles.id }).from(schema.providerProfiles).where(eq(schema.providerProfiles.id, usedProviderId)))[0]?.id ?? null
+          : null;
+        throwIfAborted(ctx.signal);
+
+        // 8. Atomic Stage 01 DB persistence (Strict Curate-First: zero writes to Stage 02/03 tables)
         await ctx.db.transaction(async (tx) => {
+          throwIfAborted(ctx.signal);
           await tx.execute(sql`LOCK TABLE sources, source_anchors, data_slices, project_themes IN SHARE ROW EXCLUSIVE MODE`);
           const [liveProjectRows, liveGlobalSources, liveGlobalAnchors, liveGlobalSlices, liveProjectThemes] = await Promise.all([
             tx.select().from(schema.projects).where(eq(schema.projects.id, ctx.projectId)),
             tx.select({
               id: schema.sources.id, projectId: schema.sources.projectId, sortOrder: schema.sources.sortOrder,
-              blobKey: schema.sources.blobKey, hasBlob: schema.sources.hasBlob, sizeBytes: schema.sources.sizeBytes, mediaUrl: schema.sources.mediaUrl, imageUrl: schema.sources.imageUrl,
+              blobKey: schema.sources.blobKey, hasBlob: schema.sources.hasBlob, sizeBytes: schema.sources.sizeBytes,
+              mediaUrl: schema.sources.mediaUrl, imageUrl: schema.sources.imageUrl,
+              title: schema.sources.title, filename: schema.sources.filename, modality: schema.sources.modality,
+              isStagedPreset: schema.sources.isStagedPreset, deletedAt: schema.sources.deletedAt, contentSha256: schema.sources.contentSha256,
+              updatedAt: schema.sources.updatedAt,
             }).from(schema.sources),
             tx.select({ id: schema.sourceAnchors.id, projectId: schema.sourceAnchors.projectId, sourceId: schema.sourceAnchors.sourceId }).from(schema.sourceAnchors),
             tx.select({ id: schema.dataSlices.id, projectId: schema.dataSlices.projectId, sourceId: schema.dataSlices.sourceId, sortOrder: schema.dataSlices.sortOrder }).from(schema.dataSlices),
@@ -647,14 +749,85 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             if (owner && owner.projectId !== ctx.projectId) throw new Error(`Source ID "${requestedSourceId}" already exists in another project ("${owner.projectId}").`);
             liveExistingSource = owner;
             finalSourceId = requestedSourceId;
+
+            if (hadExistingSource) {
+              if (!liveExistingSource) {
+                throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+              }
+              if (liveExistingSource.deletedAt !== null) {
+                throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+              }
+              const liveUpdatedAtMs = liveExistingSource.updatedAt ? new Date(liveExistingSource.updatedAt).getTime() : null;
+              const liveContentSha256 = liveExistingSource.contentSha256 ?? null;
+              const liveBlobKey = liveExistingSource.blobKey ?? null;
+              if (
+                liveUpdatedAtMs !== expectedUpdatedAtMs ||
+                liveContentSha256 !== expectedContentSha256 ||
+                liveBlobKey !== expectedBlobKey
+              ) {
+                throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_MODIFIED_CONCURRENTLY');
+              }
+            }
           } else if (existingSource) {
             liveExistingSource = liveGlobalSources.find((s) => s.id === existingSource.id && s.projectId === ctx.projectId);
             finalSourceId = existingSource.id;
-          } else if (liveSourceIds.has(sourceId)) {
-            finalSourceId = allocatePrefixedId(liveSourceIds, 'SRC-', Math.max(liveGlobalSources.filter((s) => s.projectId === ctx.projectId).length + 1, maxIdSuffix(liveSourceIds, 'SRC-') + 1));
           } else {
             finalSourceId = sourceId;
           }
+
+          // Lock-verified duplicate check & replace target re-verification (并发查重及替换锁内复核，失败保旧)
+          const findLiveActiveDup = (excludeId: string | null) =>
+            contentSha256
+              ? liveGlobalSources.find(
+                  (s) =>
+                    s.projectId === ctx.projectId &&
+                    !s.isStagedPreset &&
+                    s.deletedAt === null &&
+                    s.contentSha256 === contentSha256 &&
+                    s.id !== excludeId,
+                )
+              : undefined;
+
+          if (duplicatePolicy === 'replace') {
+            if (liveExistingSource && liveExistingSource.deletedAt !== null) {
+              // Target was concurrently soft-deleted; never overwrite a trashed row.
+              const activeDup = findLiveActiveDup(liveExistingSource.id);
+              if (activeDup) {
+                liveExistingSource = activeDup;
+                finalSourceId = activeDup.id;
+              } else {
+                liveExistingSource = undefined;
+                finalSourceId = await allocateMonotonicSourceId(tx, liveSourceIds);
+              }
+            } else if (!liveExistingSource && contentSha256) {
+              const activeDup = findLiveActiveDup(null);
+              if (activeDup) {
+                liveExistingSource = activeDup;
+                finalSourceId = activeDup.id;
+              }
+            }
+          } else if (duplicatePolicy === 'reject' && contentSha256 && !requestedSourceId) {
+            const activeDup = findLiveActiveDup(liveExistingSource?.id ?? null);
+            if (activeDup) {
+              const dupSliceCount = liveGlobalSlices.filter((sl) => sl.projectId === ctx.projectId && sl.sourceId === activeDup.id).length;
+              throw new DuplicateSourceError(
+                {
+                  id: activeDup.id,
+                  title: activeDup.title,
+                  filename: activeDup.filename,
+                  modality: activeDup.modality,
+                  sliceCount: dupSliceCount,
+                },
+                contentSha256,
+              );
+            }
+          }
+
+          // Allocate monotonic non-reused SRC-* ID for brand-new inserts (after duplicate rejection check).
+          if (!requestedSourceId && !liveExistingSource) {
+            finalSourceId = await allocateMonotonicSourceId(tx, liveSourceIds);
+          }
+
           liveSourceIds.add(finalSourceId);
           committedPreviousBlobKey = liveExistingSource?.blobKey ?? previousBlobKey;
 
@@ -720,7 +893,9 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             hasBlob: committedHasBlob, sizeBytes: committedSizeBytes, mediaUrl: committedMediaUrl, imageUrl: committedImageUrl,
             included: true, isStagedPreset: false, meta: parseResult.meta, summary: parseResult.summary,
             dateRecorded: parseResult.dateRecorded, durationSec: parseResult.durationSec, waveformJson: parseResult.waveform,
-            ingestStatus: 'ready' as const, ingestError: null, updatedAt: now,
+            ingestStatus: 'ready' as const, ingestError: null,
+            contentSha256: contentSha256 ?? liveExistingSource?.contentSha256 ?? null,
+            updatedAt: now,
           };
           if (liveExistingSource) {
             await tx.update(schema.sources).set(sourceFields).where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.id, finalSourceId)));
@@ -786,16 +961,21 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             rawMessageId: persistedMsgId, rawProviderId: fkSafeProviderId, modelId: usedModelId, status: 'succeeded', skipFkCheck: true, startedAt, outputSummary: outputMeta,
             inputSummary: { sourceId: finalSourceId, title: rawTitle, filename: rawFilename, modality, mimeType: resolvedMimeType, isBinary, hasBlob: committedHasBlob },
           });
+
+          // Final end-of-transaction abort check right before COMMIT so late cancels roll back cleanly.
+          throwIfAborted(ctx.signal, 'Source ingestion cancelled before transaction commit.');
         });
       } catch (txErr) {
-        if (newlyWrittenBlobKey) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, newlyWrittenBlobKey);
+        if (newlyWrittenBlobKey) {
+          const stillReferenced = await isBlobReferencedAnywhere(ctx.db, newlyWrittenBlobKey).catch(() => false);
+          if (!stillReferenced) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, newlyWrittenBlobKey);
+        }
         throw txErr;
       }
 
       if (committedPreviousBlobKey && committedPreviousBlobKey !== resolvedBlobKey) {
-        const remaining = await ctx.db.select({ id: schema.sources.id }).from(schema.sources)
-          .where(and(eq(schema.sources.projectId, ctx.projectId), eq(schema.sources.blobKey, committedPreviousBlobKey)));
-        if (!remaining.length) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, committedPreviousBlobKey);
+        const stillReferenced = await isBlobReferencedAnywhere(ctx.db, committedPreviousBlobKey);
+        if (!stillReferenced) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, committedPreviousBlobKey);
       }
 
       // 9. Hydrate canonical StudioState outside transaction

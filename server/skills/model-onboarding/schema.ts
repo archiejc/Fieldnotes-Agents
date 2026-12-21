@@ -399,6 +399,7 @@ export const ProjectSourceSchema = z.object({
   mimeType: z.string().nullable().optional(), mediaUrl: z.string().nullable().optional(),
   hasBlob: z.boolean().optional(), missingOriginalBlob: z.boolean().optional(),
   blobKey: z.string().nullable().optional(),
+  contentSha256: z.string().nullable().optional(), deletedAt: z.string().nullable().optional(),
   ingestStatus: z.enum(['ready', 'processing', 'failed']).optional(),
   isStagedPreset: z.boolean().optional(), presetId: z.string().nullable().optional(),
 });

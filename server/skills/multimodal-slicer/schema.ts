@@ -33,6 +33,8 @@ export const MultimodalSlicerInputSchema = z.object({
   mimeType: z.string().nullish(), modality: SourceModalitySchema.nullish(), blobKey: z.string().nullish(),
   fileBase64: z.string().nullish(), content: z.string().nullish(),
   dateRecorded: z.string().nullish(), persistMessage: z.boolean().nullish(),
+  contentSha256: z.string().nullish(),
+  duplicatePolicy: z.enum(['reject', 'replace', 'keep_both']).nullish(),
 });
 export type MultimodalSlicerInput = z.infer<typeof MultimodalSlicerInputSchema>;
 

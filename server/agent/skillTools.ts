@@ -3,7 +3,18 @@ import { z } from 'zod';
 import type { AgentActionChip, DeliverableKind, GeneratedArtifact, GraphCanvasFilter, PageUpdateNotice, StageId, StudioState } from '../../src/domain/apiTypes';
 import { deriveKnowledgeGraph } from '../../src/domain/workspace';
 import { schema, type AppDatabase } from '../db/client';
-import { ingestCase04Preset, switchProjectLens } from '../db/workspaceHydrator';
+import { ingestCase04Preset, SourceNotFoundError, switchProjectLens } from '../db/workspaceHydrator';
+import {
+  findDuplicateSourceGroupsInProject,
+  listTrashedSourcesInDb,
+  matchSourcesByTargetCandidates,
+  restoreSourceInDb,
+  softDeleteSourceInDb,
+  SourceNotTrashedError,
+  SourceRestoreAmbiguousError,
+  SourceRestoreBatchMismatchError,
+  TrashEmptyError,
+} from '../db/sourceLifecycle';
 import { enrichWorkspaceNonSeedSlices, hydrateEnrichedWorkspace } from '../routes/projects';
 import type { SkillRegistry } from '../skills/registry';
 import { zodToStrictJsonSchema, type ModelRouterInterface, type SkillExecutionContext } from '../skills/types';
@@ -31,6 +42,16 @@ export interface SkillToolDispatcherCallbacks {
 export interface CreateToolDispatcherParams {
   db: AppDatabase; blobStorage: BlobStorageAdapter; modelRouter: ModelRouterInterface; skillRegistry: SkillRegistry;
   projectId: string; stage?: StageId; userMsgId?: string | null; readOnlyTurn?: boolean; readOnlyReason?: string | null;
+  allowSourceDelete?: boolean;
+  // Harness calls (including the CLI bridge) may only act on the user's selected target.
+  sourceWrite?: {
+    tool: 'delete_source' | 'restore_source';
+    targetMode: 'id' | 'title' | null;
+    sourceId: string | null;
+    query: string | null;
+    targetCandidates?: ReadonlyArray<{ targetMode: 'id' | 'title'; targetValue: string }> | null;
+    resolvedSourceId?: string | null;
+  } | null;
   signal?: AbortSignal; callbacks?: SkillToolDispatcherCallbacks;
 }
 export interface ToolDispatcherState {
@@ -65,6 +86,8 @@ const RunGroundedSynthesizerArgsSchema = z.object({
   instruction: z.string(), targetSectionIndex: z.number().int().min(0).nullable().optional(),
 });
 const IngestPresetSourceArgsSchema = z.object({ presetId: z.enum(['PRESET-IMG-RELAY', 'PRESET-PDF-SENSOR']), stayOnStage: optBool() });
+const DeleteSourceArgsSchema = z.object({ targetMode: z.enum(['id', 'title']).nullable().optional(), sourceId: optStr(), query: optStr() });
+const RestoreSourceArgsSchema = z.object({ targetMode: z.enum(['id', 'title']).nullable().optional(), sourceId: optStr(), query: optStr(), expectedDeletedAt: optStr() });
 const NavigateStageArgsSchema = z.object({
   stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   graphFilter: z.enum(['all', 'tension_hypothesis', 'confirmed']).nullable().optional(),
@@ -115,6 +138,12 @@ const TOOL_SPECS: ReadonlyArray<ToolSpec> = [
     + 'grounded strictly in workspace nodes/edges.'],
   ['ingest_preset_source', 'multimodal-slicer', true, false, true, IngestPresetSourceArgsSchema,
     'Stage 01 Skill (multimodal-slicer preset): Ingest a staged Case #04 field preset (PRESET-IMG-RELAY or PRESET-PDF-SENSOR) into the workspace.'],
+  ['find_duplicate_sources', 'multimodal-slicer', false, false, true, EmptyObjSchema,
+    'Stage 01 read-only check for duplicate active sources in the project.'],
+  ['delete_source', 'multimodal-slicer', true, true, false, DeleteSourceArgsSchema,
+    'Soft-delete one active source by exact sourceId ("id") or exact title ("title").'],
+  ['restore_source', 'multimodal-slicer', true, false, true, RestoreSourceArgsSchema,
+    'Restore a soft-deleted source by exact sourceId ("id"), exact title ("title"), or latest.'],
   ['navigate_stage', 'workspace-projector', true, false, true, NavigateStageArgsSchema,
     'Navigate frontend display stage ("sources", "ontology", "studio", or "synthesis") and optionally filter the Stage 03 Graph canvas ("all", "tension_hypothesis", "confirmed").'],
 ];
@@ -128,7 +157,7 @@ export const FIELDNOTES_AGENT_TOOLS: ReadonlyArray<FieldNotesToolDefinition> = T
   }),
 );
 
-export const READ_ONLY_TOOL_WHITELIST = new Set(['inspect_workspace', 'list_curated_slices', 'inspect_ontology_and_graph', 'run_epistemic_auditor']);
+export const READ_ONLY_TOOL_WHITELIST = new Set(['inspect_workspace', 'list_curated_slices', 'inspect_ontology_and_graph', 'run_epistemic_auditor', 'find_duplicate_sources']);
 
 type ToolOutcome = { ok: boolean; result: Record<string, unknown>; error?: string };
 
@@ -141,7 +170,7 @@ function stableSerializeArgs(value: unknown): string {
 }
 
 export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
-  const { db, blobStorage, modelRouter, skillRegistry, projectId, stage, userMsgId, readOnlyTurn = false, readOnlyReason = null, signal, callbacks } = params;
+  const { db, blobStorage, modelRouter, skillRegistry, projectId, stage, userMsgId, readOnlyTurn = false, readOnlyReason = null, allowSourceDelete = true, signal, callbacks } = params;
   const state: ToolDispatcherState = { executedTools: [], executedSkills: [], latestWorkspace: null, latestPageUpdate: null, latestArtifact: null, collectedActions: [] };
 
   let lastEntityTypeIds: string[] = [];
@@ -151,17 +180,42 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
   const inFlightWrites = new Map<string, Promise<ToolOutcome>>();
   const skillCategoryChains = new Map<string, Promise<unknown>>();
 
-  const exposedTools: ReadonlyArray<FieldNotesToolDefinition> = readOnlyTurn
+  const exposedTools: ReadonlyArray<FieldNotesToolDefinition> = (readOnlyTurn
     ? FIELDNOTES_AGENT_TOOLS.filter((t) => READ_ONLY_TOOL_WHITELIST.has(t.name)).map((t) =>
         t.name === 'run_epistemic_auditor' ? { ...t, mutatesWorkspace: false, annotations: READ_ONLY_ANNOTATIONS } : t,
       )
-    : FIELDNOTES_AGENT_TOOLS;
+    : FIELDNOTES_AGENT_TOOLS
+  ).filter((t) => (t.name === 'delete_source' ? !readOnlyTurn && allowSourceDelete : true));
 
   const dedupeKeyOf = (toolName: string, rawArgs: Record<string, unknown>): string => {
     const scope = userMsgId ?? projectId;
-    return toolName === 'run_grounded_synthesizer'
-      ? `${scope}::run_grounded_synthesizer::${String(rawArgs.artifactKind ?? 'custom')}::${String(rawArgs.targetSectionIndex ?? 'full')}`
-      : `${scope}::${toolName}::${stableSerializeArgs(rawArgs)}`;
+    if (toolName === 'run_grounded_synthesizer') {
+      return `${scope}::run_grounded_synthesizer::${String(rawArgs.artifactKind ?? 'custom')}::${String(rawArgs.targetSectionIndex ?? 'full')}`;
+    }
+    if (toolName === 'restore_source' || toolName === 'delete_source') {
+      if (params.sourceWrite?.tool === toolName) {
+        return `${scope}::${toolName}::bound`;
+      }
+      const normStr = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+      let normSourceId = normStr(rawArgs.sourceId);
+      const normQuery = normStr(rawArgs.query);
+      let normExpectedDeletedAt = normStr(rawArgs.expectedDeletedAt);
+      if (toolName === 'restore_source' && normSourceId.includes('::')) {
+        const sepIdx = normSourceId.indexOf('::');
+        const chipTs = normSourceId.slice(sepIdx + 2).trim();
+        normSourceId = normSourceId.slice(0, sepIdx).trim();
+        if (!normExpectedDeletedAt && chipTs) normExpectedDeletedAt = chipTs;
+      }
+      const normMode = normStr(rawArgs.targetMode) || (normSourceId ? 'id' : normQuery ? 'title' : 'latest');
+      if (toolName === 'restore_source') {
+        if (!normSourceId && !normQuery) {
+          return `${scope}::restore_source::latest`;
+        }
+        return `${scope}::restore_source::${normMode}::${(normSourceId || normQuery).toLowerCase()}::${normExpectedDeletedAt}`;
+      }
+      return `${scope}::delete_source::${normMode}::${(normSourceId || normQuery).toLowerCase()}`;
+    }
+    return `${scope}::${toolName}::${stableSerializeArgs(rawArgs)}`;
   };
 
   const makeCtx = (skillName: string): SkillExecutionContext => ({
@@ -205,6 +259,47 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       const error = `Unknown tool "${toolName}".`;
       return Promise.resolve({ ok: false, result: { error }, error });
     }
+    if (toolName === 'delete_source' && (readOnlyTurn || !allowSourceDelete)) {
+      const reason = 'delete_source requires an explicit user request to delete a whole source and is blocked in read-only or non-delete turns.';
+      state.executedTools.push({ toolName, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: 'Blocked delete_source call.', error: reason });
+      return Promise.resolve({
+        ok: false,
+        result: { ok: false, blocked: true, ...(readOnlyTurn ? { blockedReadOnlyTurn: true } : {}), toolName, reason, error: reason },
+        error: reason,
+      });
+    }
+    if ((toolName === 'delete_source' || toolName === 'restore_source') && params.sourceWrite !== undefined) {
+      const target = params.sourceWrite;
+      const value = (arg: unknown) => typeof arg === 'string' ? arg.trim() || null : null;
+      const rawMode = rawArgs?.targetMode;
+      const matchesSingle = (tMode: 'id' | 'title' | null, tId: string | null, tQuery: string | null): boolean => {
+        if (tMode === 'id') {
+          return value(rawArgs?.sourceId) === tId && !value(rawArgs?.query) && (rawMode == null || rawMode === 'id');
+        }
+        if (tMode === 'title') {
+          return value(rawArgs?.query) === tQuery && !value(rawArgs?.sourceId) && (rawMode == null || rawMode === 'title');
+        }
+        return !value(rawArgs?.sourceId) && !value(rawArgs?.query) && rawMode == null;
+      };
+      const targetMatches = (() => {
+        if (!target || target.tool !== toolName) return false;
+        if (target.targetCandidates && target.targetCandidates.length > 0) {
+          return target.targetCandidates.some((c) =>
+            matchesSingle(
+              c.targetMode,
+              c.targetMode === 'id' ? c.targetValue : null,
+              c.targetMode === 'title' ? c.targetValue : null,
+            ),
+          );
+        }
+        return matchesSingle(target.targetMode, target.sourceId, target.query);
+      })();
+      if (!targetMatches) {
+        const error = 'This source action does not match the requested operation or target.';
+        state.executedTools.push({ toolName, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+        return Promise.resolve({ ok: false, result: { blocked: true, error }, error });
+      }
+    }
     if (readOnlyTurn) {
       const asksWrite = toolName === 'run_epistemic_auditor' && rawArgs !== null && typeof rawArgs === 'object' && (rawArgs as { readOnly?: unknown }).readOnly === false;
       if (!READ_ONLY_TOOL_WHITELIST.has(toolName) || asksWrite) {
@@ -217,6 +312,12 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     const dedupeKey = dedupeKeyOf(toolName, rawArgs);
     if (!def.mutatesWorkspace) return runToolBody(def, rawArgs, dedupeKey);
 
+    if ((toolName === 'restore_source' || toolName === 'delete_source') && params.sourceWrite?.tool === toolName) {
+      const priorTool = committedByTool.get(toolName);
+      if (priorTool) {
+        return Promise.resolve({ ok: priorTool.outcome.ok, result: { ...priorTool.outcome.result, deduplicated: true } });
+      }
+    }
     const prior = committedWrites.get(dedupeKey);
     if (prior) return Promise.resolve({ ok: prior.outcome.ok, result: { ...prior.outcome.result, deduplicated: true } });
     const inFlight = inFlightWrites.get(dedupeKey);
@@ -412,6 +513,222 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       return recordOutcome(def, key, pageUpdate.summary, !res.alreadyIngested, {
         presetId: args.presetId, alreadyIngested: res.alreadyIngested,
         sourceCount: res.workspace.sources.length, sliceCount: res.workspace.slices.length,
+      });
+    },
+    async find_duplicate_sources(def, _raw, key) {
+      callbacks?.onStepProgress?.('Scanning active Stage 01 sources for duplicates…', def.skillName);
+      const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
+      const groups = scan.duplicateGroups.map((g) => ({
+        ...g,
+        suspected: Boolean(g.suspected ?? g.matchKind === 'title_filename'),
+      }));
+      const confirmedCount = groups.filter((g) => !g.suspected).length;
+      const suspectedCount = groups.filter((g) => g.suspected).length;
+      const summary = groups.length === 0
+        ? `Scanned ${scan.totalActiveSources} active source(s): no duplicates found.`
+        : `Found ${groups.length} duplicate group(s) (${confirmedCount} confirmed content match, ${suspectedCount} suspected title/filename without verified original hash) across ${scan.totalActiveSources} active source(s). Suspected groups must not be auto-deleted in batch.`;
+      return recordOutcome(def, key, summary, false, {
+        totalActiveSources: scan.totalActiveSources,
+        duplicateSourceCount: scan.duplicateSourceCount,
+        confirmedCount,
+        suspectedCount,
+        duplicateGroups: groups,
+        note: suspectedCount > 0
+          ? 'Groups with suspected=true (title_filename) have no verified original file SHA-256 hash and must NOT be batch-deleted automatically.'
+          : undefined,
+        summary,
+      });
+    },
+    async delete_source(def, raw, key) {
+      const args = DeleteSourceArgsSchema.parse(raw);
+      const reqId = args.sourceId?.trim() || '';
+      const reqQuery = args.query?.trim() || '';
+      const mode = args.targetMode ?? (reqId ? 'id' : reqQuery ? 'title' : null);
+      if (!mode || (mode === 'id' && !reqId) || (mode === 'title' && !reqQuery)) {
+        const error = 'Specify sourceId or exact title.';
+        state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+        return { ok: false, result: { ok: false, ambiguous: true, error }, error };
+      }
+      const ws = await hydrateEnrichedWorkspace(db, projectId);
+      const active = ws.sources;
+      let target: (typeof active)[number] | null = null;
+      const boundCandidates =
+        params.sourceWrite?.tool === 'delete_source' &&
+        params.sourceWrite.targetCandidates &&
+        params.sourceWrite.targetCandidates.length > 0
+          ? params.sourceWrite.targetCandidates
+          : null;
+      if (boundCandidates) {
+        const matches = matchSourcesByTargetCandidates(active, boundCandidates);
+        if (matches.length === 0) {
+          const label = reqId || reqQuery || boundCandidates[0]!.targetValue;
+          const error = `Active source "${label}" was not found.`;
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, notFound: true, error }, error };
+        }
+        if (matches.length > 1) {
+          const candidates = matches.map((m) => ({ id: m.id, title: m.title, filename: m.filename }));
+          const error = 'Ambiguous source target; wrap the exact title in quotes or specify the exact source ID.';
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, ambiguous: true, candidates, error }, error };
+        }
+        if (params.sourceWrite?.resolvedSourceId && matches[0]!.id !== params.sourceWrite.resolvedSourceId) {
+          const error = 'Resolved target changed concurrently.';
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, blocked: true, error }, error };
+        }
+        target = matches[0]!;
+      } else if (mode === 'id') {
+        target = active.find((s) => s.id === reqId) ?? active.find((s) => s.id.toLowerCase() === reqId.toLowerCase()) ?? null;
+        if (!target) {
+          const error = `Active source "${reqId}" was not found.`;
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, notFound: true, error }, error };
+        }
+        if (params.sourceWrite?.tool === 'delete_source' && params.sourceWrite.resolvedSourceId && target.id !== params.sourceWrite.resolvedSourceId) {
+          const error = 'Resolved target changed concurrently.';
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, blocked: true, error }, error };
+        }
+      } else {
+        const ql = reqQuery.toLowerCase();
+        const matches = active.filter((s) => s.title.trim().toLowerCase() === ql);
+        if (matches.length === 0) {
+          const error = `No active source had exact title "${reqQuery}".`;
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, notFound: true, error }, error };
+        }
+        if (matches.length > 1) {
+          const candidates = matches.map((m) => ({ id: m.id, title: m.title, filename: m.filename }));
+          const error = `Title "${reqQuery}" matched ${matches.length} active sources. Specify an exact sourceId.`;
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, ambiguous: true, candidates, error }, error };
+        }
+        if (params.sourceWrite?.tool === 'delete_source' && params.sourceWrite.resolvedSourceId && matches[0]!.id !== params.sourceWrite.resolvedSourceId) {
+          const error = 'Resolved target changed concurrently.';
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, blocked: true, error }, error };
+        }
+        target = matches[0]!;
+      }
+      callbacks?.onStepProgress?.(`Moving source "${target.title}" to trash…`, def.skillName);
+      const res = await softDeleteSourceInDb(db, projectId, target.id);
+      const isZh = /[\u4e00-\u9fff]/.test(res.title);
+      const summary = isZh
+        ? `已将「${res.title}」（${res.sourceId}）移至回收站：隐藏 ${res.sliceCount} 条摘录，${res.orphanNodeCount} 个关联实体节点和 ${res.orphanEdgeCount} 条关系已同步隐藏。`
+        : `Moved "${res.title}" (${res.sourceId}) to trash: hid ${res.sliceCount} excerpt(s), ${res.orphanNodeCount} orphan node(s), and ${res.orphanEdgeCount} orphan edge(s).`;
+      const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
+      await publishWorkspace(res.workspace, pageUpdate, 'sources');
+      state.collectedActions.push({
+        id: `act-restore-source-${res.sourceId}`,
+        label: isZh ? `撤销删除「${res.title}」` : `Undo delete "${res.title}"`,
+        actionType: 'restore_source',
+        payload: `${res.sourceId}::${res.deletedAt}`,
+      });
+      return recordOutcome(def, key, summary, true, {
+        sourceId: res.sourceId, title: res.title, sliceCount: res.sliceCount,
+        orphanNodeCount: res.orphanNodeCount, orphanEdgeCount: res.orphanEdgeCount,
+        deletedAt: res.deletedAt, summary, replyText: summary,
+      });
+    },
+    async restore_source(def, raw, key) {
+      const args = RestoreSourceArgsSchema.parse(raw);
+      const rawId = args.sourceId?.trim() || '';
+      const sepIdx = rawId.indexOf('::');
+      const actualSourceId = (sepIdx >= 0 ? rawId.slice(0, sepIdx) : rawId).trim() || null;
+      const chipDeletedAt = sepIdx >= 0 ? rawId.slice(sepIdx + 2).trim() || null : null;
+      const expectedDeletedAt = args.expectedDeletedAt?.trim() || chipDeletedAt || null;
+      const reqQuery = args.query?.trim() || null;
+      const mode = args.targetMode ?? (actualSourceId ? 'id' : reqQuery ? 'title' : null);
+      callbacks?.onStepProgress?.(
+        mode === 'id' && actualSourceId
+          ? `Restoring source "${actualSourceId}" from trash…`
+          : mode === 'title' && reqQuery
+            ? `Restoring source titled "${reqQuery}" from trash…`
+            : 'Restoring most recently deleted source from trash…',
+        def.skillName,
+      );
+      const boundRestoreCandidates =
+        params.sourceWrite?.tool === 'restore_source' &&
+        params.sourceWrite.targetCandidates &&
+        params.sourceWrite.targetCandidates.length > 0
+          ? params.sourceWrite.targetCandidates
+          : null;
+      if (params.sourceWrite?.tool === 'restore_source' && params.sourceWrite.resolvedSourceId) {
+        const trashed = await listTrashedSourcesInDb(db, projectId);
+        const expectedId = params.sourceWrite.resolvedSourceId;
+        const singleCandidates = boundRestoreCandidates ?? (
+          mode === 'id' && actualSourceId
+            ? [{ targetMode: 'id' as const, targetValue: actualSourceId }]
+            : mode === 'title' && reqQuery
+              ? [{ targetMode: 'title' as const, targetValue: reqQuery }]
+              : null
+        );
+        if (singleCandidates) {
+          const matches = matchSourcesByTargetCandidates(trashed, singleCandidates);
+          if (matches.length === 0) {
+            const error = `Trashed source "${reqQuery ?? actualSourceId ?? singleCandidates[0]!.targetValue}" was not found.`;
+            state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+            return { ok: false, result: { ok: false, notFound: true, error }, error };
+          }
+          if (matches.length > 1) {
+            const candidates = matches.map((r) => ({ id: r.id, title: r.title, filename: r.filename, deletedAt: r.deletedAt }));
+            const error = 'Ambiguous source target; wrap the exact title in quotes or specify the exact source ID.';
+            state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+            return { ok: false, result: { ok: false, ambiguous: true, candidates, error }, error };
+          }
+          if (matches[0]!.id !== expectedId) {
+            const error = 'Resolved target changed concurrently.';
+            state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+            return { ok: false, result: { ok: false, blocked: true, error }, error };
+          }
+        } else if (trashed.length > 0 && trashed[0]!.id !== expectedId) {
+          const error = 'Resolved target changed concurrently.';
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, blocked: true, error }, error };
+        }
+      }
+      let res;
+      try {
+        res = await restoreSourceInDb(db, projectId, mode === 'id' ? actualSourceId : null, {
+          query: mode === 'title' ? reqQuery : null,
+          targetMode: mode,
+          targetCandidates: boundRestoreCandidates,
+          expectedDeletedAt,
+        });
+      } catch (err) {
+        if (err instanceof SourceNotFoundError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, notFound: true, error: err.message }, error: err.message };
+        }
+        if (err instanceof SourceNotTrashedError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, alreadyActive: true, sourceId: err.sourceId, error: err.message }, error: err.message };
+        }
+        if (err instanceof SourceRestoreAmbiguousError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, ambiguous: true, candidates: err.candidates, error: err.message }, error: err.message };
+        }
+        if (err instanceof SourceRestoreBatchMismatchError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, staleUndoToken: true, sourceId: err.sourceId, error: err.message }, error: err.message };
+        }
+        if (err instanceof TrashEmptyError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, trashEmpty: true, error: err.message }, error: err.message };
+        }
+        throw err;
+      }
+      const isZh = /[\u4e00-\u9fff]/.test(res.title);
+      const summary = isZh
+        ? `已恢复「${res.title}」（${res.sourceId}）：恢复 ${res.sliceCount} 条摘录、${res.restoredNodeCount} 个关联实体节点和 ${res.restoredEdgeCount} 条关系。`
+        : `Restored "${res.title}" (${res.sourceId}): restored ${res.sliceCount} excerpt(s), ${res.restoredNodeCount} node(s), and ${res.restoredEdgeCount} edge(s).`;
+      const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
+      await publishWorkspace(res.workspace, pageUpdate, 'sources');
+      return recordOutcome(def, key, summary, true, {
+        sourceId: res.sourceId, title: res.title, sliceCount: res.sliceCount,
+        restoredNodeCount: res.restoredNodeCount, restoredEdgeCount: res.restoredEdgeCount,
+        summary, replyText: summary,
       });
     },
     async navigate_stage(def, raw, key) {

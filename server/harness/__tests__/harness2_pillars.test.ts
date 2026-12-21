@@ -391,7 +391,7 @@ describe('Harness² Three Pillars (Modules A + B + C)', () => {
         const listJson = (await listRes.json()) as {
           result: { tools: Array<{ name: string; annotations?: { readOnlyHint: boolean; destructiveHint: boolean } }> };
         };
-        assert.equal(listJson.result.tools.length, 12);
+        assert.equal(listJson.result.tools.length, 15);
         const inspectTool = listJson.result.tools.find((t) => t.name === 'inspect_workspace');
         const synthTool = listJson.result.tools.find((t) => t.name === 'run_grounded_synthesizer');
         assert.equal(inspectTool?.annotations?.readOnlyHint, true);

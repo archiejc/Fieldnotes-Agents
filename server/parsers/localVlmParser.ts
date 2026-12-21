@@ -84,7 +84,12 @@ async function fetchWithTimeout(
 ): Promise<Response> {
   const controller = new AbortController();
   let timedOut = false;
-  const onOuterAbort = () => controller.abort(outerSignal?.reason ?? new Error('Aborted'));
+  const onOuterAbort = () => {
+    const reason = outerSignal?.reason instanceof Error && outerSignal.reason.name === 'AbortError'
+      ? outerSignal.reason
+      : Object.assign(new Error('Local VLM request cancelled by caller AbortSignal.'), { name: 'AbortError' });
+    controller.abort(reason);
+  };
   if (outerSignal) {
     if (outerSignal.aborted) onOuterAbort();
     else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
@@ -108,6 +113,7 @@ async function fetchWithTimeout(
 export async function getLocalVlmStatus(
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
   fetchFn?: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<LocalVlmStatus> {
   const sourceEnv = env ?? process.env;
   const rawUrl = sourceEnv.FIELDNOTES_LOCAL_VLM_URL;
@@ -120,10 +126,10 @@ export async function getLocalVlmStatus(
   const effectiveFetch = fetchFn ?? globalThis.fetch;
   const headers = buildAuthHeaders(apiKey);
   try {
-    let res = await fetchWithTimeout(effectiveFetch, `${baseUrl}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS);
+    let res = await fetchWithTimeout(effectiveFetch, `${baseUrl}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS, signal);
     let endpoint = baseUrl;
     if (res.status === 404 && appendedV1) {
-      const fb = await fetchWithTimeout(effectiveFetch, `${rawTrimmed}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS);
+      const fb = await fetchWithTimeout(effectiveFetch, `${rawTrimmed}/models`, { method: 'GET', headers }, HEALTH_PROBE_TIMEOUT_MS, signal);
       if (fb.ok) {
         res = fb;
         endpoint = rawTrimmed;
@@ -141,12 +147,22 @@ export async function getLocalVlmStatus(
   }
 }
 
+function throwIfLocalVlmAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error && signal.reason.name === 'AbortError') throw signal.reason;
+  const err = new Error('Local VLM parsing cancelled by caller AbortSignal.');
+  err.name = 'AbortError';
+  throw err;
+}
+
 /** Parses a PDF by rasterizing pages and dispatching PNG data URIs to an OpenAI-compatible local VLM endpoint. */
 export async function parsePdfWithLocalVlm(
   input: Pick<ModalityParseInput, 'buffer' | 'filename' | 'title' | 'localPath'>,
   ctx?: Partial<ModalityParserContext>,
   opts?: LocalVlmParseOptions,
 ): Promise<LocalVlmParseResult> {
+  const signal = opts?.signal ?? ctx?.signal;
+  throwIfLocalVlmAborted(signal);
   const startedAt = Date.now();
   const sourceEnv = opts?.env ?? process.env;
   const rawUrl = sourceEnv.FIELDNOTES_LOCAL_VLM_URL;
@@ -161,13 +177,15 @@ export async function parsePdfWithLocalVlm(
   const timeoutMs = clampInt(opts?.timeoutMs ?? sourceEnv.FIELDNOTES_VISION_TIMEOUT_MS, DEFAULT_LOCAL_VLM_TIMEOUT_MS, 100, 600_000);
   let modelId = sourceEnv.FIELDNOTES_LOCAL_VLM_MODEL?.trim() || '';
   if (!modelId) {
-    const status = await getLocalVlmStatus(sourceEnv, effectiveFetch);
+    throwIfLocalVlmAborted(signal);
+    const status = await getLocalVlmStatus(sourceEnv, effectiveFetch, signal);
+    throwIfLocalVlmAborted(signal);
     modelId = status.model || status.availableModels[0] || 'default';
   }
   const headers = buildAuthHeaders(apiKey, true);
 
   const res = await runVisionPdfPipeline({
-    input, ctx, startedAt, env: sourceEnv, keepFiles: false, allowPureJsFallback: opts?.allowPureJsFallback,
+    input, ctx, signal, startedAt, env: sourceEnv, keepFiles: false, allowPureJsFallback: opts?.allowPureJsFallback,
     maxPages: opts?.maxPages, dpi: opts?.dpi, forceRenderBackend: opts?.forceRenderBackend, concurrency, batchPages,
     provenance: 'local_vlm_openai', parserMode: 'local_vlm_openai', accelerator: 'local_vlm_openai',
     emitStepMessage: 'Rasterizing PDF pages for Local VLM vision extraction',
@@ -178,6 +196,7 @@ export async function parsePdfWithLocalVlm(
     defaultFailureReason: 'Local VLM returned no extractable document blocks.',
     formatError: (err) => redactSecret(err instanceof Error ? err.message : String(err), apiKey),
     dispatchBatch: async (batch, prompt, pageNumbers) => {
+      throwIfLocalVlmAborted(signal);
       const contentParts = [
         { type: 'text' as const, text: prompt },
         ...batch.map((p) => ({ type: 'image_url' as const, image_url: { url: `data:image/png;base64,${p.pngBuffer.toString('base64')}` } })),
@@ -191,7 +210,7 @@ export async function parsePdfWithLocalVlm(
           body: JSON.stringify({ model: modelId, temperature: 0, messages: [{ role: 'system', content: VISION_EXTRACTION_SYSTEM_INSTRUCTION }, { role: 'user', content: contentParts }] }),
         },
         timeoutMs,
-        opts?.signal,
+        signal,
       );
       if (!httpRes.ok) {
         const errBody = await httpRes.text().catch(() => '');
@@ -201,5 +220,6 @@ export async function parsePdfWithLocalVlm(
       return extractChatCompletionText(await httpRes.json());
     },
   });
+  throwIfLocalVlmAborted(signal);
   return res.ok ? { ...res, modelId, endpoint: baseUrl, provenance: 'local_vlm_openai' } : res;
 }

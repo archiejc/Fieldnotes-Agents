@@ -583,13 +583,16 @@ function inferDefaultEdgeNature(triple: RelationTriple, relationName: string): E
 }
 
 export function deriveKnowledgeGraph(state: StudioState, includeSuggested = state.includeSuggestedInGraph): DerivedKnowledgeGraph {
-  const includedSources = new Map(state.sources.filter((s) => s.included).map((s) => [s.id, s]));
+  const activeSources = state.sources.filter((s) => !s.deletedAt);
+  const activeSourceIds = new Set(activeSources.map((s) => s.id));
+  const includedSources = new Map(activeSources.filter((s) => s.included).map((s) => [s.id, s]));
   const includedIds = new Set(includedSources.keys());
-  const focusByAnchor = new Map(state.slices.map((sl) => [sl.anchorId, sl.focused]));
-  const focusById = new Map(state.slices.map((sl) => [sl.id, sl.focused]));
-  const sliceIdByAnchor = new Map(state.slices.map((sl) => [sl.anchorId, sl.id]));
-  const allSliceIds = new Set(state.slices.map((sl) => sl.id));
-  const focusedSliceIds = new Set(state.slices.filter((sl) => sl.focused).map((sl) => sl.id));
+  const activeSlices = state.slices.filter((sl) => activeSourceIds.has(sl.sourceId));
+  const focusByAnchor = new Map(activeSlices.map((sl) => [sl.anchorId, sl.focused]));
+  const focusById = new Map(activeSlices.map((sl) => [sl.id, sl.focused]));
+  const sliceIdByAnchor = new Map(activeSlices.map((sl) => [sl.anchorId, sl.id]));
+  const allSliceIds = new Set(activeSlices.map((sl) => sl.id));
+  const focusedSliceIds = new Set(activeSlices.filter((sl) => sl.focused).map((sl) => sl.id));
   const entityTypeMap = new Map(state.entityTypes.map((t) => [t.id, t]));
   const relationTypeMap = new Map(state.relationTypes.map((r) => [r.id, r]));
   const metaMap = new Map<string, CanonicalNodeMeta>((state.canonicalNodes ?? (state.isCase04Seed !== false ? CASE_04_INITIAL_NODES : [])).map((n) => [n.id, n]));

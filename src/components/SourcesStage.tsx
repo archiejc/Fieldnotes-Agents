@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Code2, Image as ImageIcon, RefreshCw, Search, SlidersHorizontal, UploadCloud, Volume2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Code2, Image as ImageIcon, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, UploadCloud, Volume2, X } from 'lucide-react';
 import { SLICE_FOCUS_THEMES, type DataSlice, type ProjectSource, type ProjectThemeItem, type SliceContentCategory, type SliceFocusThemeId, type SourceModality } from '../domain/data';
 import { classifySliceForStage01, computeStage01CategoryCounts, filterStage01Slices } from '../domain/curationHelpers';
 import { computeSliceDistribution } from '../domain/distribution';
@@ -12,6 +12,14 @@ import { BreadcrumbDrillBar, type BreadcrumbNode } from './BreadcrumbDrillBar';
 import { PdfAnchorPreview } from './PdfAnchorPreview';
 import { getThemeAccentDotClass } from './SliceDistributionChart';
 import { BTN_ACCENT_CHIP, BTN_SUBTLE_CHIP, ClipPlayButton, StageFooterBar, formatClipTime, isThemeKeySelected, resolveThemeTakeaway } from './stageSharedUi';
+
+export interface UndoDeleteBannerInfo {
+  sourceId: string;
+  title: string;
+  sliceCount: number;
+  orphanNodeCount: number;
+  orphanEdgeCount: number;
+}
 
 export interface SourcesStageProps {
   projectId?: string;
@@ -26,7 +34,12 @@ export interface SourcesStageProps {
   activeThemeSlug?: string;
   projectThemes?: ReadonlyArray<ProjectThemeItem>;
   reslicingSourceId?: string | null;
+  deletingSourceId?: string | null;
+  undoDeleteBanner?: UndoDeleteBannerInfo | null;
   onResliceSource?: (sourceId: string) => void;
+  onDeleteSource?: (sourceId: string) => void | Promise<void>;
+  onUndoDelete?: (sourceId: string) => void | Promise<void>;
+  onDismissUndoDelete?: () => void;
   onUpdateFilters: (patch: CurateFilterPatch) => void;
   onResetFilters: () => void;
   onToggleSliceFocus?: (sliceId: string) => void;
@@ -283,8 +296,9 @@ export function shouldHideRedundantDetailRawQuote(
 export function SourcesStage({
   projectId, sources, slices, highlightedSliceId, sourceFilterId, modalityFilter,
   contentCategoryFilter = null, signalFilterId, activeSliceTheme, activeThemeSlug,
-  projectThemes, reslicingSourceId = null, onResliceSource, onUpdateFilters,
-  onResetFilters, onToggleSliceFocus, onDropFiles,
+  projectThemes, reslicingSourceId = null, deletingSourceId = null, undoDeleteBanner = null,
+  onResliceSource, onDeleteSource, onUndoDelete, onDismissUndoDelete,
+  onUpdateFilters, onResetFilters, onToggleSliceFocus, onDropFiles,
 }: SourcesStageProps) {
   const { locale } = useLocale();
   const isEn = locale === 'en';
@@ -292,6 +306,7 @@ export function SourcesStage({
   const [showDetailLatex, setShowDetailLatex] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [themesDrawerOpen, setThemesDrawerOpen] = useState(false);
+  const [confirmDeleteSourceId, setConfirmDeleteSourceId] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>(() => Object.create(null) as Record<string, boolean>);
@@ -302,8 +317,10 @@ export function SourcesStage({
   const markFailedImage = (k: string) => setFailedImageIds((p) => Object.assign(Object.create(null) as Record<string, boolean>, p, { [k]: true }));
 
   const sourceMap = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
+  const countSlicesForSource = (srcId: string) => slices.filter((item) => item.sourceId === srcId).length;
   useEffect(() => { if (highlightedSliceId) setDrilledSliceId(highlightedSliceId); }, [highlightedSliceId]);
-  useEffect(() => { setShowDetailLatex(false); }, [drilledSliceId]);
+  useEffect(() => { setShowDetailLatex(false); setConfirmDeleteSourceId(null); }, [drilledSliceId]);
+  useEffect(() => { setConfirmDeleteSourceId(null); }, [sourceFilterId]);
 
   const effectiveProjectThemes = useMemo(() => {
     const base = projectThemes?.length ? projectThemes : isEn && slices.some((sl) => sl.id.startsWith('SLC-')) ? CASE_04_EN_THEMES : undefined;
@@ -639,6 +656,59 @@ export function SourcesStage({
                   : (isEn ? 'Include excerpt in current scope' : '将此摘录纳入当前范围')}</button>
             )}
           </div>
+          {src && onDeleteSource && (
+            <div className="py-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)]">
+              <span className="text-[12.5px] text-[var(--ink-secondary)]">
+                {isEn ? `Parent source: ${src.title}` : `所属资料：${src.title}`}
+              </span>
+              {confirmDeleteSourceId === src.id ? (
+                <div
+                  role="alertdialog"
+                  data-testid="stage-delete-source-confirm"
+                  className="w-full rounded-[8px] border border-[var(--danger-border)] bg-[var(--danger-tint)] p-3 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <p className="text-[12.5px] text-[var(--ink)] tabular-nums">
+                    {isEn
+                      ? `Removes this source and ${countSlicesForSource(src.id)} excerpt${countSlicesForSource(src.id) === 1 ? '' : 's'}. You can restore it anytime from Trash.`
+                      : `将移除此资料及 ${countSlicesForSource(src.id)} 条摘录，可在回收站随时恢复`}
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSourceId(null)}
+                      className="h-7 px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-secondary)] cursor-pointer"
+                    >
+                      {isEn ? 'Cancel' : '取消'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="stage-delete-source-confirm-btn"
+                      disabled={deletingSourceId === src.id}
+                      onClick={() => {
+                        setConfirmDeleteSourceId(null);
+                        setDrilledSliceId(null);
+                        void onDeleteSource(src.id);
+                      }}
+                      className="h-7 px-2.5 rounded-[6px] bg-[var(--danger)] hover:opacity-90 text-[#FFFFFF] text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {deletingSourceId === src.id ? (isEn ? 'Removing…' : '移除中…') : (isEn ? 'Delete source' : '移入回收站')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid={`detail-delete-source-btn-${src.id}`}
+                  disabled={Boolean(deletingSourceId)}
+                  onClick={() => setConfirmDeleteSourceId(src.id)}
+                  className="h-[30px] px-2.5 rounded-[6px] border border-[var(--danger-border)] bg-[var(--surface)] hover:bg-[var(--danger-tint)] text-[12px] font-medium text-[var(--danger-text)] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isEn ? 'Delete source' : '删除资料'}</span>
+                </button>
+              )}
+            </div>
+          )}
         </dl>
       </article>
     );
@@ -702,6 +772,18 @@ export function SourcesStage({
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${reslicingSourceId === selectedSource.id ? 'animate-spin' : ''}`} aria-hidden="true" />
                 <span>{reslicingSourceId === selectedSource.id ? (isEn ? 'Re-extracting…' : '正在重新提取…') : (isEn ? 'Re-extract' : '重新提取')}</span></button>
             )}
+            {selectedSource && onDeleteSource && (
+              <button
+                type="button"
+                data-testid="delete-selected-source-btn"
+                disabled={Boolean(deletingSourceId)}
+                onClick={() => setConfirmDeleteSourceId(confirmDeleteSourceId === selectedSource.id ? null : selectedSource.id)}
+                className={`${TOOLBAR_CHIP_CLS} border-[var(--danger-border)] bg-[var(--surface)] hover:bg-[var(--danger-tint)] text-[var(--danger-text)] gap-1.5 font-medium`}
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{isEn ? 'Delete' : '删除'}</span>
+              </button>
+            )}
             <div className="relative w-[170px] sm:w-[215px]">
               <input
                 ref={searchInputRef} type="search" value={searchQuery}
@@ -729,6 +811,80 @@ export function SourcesStage({
             )}
           </>
         )} />
+
+      {undoDeleteBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="source-undo-delete-banner"
+          className="px-5 py-2.5 border-b border-[var(--accent-border)] bg-[var(--accent-tint)] flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <p className="text-[12.5px] text-[var(--ink)] tabular-nums min-w-0 flex-1">
+            {isEn
+              ? `Removed "${undoDeleteBanner.title}" (${undoDeleteBanner.sliceCount} excerpt${undoDeleteBanner.sliceCount === 1 ? '' : 's'}) to Trash.`
+              : `已将「${undoDeleteBanner.title}」（${undoDeleteBanner.sliceCount} 条摘录）移入回收站。`}
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            {onUndoDelete && (
+              <button
+                type="button"
+                data-testid="source-undo-delete-btn"
+                onClick={() => void onUndoDelete(undoDeleteBanner.sourceId)}
+                className="h-7 px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-semibold text-[var(--accent-text)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isEn ? 'Undo' : '撤销删除'}</span>
+              </button>
+            )}
+            {onDismissUndoDelete && (
+              <button
+                type="button"
+                data-testid="source-undo-delete-dismiss"
+                aria-label={isEn ? 'Dismiss undo banner' : '关闭撤销提示'}
+                onClick={onDismissUndoDelete}
+                className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!drilledSlice && selectedSource && confirmDeleteSourceId === selectedSource.id && onDeleteSource && (
+        <div
+          role="alertdialog"
+          data-testid="stage-delete-source-confirm"
+          className="px-5 py-2.5 border-b border-[var(--danger-border)] bg-[var(--danger-tint)] flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <p className="text-[12.5px] text-[var(--ink)] tabular-nums min-w-0 flex-1">
+            {isEn
+              ? `Removes "${selectedSource.title}" and ${countSlicesForSource(selectedSource.id)} excerpt${countSlicesForSource(selectedSource.id) === 1 ? '' : 's'}. You can restore it anytime from Trash.`
+              : `将移除「${selectedSource.title}」及 ${countSlicesForSource(selectedSource.id)} 条摘录，可在回收站随时恢复`}
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteSourceId(null)}
+              className="h-7 px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink-secondary)] cursor-pointer"
+            >
+              {isEn ? 'Cancel' : '取消'}
+            </button>
+            <button
+              type="button"
+              data-testid="stage-delete-source-confirm-btn"
+              disabled={deletingSourceId === selectedSource.id}
+              onClick={() => {
+                setConfirmDeleteSourceId(null);
+                void onDeleteSource(selectedSource.id);
+              }}
+              className="h-7 px-2.5 rounded-[6px] bg-[var(--danger)] hover:opacity-90 text-[#FFFFFF] text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+            >
+              {deletingSourceId === selectedSource.id ? (isEn ? 'Removing…' : '移除中…') : (isEn ? 'Delete' : '移入回收站')}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className={drilledSlice ? 'hidden' : 'px-5 py-2.5 border-b border-[var(--border-subtle)] shrink-0 bg-[var(--bg)] space-y-2'}>
         <div className="flex flex-wrap items-center justify-between gap-2">

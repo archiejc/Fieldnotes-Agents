@@ -40,7 +40,7 @@ import { LOCAL_DETERMINISTIC_EMBEDDING_MODEL_ID, LOCAL_DETERMINISTIC_EMBEDDING_S
 import {
   OpenAICompatibleProviderAdapter, createOriginSafeFetch, hasAuthHeaders, isAuthHeaderName, stripAuthHeaders,
 } from './openaiCompatibleProvider';
-import { buildTestResponse } from './providerShared';
+import { buildTestResponse, makeAbortError } from './providerShared';
 
 export { normalizeOrigin, isAuthHeaderName, stripAuthHeaders, hasAuthHeaders };
 
@@ -2625,7 +2625,9 @@ export class ModelRouter implements ManageableModelRouter {
   }
 
   async generateStructured<T>(input: StructuredGenerateInput<T>): Promise<{ data: T; providerId: string; modelId: string }> {
+    if (input.signal?.aborted) throw makeAbortError('Structured generation cancelled by caller AbortSignal.', input.signal);
     let target = await this.resolveSlotTarget(input.slot);
+    if (input.signal?.aborted) throw makeAbortError('Structured generation cancelled by caller AbortSignal.', input.signal);
     let eff = input;
     if (!target && input.slot === 'multimodal_ingest' && !input.attachments?.length) {
       target = await this.resolveSlotTarget('fast_extract');
@@ -2746,9 +2748,12 @@ export class ModelRouter implements ManageableModelRouter {
     throw new ModelNotConfiguredError(candidateSlots[0] ?? 'deep_reasoning', `Provider kind "${k}" does not support agent turns.`);
   }
 
-  async embedTexts(texts: string[], opts?: { isQuery?: boolean }): Promise<{ vectors: number[][]; modelId: string; embeddingSpaceId: string }> {
+  async embedTexts(texts: string[], opts?: { isQuery?: boolean; signal?: AbortSignal }): Promise<{ vectors: number[][]; modelId: string; embeddingSpaceId: string }> {
+    if (opts?.signal?.aborted) throw makeAbortError('Embedding request cancelled by caller AbortSignal.', opts.signal);
     if ((await this.readSlotModes()).embedding === 'disabled') throw new ModelNotConfiguredError('embedding', 'Embedding slot is explicitly disabled.');
+    if (opts?.signal?.aborted) throw makeAbortError('Embedding request cancelled by caller AbortSignal.', opts.signal);
     const target = await this.resolveSlotTarget('embedding');
+    if (opts?.signal?.aborted) throw makeAbortError('Embedding request cancelled by caller AbortSignal.', opts.signal);
     if (!target || target.providerKind === 'local_deterministic') {
       if (target?.providerKind === 'local_deterministic' || this.enableLocalEmbeddingFallback) return embedTextsLocally(texts);
       throw new ModelNotConfiguredError('embedding');
@@ -2768,9 +2773,12 @@ export class ModelRouter implements ManageableModelRouter {
     }
     if (target.providerKind === 'openai_compatible') {
       return { vectors: await this.openaiAdapter({ apiKey: target.apiKey, baseUrl: target.baseUrl, headers: target.extraConfig.headers }).embedTexts(target.modelId,
-        texts), modelId: target.modelId, embeddingSpaceId };
+        texts, opts), modelId: target.modelId, embeddingSpaceId };
     }
-    if (this.enableLocalEmbeddingFallback) return embedTextsLocally(texts);
+    if (this.enableLocalEmbeddingFallback) {
+      if (opts?.signal?.aborted) throw makeAbortError('Embedding request cancelled by caller AbortSignal.', opts.signal);
+      return embedTextsLocally(texts);
+    }
     throw new ModelNotConfiguredError('embedding', `Provider kind "${target.providerKind}" does not support embedding vectors.`);
   }
 }

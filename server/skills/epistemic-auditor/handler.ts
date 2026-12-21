@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { AgentActionChip, EvidenceGapAction } from '../../../src/domain/data';
 import * as schema from '../../db/schema';
 import { applyUserGraphOverrides, hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceHydrator';
@@ -88,24 +88,68 @@ export async function runEpistemicAuditor(
 
     const [
       allSources, allAnchors, allSlices, poolEntityTypes, poolRelationTypes,
-      lenses, memberships, rawNodes, rawMentions, rawTriples, rawTripleSlices, rawOverrides,
+      lenses, memberships, rawNodes, rawMentions, deletedMentionNodeRows, rawTriples, rawTripleSlices, deletedTsRows, rawOverrides,
     ] = await Promise.all([
-      ctx.db.select().from(schema.sources).where(eq(schema.sources.projectId, pid)).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+      ctx.db.select().from(schema.sources)
+        .where(and(eq(schema.sources.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
       ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson })
-        .from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)),
-      ctx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, pid)).orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
+        .from(schema.sourceAnchors)
+        .innerJoin(schema.sources, eq(schema.sourceAnchors.sourceId, schema.sources.id))
+        .where(and(eq(schema.sourceAnchors.projectId, pid), isNull(schema.sources.deletedAt))),
+      ctx.db.select({
+        id: schema.dataSlices.id, projectId: schema.dataSlices.projectId, sourceId: schema.dataSlices.sourceId,
+        anchorId: schema.dataSlices.anchorId, method: schema.dataSlices.method, locator: schema.dataSlices.locator,
+        headline: schema.dataSlices.headline, summary: schema.dataSlices.summary, fieldsJson: schema.dataSlices.fieldsJson,
+        signals: schema.dataSlices.signals, themeIds: schema.dataSlices.themeIds, epistemicBoundary: schema.dataSlices.epistemicBoundary,
+        rawQuote: schema.dataSlices.rawQuote, highlightSpan: schema.dataSlices.highlightSpan,
+        audioRangeJson: schema.dataSlices.audioRangeJson, videoRangeJson: schema.dataSlices.videoRangeJson,
+        regionId: schema.dataSlices.regionId, keyframeId: schema.dataSlices.keyframeId,
+        focused: schema.dataSlices.focused, isStagedPreset: schema.dataSlices.isStagedPreset, presetId: schema.dataSlices.presetId,
+        embedding: schema.dataSlices.embedding, embeddingSpaceId: schema.dataSlices.embeddingSpaceId,
+        sortOrder: schema.dataSlices.sortOrder, createdAt: schema.dataSlices.createdAt, updatedAt: schema.dataSlices.updatedAt,
+      }).from(schema.dataSlices)
+        .innerJoin(schema.sources, eq(schema.dataSlices.sourceId, schema.sources.id))
+        .where(and(eq(schema.dataSlices.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
       ctx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, pid)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
       ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid))
         .orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
       ctx.db.select().from(schema.ontologyLenses).where(eq(schema.ontologyLenses.projectId, pid)).orderBy(asc(schema.ontologyLenses.sortOrder), asc(schema.ontologyLenses.id)),
       ctx.db.select().from(schema.lensTypeMemberships).where(eq(schema.lensTypeMemberships.projectId, pid)).orderBy(asc(schema.lensTypeMemberships.sortOrder), asc(schema.lensTypeMemberships.id)),
       ctx.db.select().from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, pid)).orderBy(asc(schema.canonicalNodes.createdAt), asc(schema.canonicalNodes.id)),
-      ctx.db.select().from(schema.entityMentions).where(eq(schema.entityMentions.projectId, pid)).orderBy(asc(schema.entityMentions.createdAt), asc(schema.entityMentions.id)),
+      ctx.db.select({
+        id: schema.entityMentions.id, projectId: schema.entityMentions.projectId, canonicalNodeId: schema.entityMentions.canonicalNodeId,
+        canonicalName: schema.entityMentions.canonicalName, entityTypeId: schema.entityMentions.entityTypeId,
+        sourceId: schema.entityMentions.sourceId, sliceId: schema.entityMentions.sliceId, anchorId: schema.entityMentions.anchorId,
+        segmentId: schema.entityMentions.segmentId, regionId: schema.entityMentions.regionId, locator: schema.entityMentions.locator,
+        excerpt: schema.entityMentions.excerpt, confidence: schema.entityMentions.confidence, rationale: schema.entityMentions.rationale,
+        status: schema.entityMentions.status, isStagedPreset: schema.entityMentions.isStagedPreset, presetId: schema.entityMentions.presetId,
+        createdAt: schema.entityMentions.createdAt, updatedAt: schema.entityMentions.updatedAt,
+      }).from(schema.entityMentions)
+        .innerJoin(schema.sources, eq(schema.entityMentions.sourceId, schema.sources.id))
+        .where(and(eq(schema.entityMentions.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.entityMentions.createdAt), asc(schema.entityMentions.id)),
+      ctx.db.selectDistinct({ canonicalNodeId: schema.entityMentions.canonicalNodeId })
+        .from(schema.entityMentions)
+        .innerJoin(schema.sources, eq(schema.entityMentions.sourceId, schema.sources.id))
+        .where(and(eq(schema.entityMentions.projectId, pid), eq(schema.entityMentions.isStagedPreset, false), isNotNull(schema.sources.deletedAt))),
       ctx.db.select().from(schema.relationTriples).where(eq(schema.relationTriples.projectId, pid)).orderBy(asc(schema.relationTriples.createdAt), asc(schema.relationTriples.id)),
-      ctx.db.select().from(schema.tripleSlices).where(eq(schema.tripleSlices.projectId, pid)).orderBy(asc(schema.tripleSlices.sortOrder), asc(schema.tripleSlices.id)),
+      ctx.db.select({
+        id: schema.tripleSlices.id, projectId: schema.tripleSlices.projectId, tripleId: schema.tripleSlices.tripleId,
+        sliceId: schema.tripleSlices.sliceId, sourceId: schema.tripleSlices.sourceId, sortOrder: schema.tripleSlices.sortOrder,
+      }).from(schema.tripleSlices)
+        .innerJoin(schema.sources, eq(schema.tripleSlices.sourceId, schema.sources.id))
+        .where(and(eq(schema.tripleSlices.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.tripleSlices.sortOrder), asc(schema.tripleSlices.id)),
+      ctx.db.selectDistinct({ tripleId: schema.tripleSlices.tripleId })
+        .from(schema.tripleSlices)
+        .innerJoin(schema.sources, eq(schema.tripleSlices.sourceId, schema.sources.id))
+        .where(and(eq(schema.tripleSlices.projectId, pid), isNotNull(schema.sources.deletedAt))),
       ctx.db.select().from(schema.userGraphOverrides).where(eq(schema.userGraphOverrides.projectId, pid)).orderBy(asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
     ]);
 
+    const activeSourceIds = new Set(allSources.filter((s) => !s.isStagedPreset).map((s) => s.id));
     const includedSources = allSources.filter((s) => !s.isStagedPreset && s.included);
     const includedSourceMap = new Map(includedSources.map((s) => [s.id, s]));
     const anchorsById = new Map(allAnchors.map((a) => [a.id, a]));
@@ -113,30 +157,64 @@ export async function runEpistemicAuditor(
     const availableStagedPresetIds = new Set(stagedPresetSources.map((s) => (s.presetId || s.id).trim()).filter(Boolean));
     const focusedSlices = allSlices.filter((sl) => !sl.isStagedPreset && sl.focused && includedSourceMap.has(sl.sourceId));
     const focusedSliceMap = new Map(focusedSlices.map((sl) => [sl.id, sl]));
+    const activeSliceIds = new Set(allSlices.filter((sl) => !sl.isStagedPreset).map((sl) => sl.id));
 
     const sliceIdsByTriple = new Map<string, string[]>();
     for (const ts of rawTripleSlices) {
+      if (!activeSourceIds.has(ts.sourceId) || !activeSliceIds.has(ts.sliceId)) continue;
       const list = sliceIdsByTriple.get(ts.tripleId) ?? [];
       list.push(ts.sliceId);
       sliceIdsByTriple.set(ts.tripleId, list);
     }
 
-    const governed = applyUserGraphOverrides({
+    const deletedMentionNodeIds = new Set(deletedMentionNodeRows.map((r) => r.canonicalNodeId));
+    const tripleHadSupportIds = new Set(deletedTsRows.map((r) => r.tripleId));
+    const rawGoverned = applyUserGraphOverrides({
       canonicalNodes: rawNodes.map((n) => ({
         id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId, aliases: [...(n.aliases ?? [])], layoutX: n.layoutX, layoutY: n.layoutY,
       })),
-      mentions: rawMentions.filter((m) => !m.isStagedPreset).map((m) => ({
+      mentions: rawMentions.filter((m) => !m.isStagedPreset && activeSourceIds.has(m.sourceId)).map((m) => ({
         id: m.id, canonicalNodeId: m.canonicalNodeId, canonicalName: m.canonicalName, entityTypeId: m.entityTypeId,
         sourceId: m.sourceId, sliceId: m.sliceId ?? undefined, anchorId: m.anchorId ?? undefined, segmentId: m.segmentId ?? undefined, regionId: m.regionId ?? undefined,
         locator: m.locator, excerpt: m.excerpt, confidence: m.confidence, rationale: m.rationale, status: m.status,
       })),
-      relations: rawTriples.filter((t) => !t.isStagedPreset && t.active).map((t) => ({
-        id: t.id, relationTypeId: t.relationTypeId, fromNodeId: t.fromNodeId, toNodeId: t.toNodeId, sourceIds: [...(t.sourceIds ?? [])], sliceIds: sliceIdsByTriple.get(t.id) ?? [],
-        evidenceNote: t.evidenceNote, confidence: t.confidence, status: t.status, trustTier: t.trustTier, edgeNature: t.edgeNature, judgmentReason: t.judgmentReason ?? undefined,
-      })),
+      relations: rawTriples.filter((t) => !t.isStagedPreset && t.active).map((t) => {
+        const tsSliceIds = sliceIdsByTriple.get(t.id) ?? [];
+        if ((t.sourceIds?.length ?? 0) > 0 || tsSliceIds.length > 0) tripleHadSupportIds.add(t.id);
+        return {
+          id: t.id, relationTypeId: t.relationTypeId, fromNodeId: t.fromNodeId, toNodeId: t.toNodeId,
+          sourceIds: (t.sourceIds ?? []).filter((sid) => activeSourceIds.has(sid)),
+          sliceIds: tsSliceIds,
+          evidenceNote: t.evidenceNote, confidence: t.confidence, status: t.status, trustTier: t.trustTier, edgeNature: t.edgeNature, judgmentReason: t.judgmentReason ?? undefined,
+        };
+      }),
       overrides: mapActiveOverrideRules(rawOverrides),
       nodeMergedIntoMap: new Map(rawNodes.map((n) => [n.id, n.mergedIntoId])),
     });
+    const activeMentionNodeIds = new Set(rawGoverned.mentions.map((m) => m.canonicalNodeId));
+    const resolvedDeletedNodeIds = new Set<string>();
+    for (const nid of deletedMentionNodeIds) {
+      resolvedDeletedNodeIds.add(nid);
+      resolvedDeletedNodeIds.add(rawGoverned.resolveNodeId(nid));
+    }
+    const trashedOnlyNodeIds = new Set<string>();
+    const keptCanonicalNodes = rawGoverned.canonicalNodes.filter((n) => {
+      if (!activeMentionNodeIds.has(n.id) && resolvedDeletedNodeIds.has(n.id)) {
+        trashedOnlyNodeIds.add(n.id);
+        return false;
+      }
+      return true;
+    });
+    const keptNodeIds = new Set(keptCanonicalNodes.map((n) => n.id));
+    const droppedTripleIds = new Set<string>();
+    const keptRelations = rawGoverned.relations
+      .map((r) => ({ ...r, sourceIds: r.sourceIds.filter((sid) => activeSourceIds.has(sid)), sliceIds: r.sliceIds.filter((sid) => activeSliceIds.has(sid)) }))
+      .filter((r) => {
+        const keep = keptNodeIds.has(r.fromNodeId) && keptNodeIds.has(r.toNodeId) && (!(tripleHadSupportIds.has(r.id) || r.sourceIds.length > 0 || r.sliceIds.length > 0) || r.sourceIds.length > 0 || r.sliceIds.length > 0);
+        if (!keep) droppedTripleIds.add(r.id);
+        return keep;
+      });
+    const governed = { ...rawGoverned, canonicalNodes: keptCanonicalNodes, relations: keptRelations };
 
     if (focusedSlices.length === 0 || governed.canonicalNodes.length === 0) {
       await logRun('succeeded', { focusedSliceCount: focusedSlices.length, nodeCount: governed.canonicalNodes.length }, { skipped: true });
@@ -349,7 +427,7 @@ export async function runEpistemicAuditor(
       const nodeIdByNormName = new Map<string, string>();
 
       for (const n of freshNodes) {
-        if (txLocks.resolveNodeId(n.id) !== n.id || txLocks.deletedNodeIds.has(n.id)) continue;
+        if (txLocks.resolveNodeId(n.id) !== n.id || txLocks.deletedNodeIds.has(n.id) || trashedOnlyNodeIds.has(n.id)) continue;
         const lockedName = txLocks.lockedNodeNames.get(n.id);
         const lockedType = txLocks.lockedNodeTypes.get(n.id);
         if (lockedType) retypedNodeIds.add(n.id);
@@ -405,7 +483,10 @@ export async function runEpistemicAuditor(
       const activeTripleBySemKey = new Map<string, typeof freshTriples[number]>();
       for (const t of freshTriples) {
         if (!t.active || t.isStagedPreset) continue;
-        const key = `${txLocks.resolveNodeId(t.fromNodeId)}|${t.relationTypeId}|${txLocks.resolveNodeId(t.toNodeId)}`;
+        const rf = txLocks.resolveNodeId(t.fromNodeId);
+        const rt = txLocks.resolveNodeId(t.toNodeId);
+        if (trashedOnlyNodeIds.has(rf) || trashedOnlyNodeIds.has(rt) || droppedTripleIds.has(t.id)) continue;
+        const key = `${rf}|${t.relationTypeId}|${rt}`;
         activeTripleBySemKey.set(key, t);
         if (!txLocks.suppressedSemanticEdges.has(key) && (t.edgeNature === 'tension' || t.edgeNature === 'hypothesis')) {
           activeDashedLeadIds.push(t.id);

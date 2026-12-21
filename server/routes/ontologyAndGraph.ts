@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { Router } from 'express';
 import type { BuildKnowledgeGraphResponse, SwitchLensResponse } from '../../src/domain/apiTypes';
 import { schema, type AppDatabase } from '../db/client';
@@ -84,8 +84,13 @@ export function createOntologyAndGraphRouter(deps: OntologyAndGraphRouterDeps): 
     if (!project) throw new ProjectNotFoundError(projectId);
 
     const [projectSources, projectSlices, existingEntityTypes, existingRelationTypes] = await Promise.all([
-      db.select({ id: schema.sources.id, included: schema.sources.included, isStagedPreset: schema.sources.isStagedPreset }).from(schema.sources).where(eq(schema.sources.projectId, projectId)),
-      db.select({ id: schema.dataSlices.id, sourceId: schema.dataSlices.sourceId, focused: schema.dataSlices.focused, isStagedPreset: schema.dataSlices.isStagedPreset }).from(schema.dataSlices).where(eq(schema.dataSlices.projectId, projectId)),
+      db.select({ id: schema.sources.id, included: schema.sources.included, isStagedPreset: schema.sources.isStagedPreset })
+        .from(schema.sources)
+        .where(and(eq(schema.sources.projectId, projectId), isNull(schema.sources.deletedAt))),
+      db.select({ id: schema.dataSlices.id, sourceId: schema.dataSlices.sourceId, focused: schema.dataSlices.focused, isStagedPreset: schema.dataSlices.isStagedPreset })
+        .from(schema.dataSlices)
+        .innerJoin(schema.sources, eq(schema.dataSlices.sourceId, schema.sources.id))
+        .where(and(eq(schema.dataSlices.projectId, projectId), isNull(schema.sources.deletedAt))),
       db.select({ id: schema.ontologyEntityTypes.id }).from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, projectId)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
       db.select({ id: schema.ontologyRelationTypes.id }).from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, projectId)).orderBy(asc(schema.ontologyRelationTypes.sortOrder), asc(schema.ontologyRelationTypes.id)),
     ]);

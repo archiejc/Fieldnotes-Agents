@@ -12,7 +12,7 @@ import { normalizeEmbeddingTo768, zodToStrictJsonSchema, type StructuredGenerate
 import { renderPdfPagesToPng } from '../parsers/pdfPageRenderer';
 import { extractJsonPayload } from './crypto';
 import { normalizeOrigin, probeLocalDeployEndpoint, scrubSecretFromMessage } from './localDeployConfig';
-import { buildTestResponse, getHttpStatus, initTestProbe, isAbortOrTimeoutError, isNetworkUnreachableError, mergeUniqueStrings } from './providerShared';
+import { buildTestResponse, getHttpStatus, initTestProbe, isAbortOrTimeoutError, isNetworkUnreachableError, makeAbortError, mergeUniqueStrings } from './providerShared';
 
 const AUTH_HEADER_NAMES = new Set([
   'authorization', 'proxy-authorization', 'x-api-key', 'api-key', 'apikey', 'x-goog-api-key',
@@ -305,7 +305,8 @@ async function extractPdfStructuredTextForLlm(buf: Buffer, maxChars = 28_000): P
   }
 }
 
-async function renderPdfPagesToJpegDataUrls(buf: Buffer, maxPages = 6): Promise<string[]> {
+async function renderPdfPagesToJpegDataUrls(buf: Buffer, maxPages = 6, signal?: AbortSignal): Promise<string[]> {
+  if (signal?.aborted) throw makeAbortError('PDF rendering cancelled by caller AbortSignal.', signal);
   if (buf.byteLength < 8 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') return [];
   if (fs.existsSync(GHOSTSCRIPT_BIN)) {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fn-oai-pdf-'));
@@ -321,25 +322,32 @@ async function renderPdfPagesToJpegDataUrls(buf: Buffer, maxPages = 6): Promise<
           '-r125', '-dFirstPage=1', `-dLastPage=${maxPages}`,
           `-sOutputFile=${path.join(tmpDir, 'page-%03d.jpg')}`, inputPdf,
         ],
-        { timeout: 15_000, shell: false, env: safeEnv },
+        { timeout: 15_000, shell: false, env: safeEnv, ...(signal ? { signal } : {}) },
       );
       const files = (await fsp.readdir(tmpDir)).filter((f) => f.startsWith('page-') && f.endsWith('.jpg')).sort().slice(0, maxPages);
       const urls: string[] = [];
       for (const file of files) {
+        if (signal?.aborted) throw makeAbortError('PDF rendering cancelled by caller AbortSignal.', signal);
         const imgBuf = await fsp.readFile(path.join(tmpDir, file));
         if (imgBuf.byteLength > 0) urls.push(`data:image/jpeg;base64,${imgBuf.toString('base64')}`);
       }
       if (urls.length > 0) return urls;
-    } catch {
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw makeAbortError('PDF rendering cancelled by caller AbortSignal.', signal);
+      }
       // Fall through to PNG renderer.
     } finally {
       await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
   try {
-    const rendered = await renderPdfPagesToPng(buf, { startPage: 1, endPage: maxPages, maxPages, dpi: 130, keepFiles: false, timeoutMs: 15_000 });
+    const rendered = await renderPdfPagesToPng(buf, { startPage: 1, endPage: maxPages, maxPages, dpi: 130, keepFiles: false, timeoutMs: 15_000, signal });
     return rendered.pages.slice(0, maxPages).filter((p) => p.pngBuffer.byteLength > 0).map((p) => `data:image/png;base64,${p.pngBuffer.toString('base64')}`);
-  } catch {
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw makeAbortError('PDF rendering cancelled by caller AbortSignal.', signal);
+    }
     return [];
   }
 }
@@ -368,7 +376,9 @@ async function buildUserContent(
   attachments: StructuredGenerateInput<unknown>['attachments'],
   degradeMode: BinaryDegradeMode,
   modelId: string,
+  signal?: AbortSignal,
 ): Promise<{ content: string | ChatCompletionContentPart[]; hasRichBinaryParts: boolean; hasVisionImageParts: boolean }> {
+  if (signal?.aborted) throw makeAbortError('OpenAI-compatible request cancelled by caller AbortSignal.', signal);
   if (!attachments?.length) return { content: userPrompt, hasRichBinaryParts: false, hasVisionImageParts: false };
   const parts: ChatCompletionContentPart[] = [];
   let hasRichBinaryParts = false;
@@ -394,7 +404,7 @@ async function buildUserContent(
       continue;
     }
     if (degradeMode === 'vision_images_and_text' && mime === 'application/pdf' && allowVision) {
-      for (const url of await renderPdfPagesToJpegDataUrls(att.buffer, 6)) {
+      for (const url of await renderPdfPagesToJpegDataUrls(att.buffer, 6, signal)) {
         hasVisionImageParts = true;
         parts.push({ type: 'image_url', image_url: { url, detail: 'high' } });
       }
@@ -492,6 +502,7 @@ export class OpenAICompatibleProviderAdapter {
   }
 
   async generateStructured<T>(modelId: string, input: StructuredGenerateInput<T>): Promise<T> {
+    if (input.signal?.aborted) throw makeAbortError('OpenAI-compatible request cancelled by caller AbortSignal.', input.signal);
     const cleanModel = modelId.trim();
     if (!cleanModel) throw new Error('Model ID is required for OpenAI-compatible generateStructured.');
     const client = this.createClient();
@@ -507,8 +518,9 @@ export class OpenAICompatibleProviderAdapter {
     };
 
     const runThreeTier = async (mode: BinaryDegradeMode): Promise<T> => {
+      if (input.signal?.aborted) throw makeAbortError('OpenAI-compatible request cancelled by caller AbortSignal.', input.signal);
       const { content: userContent, hasRichBinaryParts, hasVisionImageParts } =
-        await buildUserContent(input.userPrompt, input.attachments, mode, cleanModel);
+        await buildUserContent(input.userPrompt, input.attachments, mode, cleanModel, input.signal);
       const baseMessages: ChatCompletionMessageParam[] = [
         ...(input.systemInstruction.trim() ? [{ role: 'system' as const, content: input.systemInstruction }] : []),
         { role: 'user' as const, content: userContent },
@@ -525,18 +537,25 @@ export class OpenAICompatibleProviderAdapter {
 
       let lastErr: unknown;
       for (const tier of tiers) {
+        if (input.signal?.aborted) throw makeAbortError('OpenAI-compatible request cancelled by caller AbortSignal.', input.signal);
         try {
-          const res = await client.chat.completions.create({
-            model: cleanModel,
-            messages: tier.messages,
-            ...(tier.responseFormat ? { response_format: tier.responseFormat as never } : {}),
-          });
+          const res = await client.chat.completions.create(
+            {
+              model: cleanModel,
+              messages: tier.messages,
+              ...(tier.responseFormat ? { response_format: tier.responseFormat as never } : {}),
+            },
+            input.signal ? { signal: input.signal } : undefined,
+          );
           const msg = res.choices?.[0]?.message;
           if (msg?.refusal) throw new Error(`Model refusal: ${msg.refusal}`);
           const raw = msg?.content ?? '';
           if (tier.isLast || raw.trim()) return input.outputSchema.parse(extractJsonPayload(raw));
           lastErr = new Error(`${tier.label} returned empty content.`);
         } catch (err) {
+          if (input.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            throw makeAbortError('OpenAI-compatible request cancelled by caller AbortSignal.', input.signal);
+          }
           const canDegrade = tier.isLast ? shouldFallbackStructuredTier(err) : isUnsupportedBinaryPartError(err);
           const fallbackMode = canDegrade ? nextDegrade(mode, hasRichBinaryParts, hasVisionImageParts) : null;
           if (fallbackMode) return runThreeTier(fallbackMode);
@@ -550,7 +569,12 @@ export class OpenAICompatibleProviderAdapter {
     return runThreeTier('native');
   }
 
-  private async embedTextsWithMeta(modelId: string, texts: string[]): Promise<{ vectors: number[][]; returnedModel: string | null }> {
+  private async embedTextsWithMeta(
+    modelId: string,
+    texts: string[],
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ vectors: number[][]; returnedModel: string | null }> {
+    if (opts?.signal?.aborted) throw makeAbortError('OpenAI-compatible embedTexts cancelled by caller AbortSignal.', opts.signal);
     if (texts.length === 0) return { vectors: [], returnedModel: null };
     const cleanModel = modelId.trim();
     if (!cleanModel) throw new Error('Model ID is required for OpenAI-compatible embedTexts.');
@@ -559,6 +583,7 @@ export class OpenAICompatibleProviderAdapter {
     let returnedModel: string | null = null;
 
     for (let i = 0; i < texts.length; i += EMBED_BATCH_LIMIT) {
+      if (opts?.signal?.aborted) throw makeAbortError('OpenAI-compatible embedTexts cancelled by caller AbortSignal.', opts.signal);
       const batch = texts.slice(i, i + EMBED_BATCH_LIMIT);
       const attempts = [
         { model: cleanModel, input: batch, dimensions: 768, encoding_format: 'float' as const },
@@ -567,10 +592,14 @@ export class OpenAICompatibleProviderAdapter {
       ];
       let response: Awaited<ReturnType<typeof client.embeddings.create>> | undefined;
       for (let a = 0; a < attempts.length; a++) {
+        if (opts?.signal?.aborted) throw makeAbortError('OpenAI-compatible embedTexts cancelled by caller AbortSignal.', opts.signal);
         try {
-          response = await client.embeddings.create(attempts[a]!);
+          response = await client.embeddings.create(attempts[a]!, opts?.signal ? { signal: opts.signal } : undefined);
           break;
         } catch (err) {
+          if (opts?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            throw makeAbortError('OpenAI-compatible embedTexts cancelled by caller AbortSignal.', opts?.signal);
+          }
           if (a === attempts.length - 1 || !shouldFallbackStructuredTier(err)) throw err;
         }
       }
@@ -584,8 +613,8 @@ export class OpenAICompatibleProviderAdapter {
     return { vectors, returnedModel };
   }
 
-  async embedTexts(modelId: string, texts: string[]): Promise<number[][]> {
-    return (await this.embedTextsWithMeta(modelId, texts)).vectors;
+  async embedTexts(modelId: string, texts: string[], opts?: { signal?: AbortSignal }): Promise<number[][]> {
+    return (await this.embedTextsWithMeta(modelId, texts, opts)).vectors;
   }
 
   async testConnection(opts?: { modelId?: string | null; slot?: TaskModelSlot; exactModelRequired?: boolean }): Promise<TestProviderResponse> {

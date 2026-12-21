@@ -1,4 +1,4 @@
-import { asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import type { AgentActionChip, ArtifactKind as LegacyUiArtifactKind, ArtifactSection, DataSlice, DeliverableKind, EvidenceGapAction, GeneratedArtifact } from '../../../src/domain/data';
 import { deriveKnowledgeGraph, type DerivedKnowledgeGraph, type StudioState } from '../../../src/domain/workspace';
 import * as schema from '../../db/schema';
@@ -345,9 +345,13 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
       const hydrated = await hydrateWorkspaceState(ctx.db, ctx.projectId);
       const activeGraph = deriveKnowledgeGraph(hydrated, hydrated.includeSuggestedInGraph ?? true);
       const [allSources, projectAnchors, rawNodes, rawTriples, existingArtifactRows] = await Promise.all([
-        ctx.db.select().from(schema.sources).where(eq(schema.sources.projectId, ctx.projectId)).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+        ctx.db.select().from(schema.sources)
+          .where(and(eq(schema.sources.projectId, ctx.projectId), isNull(schema.sources.deletedAt)))
+          .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
         ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson })
-          .from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, ctx.projectId)),
+          .from(schema.sourceAnchors)
+          .innerJoin(schema.sources, eq(schema.sourceAnchors.sourceId, schema.sources.id))
+          .where(and(eq(schema.sourceAnchors.projectId, ctx.projectId), isNull(schema.sources.deletedAt))),
         ctx.db.select({ id: schema.canonicalNodes.id, mergedIntoId: schema.canonicalNodes.mergedIntoId }).from(schema.canonicalNodes).where(eq(schema.canonicalNodes.projectId, ctx.projectId)),
         ctx.db.select({ id: schema.relationTriples.id, active: schema.relationTriples.active }).from(schema.relationTriples).where(eq(schema.relationTriples.projectId, ctx.projectId)),
         ctx.db.select().from(schema.artifacts).where(eq(schema.artifacts.projectId, ctx.projectId)).orderBy(desc(schema.artifacts.createdAt), desc(schema.artifacts.versionNo)),

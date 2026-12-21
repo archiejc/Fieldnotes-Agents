@@ -400,6 +400,46 @@ export interface ActivateProjectResponse { activeProjectId: string; workspace: S
 export interface DeleteProjectResponse { ok: true; activeProjectId: string | null; workspace: StudioState | null }
 export interface WorkspaceResponse { workspace: StudioState }
 export interface UploadSourceResponse { source: ProjectSource; slices: DataSlice[]; workspace: StudioState }
+export type DuplicateUploadPolicy = 'reject' | 'replace' | 'keep_both';
+export interface DuplicateSourceInfo {
+  id: string; title: string; filename: string; modality: SourceModality; sliceCount: number;
+}
+export interface CheckDuplicateSourceRequest { contentSha256: string }
+export interface CheckDuplicateSourceResponse {
+  duplicate: boolean;
+  contentSha256: string;
+  existingSource: DuplicateSourceInfo | null;
+}
+export interface DuplicateSourceHttpError {
+  errorCode: 'DUPLICATE_SOURCE'; code: 'DUPLICATE_SOURCE';
+  message: string; error: string; contentSha256: string;
+  existingSource: DuplicateSourceInfo;
+  existingSourceId: string; existingTitle: string; existingSliceCount: number;
+}
+export interface TrashedSourceItem {
+  id: string; title: string; filename: string; modality: SourceModality;
+  deletedAt: string; sliceCount: number; sizeBytes: number | null; meta: string; summary: string;
+}
+export interface ListTrashedSourcesResponse { sources: TrashedSourceItem[] }
+export interface DeleteSourceResponse {
+  ok: true; mode: 'soft' | 'permanent'; sourceId: string; title: string;
+  sliceCount: number; orphanNodeCount: number; orphanEdgeCount: number;
+  deletedAt?: string; blobReclaimed?: boolean; workspace: StudioState;
+}
+export interface RestoreSourceResponse {
+  ok: true; sourceId: string; title: string; sliceCount: number;
+  restoredNodeCount: number; restoredEdgeCount: number; workspace: StudioState;
+}
+export interface EmptyTrashResponse {
+  ok: true; deletedCount: number; deletedSourceIds: string[]; blobsReclaimed: number; workspace: StudioState;
+}
+export interface DuplicateSourceGroup {
+  matchKind: 'content_sha256' | 'title_filename';
+  sha256?: string;
+  suspected?: boolean;
+  count: number;
+  sources: Array<{ id: string; title: string; filename: string; modality: SourceModality; sliceCount: number; createdAt: string }>;
+}
 export interface RebindSourceBlobResponse {
   ok: true; projectId: string; sourceId: string; source: ProjectSource; workspace: StudioState;
   missingBlobSources: MissingBlobSourceInfo[]; missingBlobSourceCount: number;
