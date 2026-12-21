@@ -847,6 +847,9 @@ describe('AddSourceModal — Stop Import, live removal & 409 DUPLICATE_SOURCE re
       // 1) Skip first duplicate
       const card1 = container.querySelector('[data-testid="duplicate-source-conflict"]');
       assert.ok(card1, 'Expected duplicate conflict card for skip_me.pdf');
+      assert.equal(container.querySelector('[data-testid="stage01-slicing-progress"]'), null);
+      assert.equal(container.querySelector('[data-testid="upload-source-submit"]'), null);
+      assert.ok(card1.querySelector('[data-testid="batch-stop-import-btn"]'));
       assert.match(card1.textContent, /Duplicate of "Existing skip_me\.pdf" \(7 excerpts\)/);
       await clickEl(container.querySelector('[data-testid="duplicate-action-skip"]')!);
 

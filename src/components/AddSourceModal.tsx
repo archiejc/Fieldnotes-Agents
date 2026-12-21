@@ -606,8 +606,20 @@ export function AddSourceModal({
         : t('上传并提取', 'Upload & extract');
   const primaryDisabled = slicing || (!summary.hasPending && !(summary.succeededCount > 0 && summary.failedCount === 0));
 
+  const stopImportButton = (
+    <button
+      type="button"
+      data-testid="batch-stop-import-btn"
+      onClick={cancelActiveRun}
+      className={C_SEC_DANGER}
+    >
+      <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
+      <span>{t('停止导入', 'Stop import')}</span>
+    </button>
+  );
+
   const renderStatusCell = (item: BatchQueueItem) => {
-    if (item.status === 'uploading') {
+    if (item.status === 'uploading' && activeDuplicate?.itemId !== item.id) {
       return (
         <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--accent-text)] whitespace-nowrap">
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
@@ -615,7 +627,7 @@ export function AddSourceModal({
         </span>
       );
     }
-    if (item.status === 'duplicate') {
+    if (item.status === 'duplicate' || activeDuplicate?.itemId === item.id) {
       return (
         <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--tension-text)] whitespace-nowrap">
           <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -897,7 +909,7 @@ export function AddSourceModal({
             <p className="text-[13px] font-semibold text-[var(--tension-text)]">
               {t(
                 `已存在相同资料「${activeDuplicate.info.title}」（${activeDuplicate.info.sliceCount} 条摘录）`,
-                `Duplicate of "${activeDuplicate.info.title}" (${activeDuplicate.info.sliceCount} excerpts)`,
+                `Duplicate of "${activeDuplicate.info.title}" (${activeDuplicate.info.sliceCount} ${activeDuplicate.info.sliceCount === 1 ? 'excerpt' : 'excerpts'})`,
               )}
             </p>
             <p className="text-[12px] text-[var(--ink-secondary)]">
@@ -932,6 +944,7 @@ export function AddSourceModal({
             >
               <span>{t('保留副本', 'Keep both')}</span>
             </button>
+            {stopImportButton}
           </div>
         </div>
       )}
@@ -1036,7 +1049,7 @@ export function AddSourceModal({
         </p>
       )}
 
-      {slicing && (
+      {slicing && !activeDuplicate && (
         <div role="status" aria-live="polite" data-testid="stage01-slicing-progress" className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] p-3.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent-text)] tabular-nums min-w-0 flex-1">
@@ -1050,17 +1063,7 @@ export function AddSourceModal({
                   : t('阶段 01 · 正在提取锚点、主题聚类与证据边界…', 'Stage 01 · Extracting anchors, themes, and evidence boundaries…')}
               </span>
             </div>
-            {(uploading || Boolean(activeDuplicate)) && (
-              <button
-                type="button"
-                data-testid="batch-stop-import-btn"
-                onClick={cancelActiveRun}
-                className={C_SEC_DANGER}
-              >
-                <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span>{t('停止导入', 'Stop import')}</span>
-              </button>
-            )}
+            {uploading && stopImportButton}
           </div>
           <p className="text-[11.5px] text-[var(--ink-secondary)] pl-6">
             {t('先整理后建构：当前仅提取阶段 01 摘录，不触发本体框架或知识图谱综合。', 'Curate first, structure second: only Stage 01 excerpts are extracted now; Ontology and Graph synthesis are not triggered.')}
@@ -1068,7 +1071,7 @@ export function AddSourceModal({
         </div>
       )}
 
-      {footer(
+      {!activeDuplicate && footer(
         <button type="submit" data-testid="upload-source-submit" disabled={primaryDisabled} className={C_PRIM}>
           {slicing && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
           <span>{primaryLabel}</span>
