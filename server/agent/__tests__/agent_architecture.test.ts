@@ -587,7 +587,8 @@ process.exit(2);
       const finalEvent = sse.events.find((e) => e.event === 'message_final');
       assert.ok(finalEvent);
       const msg = finalEvent.data.message as { text: string };
-      assert.match(msg.text, /Antigravity ACP inspected 15 MCP skills/);
+      // Non-delete curation turns intentionally gate off `delete_source` (15 total -> 14 exposed MCP skills).
+      assert.match(msg.text, /Antigravity ACP inspected 14 MCP skills/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await appInstance.close();

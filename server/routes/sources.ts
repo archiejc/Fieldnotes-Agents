@@ -37,6 +37,9 @@ import type { ProjectUiStateJson } from '../db/schema';
 import {
   DuplicateSourceError,
   SourceNotTrashedError,
+  SourceRestoreAmbiguousError,
+  SourceRestoreBatchMismatchError,
+  SourceTargetConflictError,
   computeBufferSha256,
   emptyTrashInDb,
   findActiveDuplicateBySha256,
@@ -412,6 +415,18 @@ async function runSlicerAndRespond(
       }
       return;
     }
+    if (err instanceof SourceTargetConflictError) {
+      if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+        res.status(409).json({
+          errorCode: err.code,
+          code: err.code,
+          sourceId: err.sourceId,
+          error: err.message,
+          message: err.message,
+        });
+      }
+      return;
+    }
     if (isAbortLikeError(err, ctx.signal)) {
       sendUploadCancelledIfOpen(res);
       return;
@@ -649,8 +664,17 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     assertSafeProjectId(projectId);
     assertSafeSourceId(sourceId);
     await assertProjectExists(db, projectId);
+    const expectedDeletedAt =
+      isPlainObject(req.body) && typeof req.body.expectedDeletedAt === 'string' && req.body.expectedDeletedAt.trim()
+        ? req.body.expectedDeletedAt.trim()
+        : null;
     try {
-      const result = await restoreSourceInDb(db, projectId, sourceId);
+      const result = await restoreSourceInDb(
+        db,
+        projectId,
+        sourceId,
+        expectedDeletedAt ? { expectedDeletedAt } : undefined,
+      );
       const workspace = await enrichWorkspaceNonSeedSlices(db, result.workspace);
       res.status(200).json({
         ok: true,
@@ -664,6 +688,23 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     } catch (err: unknown) {
       if (err instanceof SourceNotTrashedError) {
         throw new HttpRequestError(409, 'SOURCE_NOT_TRASHED', err.message);
+      }
+      if (err instanceof SourceRestoreBatchMismatchError) {
+        throw new HttpRequestError(409, 'RESTORE_BATCH_MISMATCH', err.message);
+      }
+      if (err instanceof SourceRestoreAmbiguousError) {
+        res.status(409).json({
+          errorCode: 'SOURCE_RESTORE_AMBIGUOUS',
+          code: 'SOURCE_RESTORE_AMBIGUOUS',
+          error: err.message,
+          message: err.message,
+          query: err.query,
+          candidates: err.candidates,
+        });
+        return;
+      }
+      if (err instanceof SourceTargetConflictError) {
+        throw new HttpRequestError(409, err.code, err.message);
       }
       if (err instanceof SourceNotFoundError) {
         throw new HttpRequestError(404, 'SOURCE_NOT_FOUND', err.message);
@@ -851,14 +892,12 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       let previousBlobKey: string | null = null;
       try {
         previousBlobKey = (await rebindSourceBlobInDb(db, {
-          projectId, sourceId, filename, mimeType, blobKey: stored.blobKey, sizeBytes: stored.sizeBytes,
+          projectId, sourceId, filename, mimeType, blobKey: stored.blobKey, sizeBytes: stored.sizeBytes, contentSha256,
         })).previousBlobKey;
-        await db.update(schema.sources)
-          .set({ contentSha256 })
-          .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId)));
       } catch (err: unknown) {
         await blobStorage.deleteBlob?.(projectId, stored.blobKey).catch(() => undefined);
         if (err instanceof SourceNotFoundError) throw new HttpRequestError(404, 'SOURCE_NOT_FOUND', err.message);
+        if (err instanceof SourceTargetConflictError) throw new HttpRequestError(409, err.code, err.message);
         if (err instanceof IncompatibleMediaTypeError) {
           sendIncompatibleMedia(res, err);
           return;

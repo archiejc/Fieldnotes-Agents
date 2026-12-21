@@ -14,9 +14,9 @@ export interface TurnWritePolicy {
 
 export type Stage01SourceLifecycleMatch =
   | { kind: 'find_duplicates' }
-  | { kind: 'delete_duplicates' }
+  | { kind: 'delete_duplicates'; hasCustomRetention?: boolean }
   | { kind: 'delete_source'; targetHint: string | null }
-  | { kind: 'restore_source'; sourceIdHint: string | null };
+  | { kind: 'restore_source'; sourceIdHint: string | null; targetHint?: string | null };
 
 const EVAL_WORD = 'eval' + 'uation';
 const QUOTED_SPAN_RE =
@@ -242,6 +242,9 @@ export function classifyTurnWritePolicy(prompt: string, stage: StageId = 'studio
   if (hasExplicitAction) return { readOnly: false, reason: null };
   const trimmed = (prompt || '').trim();
   if (!trimmed) return { readOnly: true, reason: 'empty_prompt' };
+  if (detectStage01SourceLifecycleIntent(trimmed, stage)?.kind === 'find_duplicates') {
+    return { readOnly: true, reason: 'read_only_duplicate_check' };
+  }
   if (hasNegatedDirective(trimmed)) return { readOnly: true, reason: 'negated_directive' };
   if (hasConditionalOrDeferredQualifier(trimmed)) return { readOnly: true, reason: 'conditional_or_deferred' };
   if (isReportExplanationOrReadOnlyInquiry(trimmed)) return { readOnly: true, reason: 'report_explanation' };
@@ -384,7 +387,7 @@ export function detectStage03GovernanceAdjudicationIntent(prompt: string, stage:
 }
 
 const SRC_ID_RE = /\b(SRC-[A-Za-z0-9_-]+)\b/i;
-const QUOTED_TITLE_RE = /《([^》\n]{1,120})》|\u201c([^\u201d\n]{1,120})\u201d|\u300c([^\u300d\n]{1,120})\u300d|"([^"\n]{1,120})"|'([^'\n]{1,120})'/;
+const QUOTED_TITLE_RE = /《([^》\n]{1,120})》|\u201c([^\u201d\n]{1,120})\u201d|\u300c([^\u300d\n]{1,120})\u300d|\u300e([^\u300f\n]{1,120})\u300f|"([^"\n]{1,120})"|'([^'\n]{1,120})'/;
 const stripAllQuotedAndBookTitles = (raw: string): string =>
   stripQuotedSpans(raw).replace(/《[^》\n]{0,180}》/g, ' ');
 
@@ -394,23 +397,36 @@ const SLICE_OR_FILTER_EXCLUDE_RE =
   /(?:切片|筛选|过滤|\bslices?\b|\bcurate\b|\bfilters?\b)/i;
 const NON_SOURCE_NOUN_EXCLUDE_RE =
   /(?:报告|简报|备忘录|章节|项目|课题|透镜|本体|\breport\b|\bsection\b|\bproject\b|\blens(?:es)?\b|\bontology\b)/i;
+const SUB_SOURCE_DELETE_EXCLUDE_RE =
+  /(?:段落|第\s*[0-9一二三四五六七八九十两]+\s*[段行句条项页]|重复行|句子|姓名|人名|名字|字段|记录|敏感信息|隐私|手机号|邮箱|身份证|摘录|片段|里的|中的|里面的|当中的|之中的|\b(?:rows?|lines?|paragraphs?|paras?|sentences?|names?|fields?|columns?|cells?|records?|pii|emails?|phones?|excerpts?|slices?|segments?|snippets?|passages?)\b|\b(?:from|in|inside|within)\s+(?:SRC-[A-Za-z0-9_-]+|the\s+source|this\s+source|that\s+source))/i;
+const NON_SOURCE_RESTORE_EXCLUDE_RE =
+  /(?:默认|视图|设置|筛选|过滤|状态|界面|主题|布局|全部|所有|\bdefault\b|\bview\b|\bsettings?\b|\bfilters?\b|\blayout\b|\btheme\b|\ball\b)/i;
+const CUSTOM_RETENTION_ZH_RE =
+  /(?:只?保留|只?留下|留)\s*(?:最新|最近|最后|第二|第\s*[2-9二三四五六七八九十]|后面|末尾|更大|较大|大文件|体积大|更完整|较新|另一份|指定|SRC-[A-Za-z0-9_-]+|[《「『"\u201c])|(?:删除|删掉|移除)\s*(?:最早|较早|旧的?|较小|小文件|第一份|前面)/;
+const CUSTOM_RETENTION_EN_RE =
+  /\b(?:keep|retain|preserve)\s+(?:only\s+)?(?:(?:the\s+)?(?:newest|latest|most\s+recent|last|second|2nd|third|3rd|later|larger|largest|bigger|biggest|newer|updated|other)\b|SRC-[A-Za-z0-9_-]+\b|["'\u201c])|\b(?:delete|remove|drop)\s+(?:the\s+)?(?:oldest|earliest|first|1st|smaller|smallest|older)\b/i;
 const DUP_CHECK_NEGATED_RE =
   /(?:不要|先别|别|不用|不必|请勿|无需|暂不|切勿)\s*(?:先)?(?:查重|检查重复|查找重复|排查重复|扫描重复)|\b(?:do\s+not|don['\u2019]?t|never|skip|no\s+need\s+to)\s+(?:check|find|scan|list|run)\b[^\n.!?]{0,24}\bdup(?:licat)?/i;
 
 const ZH_DELETE_DUP_RE =
   /(?:删除|删掉|删了|删去|清理|移除|去除|清除)\s*(?:所有|全部|这些|那些|其中的?)?\s*重复(?:的)?\s*(?:资料|材料|文件|素材|文档|副本|条目)?|^(?:请|麻烦|帮我|帮我们)?\s*(?:一键)?(?:去重|清理重复|删掉重复)/;
 const EN_DELETE_DUP_RE =
-  /\b(?:delete|remove|drop|clean\s+up|purge|deduplicate)\s+(?:all\s+|the\s+|any\s+)?duplicate\s*(?:sources?|files?|materials?|documents?|uploads?|copies|items?)?\b|\bdeduplicate\s+(?:the\s+)?(?:sources?|files?|materials?|documents?)\b/i;
+  /\b(?:delete|remove|drop|clean\s+up|purge|deduplicate)\s+(?:all\s+|the\s+|any\s+)?duplicates?\s*(?:sources?|files?|materials?|documents?|uploads?|copies|items?)?\b|\bdeduplicate(?:\s+(?:the\s+)?(?:sources?|files?|materials?|documents?))?\b/i;
 
 const ZH_FIND_DUP_RE =
   /(?:查重|检查重复|查找重复|搜索重复|排查重复|扫描重复|有哪些重复|有没有重复|有无重复|是否存在重复|有没有一样的|重复的(?:资料|材料|文件|素材|文档)|列出重复|看看(?:有没有)?重复|帮我查(?:一下)?重复)/;
 const EN_FIND_DUP_RE =
-  /\b(?:find|check(?:\s+for)?|detect|scan(?:\s+for)?|list|show|identify|are\s+there(?:\s+any)?|is\s+there(?:\s+any)?|any|do\s+we\s+have(?:\s+any)?)\s+(?:duplicate|dup)\s*(?:sources?|files?|materials?|documents?|uploads?|copies)?\b|\bdedup(?:lication)?\s+check\b|\bcheck\s+(?:for\s+)?duplicates?\b|\bduplicate\s+(?:sources?|files?|materials?|documents?|check)\b/i;
+  /\b(?:find|check(?:\s+for)?|detect|scan(?:\s+for)?|list|show|identify|are\s+there(?:\s+any)?|is\s+there(?:\s+any)?|any|do\s+we\s+have(?:\s+any)?)\s+(?:duplicates?|dups?)\s*(?:sources?|files?|materials?|documents?|uploads?|copies)?\b|\bdedup(?:lication)?\s+check\b|\bcheck\s+(?:for\s+)?duplicates?\b|\bduplicate\s+(?:sources?|files?|materials?|documents?|check)\b/i;
+
+const ZH_EXPLICIT_RECENT_UNDO_RE =
+  /(?:撤销|撤回)\s*(?:刚才|刚刚|最近|上次|上一次|刚)?(?:的)?\s*(?:删除|删掉)|(?:恢复|还原|撤回|撤销)\s*(?:刚才|刚刚|最近|上次|上一次)(?:删除|删掉|移除)(?:的)?\s*(?:资料|材料|文件|素材|文档|来源)?/i;
+const EN_EXPLICIT_RECENT_UNDO_RE =
+  /\b(?:undo|revert)\s+(?:the\s+|my\s+)?(?:last|latest|recent|previous)?\s*(?:source\s+|file\s+)?delet(?:e|ion)\b|\b(?:restore|recover|undelete)\s+(?:the\s+|my\s+)?(?:last|latest|recent|previous)\s+(?:deleted|removed)(?:\s+(?:source|file|material|document))?\b|\b(?:restore|recover|undelete)\s+(?:the\s+|my\s+)?(?:trashed|deleted)\s+(?:source|file|material|document)\b/i;
 
 const ZH_RESTORE_SRC_RE =
-  /(?:撤销|撤回)\s*(?:刚才|刚刚|最近|上次|上一次|刚)?(?:的)?\s*(?:删除|删掉)|(?:恢复|还原|撤回|撤销)\s*(?:刚才|刚刚|最近|上次|上一次)?(?:删除|删掉|移除)(?:的)?\s*(?:资料|材料|文件|素材|文档|来源)?|(?:从回收站|回收站里?)\s*(?:恢复|还原)|(?:恢复|还原)\s*(?:SRC-[A-Za-z0-9_-]+|《[^》]{1,120}》)|(?:恢复|还原)\s*(?:这篇|这份|这个|那篇|那份|那个)?(?:资料|材料|文件|素材|文档|来源)/i;
+  /(?:撤销|撤回)\s*(?:刚才|刚刚|最近|上次|上一次|刚)?(?:的)?\s*(?:删除|删掉)|(?:恢复|还原|撤回|撤销)\s*(?:刚才|刚刚|最近|上次|上一次)?(?:删除|删掉|移除)(?:的)?\s*(?:资料|材料|文件|素材|文档|来源)?|(?:从回收站|回收站里?)\s*(?:恢复|还原)|(?:恢复|还原)\s*(?:SRC-[A-Za-z0-9_-]+|《[^》]{1,120}》|「[^」]{1,120}」|『[^』]{1,120}』|"[^"]{1,120}"|\u201c[^\u201d]{1,120}\u201d)|(?:恢复|还原)\s*(?:这篇|这份|这个|那篇|那份|那个)?(?:资料|材料|文件|素材|文档|来源)|^(?:请(?:你|您)?|麻烦(?:你|您)?|帮我|帮我们)?\s*(?:恢复|还原)\s*[^\n，,。！？]{1,80}/i;
 const EN_RESTORE_SRC_RE =
-  /\b(?:undo|revert)\s+(?:the\s+|my\s+)?(?:last|latest|recent|previous)?\s*(?:source\s+|file\s+)?delet(?:e|ion)\b|\b(?:restore|recover|undelete)\s+(?:the\s+|my\s+)?(?:(?:last|latest|recent|previous|trashed|deleted)\s+){0,2}(?:source|file|material|document|SRC-[A-Za-z0-9_-]+)\b|\b(?:restore|recover|undelete)\s+(?:the\s+)?(?:last|latest|recent|previous)\s+(?:deleted|removed)\b/i;
+  /\b(?:undo|revert)\s+(?:the\s+|my\s+)?(?:last|latest|recent|previous)?\s*(?:source\s+|file\s+)?delet(?:e|ion)\b|\b(?:restore|recover|undelete)\s+(?:the\s+|my\s+)?(?:(?:last|latest|recent|previous|trashed|deleted)\s+){0,2}(?:source|file|material|document|SRC-[A-Za-z0-9_-]+|"[^"\n]{1,120}"|'[^'\n]{1,120}'|\S+)\b|\b(?:restore|recover|undelete)\s+(?:the\s+)?(?:last|latest|recent|previous)\s+(?:deleted|removed)\b/i;
 
 const ZH_SOURCE_NOUN_RE = /(?:资料|材料|文件|素材|文档|来源)/;
 const ZH_DELETE_SRC_VERB_RE = /(?:软删除|删除|删掉|删了|删去|移除|放入回收站|移至回收站)/;
@@ -420,13 +436,21 @@ function normalizeSourceIdToken(raw: string): string {
   return raw.trim().replace(/^src-/i, 'SRC-');
 }
 
+function extractVerbatimQuotedTitle(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const quoted = raw.match(QUOTED_TITLE_RE);
+  const inner = (quoted?.[1] ?? quoted?.[2] ?? quoted?.[3] ?? quoted?.[4] ?? quoted?.[5] ?? quoted?.[6] ?? '').trim();
+  return inner || null;
+}
+
 function cleanSourceTargetHint(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const idHit = raw.match(SRC_ID_RE);
   if (idHit?.[1]) return normalizeSourceIdToken(idHit[1]);
-  const quoted = raw.match(QUOTED_TITLE_RE);
-  let cand = (quoted?.[1] ?? quoted?.[2] ?? quoted?.[3] ?? quoted?.[4] ?? quoted?.[5] ?? raw).trim();
-  cand = cand
+  // Preserve quoted target titles VERBATIM (do NOT strip trailing 资料/材料/文档/文件/source/file).
+  const verbatimQuoted = extractVerbatimQuotedTitle(raw);
+  if (verbatimQuoted) return verbatimQuoted;
+  let cand = raw.trim()
     .replace(/\s*(?:please|now)\s*$/i, '')
     .replace(/[。！!.,，；;：:？?\s]+$/g, '')
     .replace(/(?:一下|吧|掉|了)$/g, '')
@@ -435,10 +459,10 @@ function cleanSourceTargetHint(raw: string | null | undefined): string | null {
     .replace(/^(?:the|this|that|a|an|called|named|titled)\s+/i, '')
     .replace(/^(?:这|那)(?:篇|份|个)?\s*/g, '')
     .replace(/^(?:该|此)\s*/g, '')
-    .replace(/[《》「」"'\u201c\u201d\s]+$/g, '')
-    .replace(/^[《「"'\u201c\s]+/g, '')
+    .replace(/[《》「」『』"'\u201c\u201d\s]+$/g, '')
+    .replace(/^[《「『"'\u201c\s]+/g, '')
     .trim();
-  if (!cand || /^(?:this|that|it|one|source|file|document|material|资料|材料|文件|素材|文档|来源|这|那|它)$/i.test(cand)) {
+  if (!cand || /^(?:this|that|it|one|source|file|document|material|deleted|trashed|last|latest|recent|previous|资料|材料|文件|素材|文档|来源|这|那|它|刚才|最近|上次)$/i.test(cand)) {
     return null;
   }
   return cand;
@@ -456,13 +480,16 @@ export function detectStage01SourceLifecycleIntent(
     hasConditionalOrDeferredQualifier(head) ||
     isUnpunctuatedOrExplicitQuestion(head, stage);
 
-  // 1. Delete duplicates (strict write guard)
+  // 1. Delete duplicates (strict write guard; reject sub-source deletions)
   if (
     (ZH_DELETE_DUP_RE.test(unquoted) || EN_DELETE_DUP_RE.test(unquoted)) &&
     !GRAPH_TARGET_EXCLUDE_RE.test(unquoted) &&
-    !SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted)
+    !SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) &&
+    !SUB_SOURCE_DELETE_EXCLUDE_RE.test(unquoted)
   ) {
-    return blockedWrite ? null : { kind: 'delete_duplicates' };
+    if (blockedWrite) return null;
+    const hasCustomRetention = CUSTOM_RETENTION_ZH_RE.test(head) || CUSTOM_RETENTION_EN_RE.test(head);
+    return hasCustomRetention ? { kind: 'delete_duplicates', hasCustomRetention: true } : { kind: 'delete_duplicates' };
   }
 
   // 2. Find duplicates (read-only; questions allowed unless duplicate check itself is negated)
@@ -473,25 +500,39 @@ export function detectStage01SourceLifecycleIntent(
     return DUP_CHECK_NEGATED_RE.test(unquoted) ? null : { kind: 'find_duplicates' };
   }
 
-  // 3. Restore deleted source (strict write guard; never steal slice reset or graph undo)
+  // 3. Restore deleted source (strict write guard; never steal slice reset, graph undo, or view defaults)
   if (
     (ZH_RESTORE_SRC_RE.test(head) || EN_RESTORE_SRC_RE.test(head)) &&
     !SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) &&
-    !GRAPH_TARGET_EXCLUDE_RE.test(unquoted)
+    !GRAPH_TARGET_EXCLUDE_RE.test(unquoted) &&
+    !NON_SOURCE_RESTORE_EXCLUDE_RE.test(unquoted)
   ) {
     if (blockedWrite) return null;
     const idHit = head.match(SRC_ID_RE);
-    return {
-      kind: 'restore_source',
-      sourceIdHint: idHit?.[1] ? normalizeSourceIdToken(idHit[1]) : null,
-    };
+    if (idHit?.[1]) {
+      return { kind: 'restore_source', sourceIdHint: normalizeSourceIdToken(idHit[1]) };
+    }
+    const quotedTarget = extractVerbatimQuotedTitle(head);
+    if (quotedTarget) {
+      return { kind: 'restore_source', sourceIdHint: null, targetHint: quotedTarget };
+    }
+    if (ZH_EXPLICIT_RECENT_UNDO_RE.test(unquoted) || EN_EXPLICIT_RECENT_UNDO_RE.test(unquoted)) {
+      return { kind: 'restore_source', sourceIdHint: null };
+    }
+    const zhRestoreTail = head.match(/(?:恢复|还原)\s*(?:回收站里?的?)?\s*([^\n，,。！？]{1,120})/);
+    const enRestoreTail = head.match(/\b(?:restore|recover|undelete)\s+(?:the\s+|my\s+)?(?:(?:trashed|deleted|source|file|material|document)\s+)*([^\n.!?,;]{1,120})/i);
+    const cleanedTarget = cleanSourceTargetHint(zhRestoreTail?.[1] ?? enRestoreTail?.[1] ?? null);
+    return cleanedTarget
+      ? { kind: 'restore_source', sourceIdHint: null, targetHint: cleanedTarget }
+      : { kind: 'restore_source', sourceIdHint: null };
   }
 
-  // 4. Delete single source (strict write guard; never steal graph/slice/deliverable edits)
+  // 4. Delete single source (strict write guard; never steal graph/slice/deliverable/sub-source edits)
   if (
     GRAPH_TARGET_EXCLUDE_RE.test(unquoted) ||
     SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) ||
-    NON_SOURCE_NOUN_EXCLUDE_RE.test(unquoted)
+    NON_SOURCE_NOUN_EXCLUDE_RE.test(unquoted) ||
+    SUB_SOURCE_DELETE_EXCLUDE_RE.test(unquoted)
   ) {
     return null;
   }

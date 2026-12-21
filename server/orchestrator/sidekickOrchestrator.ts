@@ -27,8 +27,11 @@ import { ingestCase04Preset, LensNotFoundError, ProjectNotFoundError, SourceNotF
 import {
   findDuplicateSourceGroupsInProject,
   restoreSourceInDb,
+  softDeleteConfirmedDuplicateSourcesInDb,
   softDeleteSourceInDb,
   SourceNotTrashedError,
+  SourceRestoreAmbiguousError,
+  SourceRestoreBatchMismatchError,
   TrashEmptyError,
 } from '../db/sourceLifecycle';
 import { enrichWorkspaceNonSeedSlices, HttpRequestError, hydrateEnrichedWorkspace } from '../routes/projects';
@@ -1924,82 +1927,116 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             await finalize({ stage: request.stage, text });
             return;
           }
-          const lines = [
-            isZh
-              ? `在 ${scan.totalActiveSources} 份活跃资料中发现 ${scan.duplicateGroups.length} 组重复资料（共 ${scan.duplicateSourceCount} 份多余副本，未执行任何改动）：`
-              : `Found ${scan.duplicateGroups.length} duplicate group(s) (${scan.duplicateSourceCount} redundant copy/copies) across ${scan.totalActiveSources} active source(s) (no workspace changes made):`,
-            '',
-          ];
-          scan.duplicateGroups.forEach((g, idx) => {
-            const matchLabel = g.matchKind === 'content_sha256'
-              ? (isZh ? '内容一致' : 'identical content')
-              : (isZh ? '标题与文件名相同' : 'same title & filename');
+          const confirmed = scan.duplicateGroups.filter((g) => !g.suspected && g.matchKind === 'content_sha256');
+          const suspected = scan.duplicateGroups.filter((g) => g.suspected || g.matchKind === 'title_filename');
+          const formatGroupLine = (g: (typeof scan.duplicateGroups)[number], idx: number, isSuspected: boolean) => {
+            const matchLabel = isSuspected
+              ? (isZh ? '疑似重复（无原件哈希，不会自动批量删除）' : 'Suspected duplicate (no original file hash; will not be auto-deleted in batch)')
+              : (isZh ? '内容一致' : 'Confirmed identical content');
             const items = g.sources
               .map((s) => isZh
                 ? `「${s.title}」（${s.id}，${s.filename}，${s.sliceCount} 条摘录）`
                 : `"${s.title}" (${s.id}, ${s.filename}, ${s.sliceCount} excerpt(s))`)
               .join(' / ');
-            lines.push(
-              isZh
-                ? `- 第 ${idx + 1} 组（${matchLabel}）：${items}`
-                : `- Group ${idx + 1} (${matchLabel}): ${items}`,
-            );
-          });
-          lines.push('', isZh ? '如需清理多余副本，请明确指令「删除重复资料」（将保留每组最早导入的一份，并移至回收站）。' : 'To clean up redundant copies, explicitly ask to "delete duplicate sources" (the earliest source per group is kept and duplicates move to trash).');
+            return isZh ? `- 第 ${idx + 1} 组（${matchLabel}）：${items}` : `- Group ${idx + 1} (${matchLabel}): ${items}`;
+          };
+          const lines = [
+            isZh
+              ? `在 ${scan.totalActiveSources} 份活跃资料中发现 ${confirmed.length} 组已确认重复、${suspected.length} 组疑似重复（共 ${scan.duplicateSourceCount} 份候选副本，未执行任何改动）：`
+              : `Found ${confirmed.length} confirmed duplicate group(s) and ${suspected.length} suspected duplicate group(s) (${scan.duplicateSourceCount} candidate copy/copies) across ${scan.totalActiveSources} active source(s) (no workspace changes made):`,
+            '',
+          ];
+          confirmed.forEach((g, idx) => lines.push(formatGroupLine(g, idx, false)));
+          suspected.forEach((g, idx) => lines.push(formatGroupLine(g, confirmed.length + idx, true)));
+          lines.push(
+            '',
+            isZh
+              ? '如需清理已确认重复副本，请明确指令「删除重复资料」（将保留每组最早导入的一份，并移至回收站；疑似重复组不会自动删除）。'
+              : 'To clean up confirmed duplicates, explicitly ask to "delete duplicate sources" (earliest copy per confirmed group is kept; suspected groups are not auto-deleted).',
+          );
           await finalize({ stage: request.stage, text: lines.join('\n') });
           return;
         }
 
         if (sourceLifecycle.kind === 'delete_duplicates') {
+          if (sourceLifecycle.hasCustomRetention) {
+            const text = isZh
+              ? '你指定了自定义保留规则，未执行任何删除。请明确指定要移至回收站的资料 ID 或完整标题。'
+              : 'You requested a custom retention rule, so no sources were deleted. Please specify the exact source ID or full title to move to trash.';
+            await finalize({ stage: request.stage, text });
+            return;
+          }
           safeEmit('step_plan', {
             steps: [
-              isZh ? '扫描重复资料并保留每组最早记录…' : 'Scanning duplicate groups (keeping earliest per group)…',
+              isZh ? '扫描已确认重复资料并保留每组最早记录…' : 'Scanning confirmed duplicate groups (keeping earliest per group)…',
               isZh ? '将多余副本移至回收站并同步图谱投影…' : 'Moving redundant copies to trash & updating workspace…',
             ],
             skillChain: ['multimodal-slicer'],
           });
-          const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
-          if (scan.duplicateGroups.length === 0) {
+          const res = await softDeleteConfirmedDuplicateSourcesInDb(db, blobStorage, projectId);
+          const formatSuspected = () =>
+            res.suspectedGroups.map((g, i) => {
+              const items = g.sources
+                .map((s) => (isZh ? `「${s.title}」（${s.id}，${s.filename}）` : `"${s.title}" (${s.id}, ${s.filename})`))
+                .join(' / ');
+              return isZh
+                ? `- 疑似第 ${i + 1} 组（无原件哈希，不会自动批量删除）：${items}`
+                : `- Suspected group ${i + 1} (no original file hash; skipped): ${items}`;
+            });
+          if (res.deleted.length === 0 && res.suspectedGroups.length > 0) {
+            const text = [
+              isZh
+                ? `仅发现 ${res.suspectedGroups.length} 组疑似重复资料（缺少可靠原件哈希），不会自动批量删除（已删除 0 份资料）：`
+                : `Only ${res.suspectedGroups.length} suspected duplicate group(s) were found (no reliable original file hash), so 0 sources were automatically deleted:`,
+              ...formatSuspected(),
+              '',
+              isZh ? '如需删除其中某一份，请明确指定其资料 ID。' : 'To remove one manually, please specify its exact source ID.',
+            ].join('\n');
+            await finalize({ stage: request.stage, text });
+            return;
+          }
+          if (res.deleted.length === 0) {
             const text = isZh
-              ? `已检查 ${scan.totalActiveSources} 份活跃资料，未发现重复资料，未执行任何删除。`
-              : `Scanned ${scan.totalActiveSources} active source(s); no duplicates were found and no deletions were performed.`;
+              ? `已检查 ${res.totalActiveSources} 份活跃资料，未发现重复资料，未执行任何删除。`
+              : `Scanned ${res.totalActiveSources} active source(s); no duplicates were found and no deletions were performed.`;
             await finalize({ stage: request.stage, text });
             return;
           }
           const actions: AgentActionChip[] = [];
           const lines: string[] = [];
-          let latestWs: StudioState | null = null;
-          let totalDeleted = 0;
           let totalSlices = 0;
           let totalNodes = 0;
           let totalEdges = 0;
-          for (const g of scan.duplicateGroups) {
-            const kept = g.sources[0];
-            for (const dup of g.sources.slice(1)) {
-              const delRes = await softDeleteSourceInDb(db, projectId, dup.id);
-              latestWs = delRes.workspace;
-              totalDeleted += 1;
-              totalSlices += delRes.sliceCount;
-              totalNodes += delRes.orphanNodeCount;
-              totalEdges += delRes.orphanEdgeCount;
-              actions.push({
-                id: `act-restore-source-${delRes.sourceId}`,
-                label: isZh ? `撤销删除「${delRes.title}」` : `Undo delete "${delRes.title}"`,
-                actionType: 'restore_source',
-                payload: delRes.sourceId,
-              });
-              lines.push(
-                isZh
-                  ? `- 已移除副本「${delRes.title}」（${delRes.sourceId}，保留「${kept?.title ?? kept?.id}」）：隐藏 ${delRes.sliceCount} 条摘录、${delRes.orphanNodeCount} 个孤立节点、${delRes.orphanEdgeCount} 条孤立关系`
-                  : `- Trashed duplicate "${delRes.title}" (${delRes.sourceId}, kept "${kept?.title ?? kept?.id}"): hid ${delRes.sliceCount} excerpt(s), ${delRes.orphanNodeCount} orphan node(s), ${delRes.orphanEdgeCount} orphan edge(s)`,
-              );
-            }
+          for (const entry of res.deleted) {
+            totalSlices += entry.sliceCount;
+            totalNodes += entry.orphanNodeCount;
+            totalEdges += entry.orphanEdgeCount;
+            actions.push({
+              id: `act-restore-source-${entry.sourceId}`,
+              label: isZh ? `撤销删除「${entry.title}」` : `Undo delete "${entry.title}"`,
+              actionType: 'restore_source',
+              payload: `${entry.sourceId}::${entry.deletedAt}`,
+            });
+            lines.push(
+              isZh
+                ? `- 已移除副本「${entry.title}」（${entry.sourceId}，保留「${entry.keptTitle}」）：隐藏 ${entry.sliceCount} 条摘录、${entry.orphanNodeCount} 个孤立节点、${entry.orphanEdgeCount} 条孤立关系`
+                : `- Trashed duplicate "${entry.title}" (${entry.sourceId}, kept "${entry.keptTitle}"): hid ${entry.sliceCount} excerpt(s), ${entry.orphanNodeCount} orphan node(s), ${entry.orphanEdgeCount} orphan edge(s)`,
+            );
+          }
+          if (res.suspectedGroups.length > 0) {
+            lines.push(
+              '',
+              isZh
+                ? `另有 ${res.suspectedGroups.length} 组疑似重复（无原件哈希）已跳过，未自动删除：`
+                : `Skipped ${res.suspectedGroups.length} suspected duplicate group(s) (no reliable original file hash):`,
+              ...formatSuspected(),
+            );
           }
           const summary = isZh
-            ? `已清理 ${totalDeleted} 份重复资料（移至回收站，可随时撤销），隐藏 ${totalSlices} 条摘录、${totalNodes} 个节点和 ${totalEdges} 条关系。`
-            : `Moved ${totalDeleted} duplicate source(s) to trash (recoverable); hid ${totalSlices} excerpt(s), ${totalNodes} node(s), and ${totalEdges} edge(s).`;
+            ? `已清理 ${res.deleted.length} 份已确认重复资料（移至回收站，可随时撤销），隐藏 ${totalSlices} 条摘录、${totalNodes} 个节点和 ${totalEdges} 条关系。`
+            : `Moved ${res.deleted.length} confirmed duplicate source(s) to trash (recoverable); hid ${totalSlices} excerpt(s), ${totalNodes} node(s), and ${totalEdges} edge(s).`;
           const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
-          if (latestWs) await emitEnrichedPatch(latestWs);
+          await emitEnrichedPatch(res.workspace);
           safeEmit('page_update', pageUpdate);
           await finalize({ stage: 'sources', activeStageOverride: 'sources', text: [summary, '', ...lines].join('\n'), actions, pageUpdate });
           return;
@@ -2024,8 +2061,11 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             return;
           }
           const hl = hint.toLowerCase();
+          const stemOf = (fn: string) => fn.replace(/\.[^./\\]+$/, '').toLowerCase();
           const exactId = active.filter((s) => s.id.toLowerCase() === hl);
-          const exactName = exactId.length ? exactId : active.filter((s) => s.title.toLowerCase() === hl || s.filename.toLowerCase() === hl);
+          const exactName = exactId.length
+            ? exactId
+            : active.filter((s) => s.title.toLowerCase() === hl || s.filename.toLowerCase() === hl || stemOf(s.filename) === hl);
           const matches = exactName.length ? exactName : active.filter((s) => s.title.toLowerCase().includes(hl) || s.filename.toLowerCase().includes(hl));
           if (matches.length === 0) {
             const text = isZh
@@ -2062,7 +2102,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             id: `act-restore-source-${delRes.sourceId}`,
             label: isZh ? `撤销删除「${delRes.title}」` : `Undo delete "${delRes.title}"`,
             actionType: 'restore_source',
-            payload: delRes.sourceId,
+            payload: `${delRes.sourceId}::${delRes.deletedAt}`,
           }];
           await emitEnrichedPatch(delRes.workspace);
           safeEmit('page_update', pageUpdate);
@@ -2077,7 +2117,12 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           });
           emitStepProgress(isZh ? '恢复资料及关联摘录、实体与关系…' : 'Restoring source, excerpts, nodes & edges…', 'multimodal-slicer');
           try {
-            const res = await restoreSourceInDb(db, projectId, sourceLifecycle.sourceIdHint);
+            const res = await restoreSourceInDb(
+              db,
+              projectId,
+              sourceLifecycle.sourceIdHint ?? null,
+              { query: sourceLifecycle.targetHint ?? null },
+            );
             const summary = isZh
               ? `已恢复「${res.title}」（${res.sourceId}）：恢复 ${res.sliceCount} 条摘录、${res.restoredNodeCount} 个关联实体节点和 ${res.restoredEdgeCount} 条关系。`
               : `Restored "${res.title}" (${res.sourceId}): restored ${res.sliceCount} excerpt(s), ${res.restoredNodeCount} node(s), and ${res.restoredEdgeCount} edge(s).`;
@@ -2087,12 +2132,28 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             await finalize({ stage: 'sources', activeStageOverride: 'sources', text: summary, pageUpdate });
             return;
           } catch (err) {
-            if (err instanceof SourceNotFoundError || err instanceof SourceNotTrashedError || err instanceof TrashEmptyError) {
+            if (
+              err instanceof SourceNotFoundError ||
+              err instanceof SourceNotTrashedError ||
+              err instanceof SourceRestoreAmbiguousError ||
+              err instanceof SourceRestoreBatchMismatchError ||
+              err instanceof TrashEmptyError
+            ) {
+              const targetLabel = sourceLifecycle.sourceIdHint ?? sourceLifecycle.targetHint ?? '';
               const text = err instanceof TrashEmptyError
                 ? (isZh ? '回收站为空，没有可恢复的已删除资料。' : 'Trash is empty; there are no deleted sources to restore.')
                 : err instanceof SourceNotTrashedError
                   ? (isZh ? `资料「${err.title}」（${err.sourceId}）当前处于活跃状态，不在回收站中。` : `Source "${err.title}" (${err.sourceId}) is already active and not in trash.`)
-                  : (isZh ? `未在回收站中找到资料 ${sourceLifecycle.sourceIdHint}，未恢复其他资料。` : `Source ${sourceLifecycle.sourceIdHint} was not found in trash. No other source was restored.`);
+                  : err instanceof SourceRestoreAmbiguousError
+                    ? [
+                        isZh
+                          ? `回收站中有 ${err.candidates.length} 份匹配「${err.query}」的资料，请指定明确 ID（未执行恢复）：`
+                          : `${err.candidates.length} trashed sources matched "${err.query}". Specify an exact source ID (no changes made):`,
+                        ...err.candidates.map((c) => isZh ? `- 「${c.title}」（${c.id}，${c.filename}）` : `- "${c.title}" (${c.id}, ${c.filename})`),
+                      ].join('\n')
+                    : err instanceof SourceRestoreBatchMismatchError
+                      ? (isZh ? `该撤销凭据已过期（${err.sourceId}），未恢复其他批次。` : `This undo token is stale for ${err.sourceId}. No other deletion batch was restored.`)
+                      : (isZh ? `未在回收站中找到资料「${targetLabel}」，未恢复其他资料。` : `Source "${targetLabel}" was not found in trash. No other source was restored.`);
               await finalize({ stage: request.stage, text });
               return;
             }

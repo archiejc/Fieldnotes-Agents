@@ -12,9 +12,15 @@ import { createDatabase, schema, type AppDatabase, type DatabaseContext } from '
 import {
   DuplicateSourceError,
   SourceNotTrashedError,
+  SourceRestoreAmbiguousError,
+  SourceRestoreBatchMismatchError,
+  SourceTargetConflictError,
   TrashEmptyError,
   computeBufferSha256,
   isBlobReferencedAnywhere,
+  permanentlyDeleteSourceInDb,
+  restoreSourceInDb,
+  softDeleteSourceInDb,
 } from '../db/sourceLifecycle';
 import { createBlankProject, ProjectNotFoundError, SourceNotFoundError } from '../db/workspaceHydrator';
 import { DeterministicTextParser, type ModalityParserAdapter } from '../parsers/modalityParser';
@@ -121,7 +127,16 @@ function makeTestApp(deps: {
       res.status(err.statusCode).json({ errorCode: err.code, code: err.code, message: err.message, error: err.message });
       return;
     }
-    if (err instanceof ProjectNotFoundError || err instanceof SourceNotFoundError || err instanceof SourceNotTrashedError || err instanceof TrashEmptyError || err instanceof DuplicateSourceError) {
+    if (
+      err instanceof ProjectNotFoundError ||
+      err instanceof SourceNotFoundError ||
+      err instanceof SourceNotTrashedError ||
+      err instanceof SourceRestoreBatchMismatchError ||
+      err instanceof SourceRestoreAmbiguousError ||
+      err instanceof SourceTargetConflictError ||
+      err instanceof TrashEmptyError ||
+      err instanceof DuplicateSourceError
+    ) {
       res.status(err.statusCode).json({ errorCode: err.code, code: err.code, message: err.message, error: err.message });
       return;
     }
@@ -1109,6 +1124,295 @@ describe('source upload dedup, cancellation, and lifecycle routes', () => {
       assert.equal(((await resPostAbort.json()) as { duplicate: boolean }).duplicate, true);
     } finally {
       await new Promise<void>((resolve) => checkServer.close(() => resolve()));
+    }
+  });
+
+  it('8. Finding ③: concurrent replace/reslice conflicts throw SourceTargetConflictError (409), roll back, clean up new blob, and preserve live/trashed target', async () => {
+    const pConc = (await createBlankProject(db, { title: 'Concurrent Replace Safety' })).project.id;
+
+    // Helper parser that runs a hook mid-parse to simulate concurrent mutation.
+    const makeHookedImageParser = (onParse: () => Promise<void>): ModalityParserAdapter => ({
+      id: 'hooked-img-parser',
+      canParse: () => true,
+      async parse(input) {
+        await onParse();
+        return {
+          modality: 'image',
+          mimeType: input.mimeType,
+          summary: 'hooked parsed summary',
+          meta: 'IMAGE · hooked',
+          dateRecorded: '2026-12-21',
+          durationSec: null,
+          waveform: null,
+          parserId: 'hooked-img-parser',
+          providerId: null,
+          modelId: null,
+          anchors: [
+            {
+              id: `${input.sourceId}-anc-01`,
+              anchorKind: 'image_region',
+              pageNo: null,
+              locator: 'Box #1 · Full Frame',
+              startSec: null,
+              endSec: null,
+              bboxJson: { x: 0, y: 0, w: 100, h: 100 },
+              speaker: null,
+              rawText: 'Stale parsed observation.',
+              structuredPayloadJson: null,
+              sortOrder: 0,
+            },
+          ],
+        };
+      },
+    });
+
+    const baseSlicer = createMultimodalSlicerSkill({ parser: new DeterministicTextParser() });
+
+    // 8a. Concurrent replace SHA/updatedAt change -> throws SOURCE_MODIFIED_CONCURRENTLY, cleans up new blob, leaves newer version intact
+    const initial = await baseSlicer.run(
+      { title: 'V1 Doc', filename: 'v1.md', content: 'Version 1 text', persistMessage: false },
+      { db, blobStorage, modelRouter: makeMockRouter(), projectId: pConc },
+    );
+    const newerSha = computeBufferSha256(Buffer.from('Version 2 newer text', 'utf8'));
+    const writtenOnAbort: string[] = [];
+    const deletedOnAbort: string[] = [];
+    const trackingStorage: BlobStorageAdapter = {
+      mode: 'local',
+      async putBlob(input) {
+        const res = await blobStorage.putBlob(input);
+        writtenOnAbort.push(res.blobKey);
+        return res;
+      },
+      readBlobBuffer: (pid, bk) => blobStorage.readBlobBuffer(pid, bk),
+      getBlobStreamUrl: (pid, bk) => blobStorage.getBlobStreamUrl(pid, bk),
+      deleteProjectBlobs: (pid) => blobStorage.deleteProjectBlobs(pid),
+      async deleteBlob(pid, bk) {
+        deletedOnAbort.push(bk);
+        await blobStorage.deleteBlob(pid, bk);
+      },
+    };
+
+    const staleReplaceSlicer = createMultimodalSlicerSkill({
+      parser: makeHookedImageParser(async () => {
+        await db.update(schema.sources)
+          .set({ title: 'V2 Doc Newer', contentSha256: newerSha, updatedAt: new Date(Date.now() + 5_000) })
+          .where(and(eq(schema.sources.projectId, pConc), eq(schema.sources.id, initial.source.id)));
+      }),
+    });
+
+    await assert.rejects(
+      () =>
+        staleReplaceSlicer.run(
+          {
+            sourceId: initial.source.id,
+            title: 'Stale Replace Attempt',
+            filename: 'stale.png',
+            mimeType: 'image/png',
+            fileBase64: VALID_PNG_1X1.toString('base64'),
+            duplicatePolicy: 'replace',
+            persistMessage: false,
+          },
+          { db, blobStorage: trackingStorage, modelRouter: makeMockRouter(), projectId: pConc },
+        ),
+      (err: unknown) => err instanceof SourceTargetConflictError && err.code === 'SOURCE_MODIFIED_CONCURRENTLY' && err.statusCode === 409,
+    );
+    assert.equal(writtenOnAbort.length, 1);
+    assert.deepEqual(deletedOnAbort, writtenOnAbort);
+    assert.equal(await blobExistsOnDisk(blobStorage, pConc, writtenOnAbort[0]!), false);
+    const [keptNewer] = await db.select().from(schema.sources).where(eq(schema.sources.id, initial.source.id));
+    assert.equal(keptNewer?.title, 'V2 Doc Newer');
+    assert.equal(keptNewer?.contentSha256, newerSha);
+
+    // 8b. Concurrent soft-delete during reslice -> throws SOURCE_DELETED_CONCURRENTLY, preserves original slices upon restore
+    const targetForSoft = await baseSlicer.run(
+      { title: 'Original Before SoftDel', filename: 'orig.md', content: 'Original slice body to preserve.', persistMessage: false },
+      { db, blobStorage, modelRouter: makeMockRouter(), projectId: pConc },
+    );
+    const origSliceIds = targetForSoft.slices.map((s) => s.id);
+    const softDelDuringResliceSlicer = createMultimodalSlicerSkill({
+      parser: makeHookedImageParser(async () => {
+        await softDeleteSourceInDb(db, pConc, targetForSoft.source.id);
+      }),
+    });
+    await assert.rejects(
+      () =>
+        softDelDuringResliceSlicer.run(
+          {
+            sourceId: targetForSoft.source.id,
+            title: 'Overwriting Reslice',
+            filename: 'orig.png',
+            mimeType: 'image/png',
+            fileBase64: VALID_PNG_1X1.toString('base64'),
+            persistMessage: false,
+          },
+          { db, blobStorage, modelRouter: makeMockRouter(), projectId: pConc },
+        ),
+      (err: unknown) => err instanceof SourceTargetConflictError && err.code === 'SOURCE_DELETED_CONCURRENTLY' && err.statusCode === 409,
+    );
+    const restoredAfterConflict = await restoreSourceInDb(db, pConc, targetForSoft.source.id);
+    assert.equal(restoredAfterConflict.title, 'Original Before SoftDel');
+    assert.deepEqual(
+      restoredAfterConflict.workspace.slices.filter((s) => s.sourceId === targetForSoft.source.id).map((s) => s.id),
+      origSliceIds,
+    );
+
+    // 8c. Concurrent permanent delete during replace -> throws SOURCE_DELETED_CONCURRENTLY and NEVER re-inserts the row
+    const targetForPerm = await baseSlicer.run(
+      { title: 'Will Be Purged', filename: 'purge.md', content: 'Gone forever.', persistMessage: false },
+      { db, blobStorage, modelRouter: makeMockRouter(), projectId: pConc },
+    );
+    const permDelDuringReplaceSlicer = createMultimodalSlicerSkill({
+      parser: makeHookedImageParser(async () => {
+        await permanentlyDeleteSourceInDb(db, blobStorage, pConc, targetForPerm.source.id);
+      }),
+    });
+    await assert.rejects(
+      () =>
+        permDelDuringReplaceSlicer.run(
+          {
+            sourceId: targetForPerm.source.id,
+            title: 'Zombie Reinsert',
+            filename: 'purge.png',
+            mimeType: 'image/png',
+            fileBase64: VALID_PNG_1X1.toString('base64'),
+            duplicatePolicy: 'replace',
+            persistMessage: false,
+          },
+          { db, blobStorage, modelRouter: makeMockRouter(), projectId: pConc },
+        ),
+      (err: unknown) => err instanceof SourceTargetConflictError && err.code === 'SOURCE_DELETED_CONCURRENTLY',
+    );
+    const [ghost] = await db.select().from(schema.sources).where(eq(schema.sources.id, targetForPerm.source.id));
+    assert.equal(ghost, undefined, 'Permanently deleted target must NEVER be re-inserted');
+
+    // 8d. /rebind-blob atomicity: rebindSourceBlobInDb persists contentSha256 in the same tx, and on failure cleans up new blob without touching live blob
+    const origBlob = await blobStorage.putBlob({ projectId: pConc, filename: 'live.png', mimeType: 'image/png', buffer: VALID_PNG_1X1 });
+    const rebindSrcId = 'SRC-REBIND-ATOMIC';
+    await db.insert(schema.sources).values({
+      id: rebindSrcId,
+      projectId: pConc,
+      title: 'Atomic Rebind Target',
+      filename: 'live.png',
+      modality: 'image',
+      mimeType: 'image/png',
+      blobKey: origBlob.blobKey,
+      hasBlob: true,
+      sizeBytes: origBlob.sizeBytes,
+      contentSha256: computeBufferSha256(VALID_PNG_1X1),
+      deletedAt: null,
+    });
+    const newRebindPng = makeValidPng(2, 2, 0x44);
+    const newRebindSha = computeBufferSha256(newRebindPng);
+    const badRebindMp = buildMultipartBody({ filename: 'bad.png', contentType: 'image/png', content: newRebindPng });
+    const rebindDeletedKeys: string[] = [];
+    const rebindWrittenKeys: string[] = [];
+    const failTxDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async () => {
+            throw new Error('simulated tx failure before commit');
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const rebindStorage: BlobStorageAdapter = {
+      mode: 'local',
+      async putBlob(input) {
+        const res = await blobStorage.putBlob(input);
+        rebindWrittenKeys.push(res.blobKey);
+        return res;
+      },
+      readBlobBuffer: (pid, bk) => blobStorage.readBlobBuffer(pid, bk),
+      getBlobStreamUrl: (pid, bk) => blobStorage.getBlobStreamUrl(pid, bk),
+      deleteProjectBlobs: (pid) => blobStorage.deleteProjectBlobs(pid),
+      async deleteBlob(pid, bk) {
+        rebindDeletedKeys.push(bk);
+        await blobStorage.deleteBlob(pid, bk);
+      },
+    };
+    const rebindApp = makeTestApp({ db: failTxDb, blobStorage: rebindStorage, modelRouter: makeMockRouter() });
+    const rebindServer = http.createServer(rebindApp);
+    await new Promise<void>((resolve) => rebindServer.listen(0, '127.0.0.1', () => resolve()));
+    const rebindBase = `http://127.0.0.1:${(rebindServer.address() as { port: number }).port}`;
+    try {
+      const failRes = await fetch(`${rebindBase}/api/projects/${pConc}/sources/${rebindSrcId}/rebind-blob`, {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${badRebindMp.boundary}` },
+        body: new Uint8Array(badRebindMp.body),
+      });
+      assert.equal(failRes.status, 500);
+      assert.equal(rebindWrittenKeys.length, 1);
+      assert.deepEqual(rebindDeletedKeys, rebindWrittenKeys);
+      assert.equal(await blobExistsOnDisk(blobStorage, pConc, rebindWrittenKeys[0]!), false);
+      assert.equal(await blobExistsOnDisk(blobStorage, pConc, origBlob.blobKey), true);
+      const [stillOrig] = await db.select().from(schema.sources).where(eq(schema.sources.id, rebindSrcId));
+      assert.equal(stillOrig?.blobKey, origBlob.blobKey);
+      assert.notEqual(stillOrig?.contentSha256, newRebindSha);
+    } finally {
+      await new Promise<void>((resolve) => rebindServer.close(() => resolve()));
+    }
+  });
+
+  it('9. Finding ④: monotonic non-reused SRC-* IDs + HTTP restore batch guard (409 RESTORE_BATCH_MISMATCH)', async () => {
+    const pMono = (await createBlankProject(db, { title: 'Monotonic SRC IDs' })).project.id;
+    const slicer = createMultimodalSlicerSkill({ parser: new DeterministicTextParser() });
+
+    const first = await slicer.run(
+      { title: 'First Monotonic', filename: 'first.md', content: 'First upload bytes.', persistMessage: false },
+      { db, blobStorage, modelRouter: makeMockRouter(), projectId: pMono },
+    );
+    assert.match(first.source.id, /^SRC-\d+$/);
+    const firstNum = Number.parseInt(first.source.id.slice(4), 10);
+
+    // Permanently delete first source
+    await permanentlyDeleteSourceInDb(db, blobStorage, pMono, first.source.id);
+
+    // Upload a brand new source -> MUST allocate a strictly higher ID (never reuse first.source.id!)
+    const second = await slicer.run(
+      { title: 'Second Monotonic', filename: 'second.md', content: 'Second upload bytes.', persistMessage: false },
+      { db, blobStorage, modelRouter: makeMockRouter(), projectId: pMono },
+    );
+    assert.notEqual(second.source.id, first.source.id);
+    const secondNum = Number.parseInt(second.source.id.slice(4), 10);
+    assert.ok(secondNum > firstNum, `Expected ${second.source.id} > ${first.source.id}`);
+
+    // HTTP POST /:sourceId/restore with stale expectedDeletedAt -> 409 RESTORE_BATCH_MISMATCH
+    const monoApp = makeTestApp({ db, blobStorage, modelRouter: makeMockRouter() });
+    const monoServer = http.createServer(monoApp);
+    await new Promise<void>((resolve) => monoServer.listen(0, '127.0.0.1', () => resolve()));
+    const monoBase = `http://127.0.0.1:${(monoServer.address() as { port: number }).port}`;
+    try {
+      const del1Res = await fetch(`${monoBase}/api/projects/${pMono}/sources/${second.source.id}`, { method: 'DELETE' });
+      assert.equal(del1Res.status, 200);
+      const staleDeletedAt = ((await del1Res.json()) as { deletedAt: string }).deletedAt;
+
+      // Restore and re-delete with a newer timestamp
+      assert.equal((await fetch(`${monoBase}/api/projects/${pMono}/sources/${second.source.id}/restore`, { method: 'POST' })).status, 200);
+      await new Promise((r) => setTimeout(r, 15));
+      const del2Res = await fetch(`${monoBase}/api/projects/${pMono}/sources/${second.source.id}`, { method: 'DELETE' });
+      assert.equal(del2Res.status, 200);
+      const currentDeletedAt = ((await del2Res.json()) as { deletedAt: string }).deletedAt;
+      assert.notEqual(staleDeletedAt, currentDeletedAt);
+
+      // Stale token MUST return 409 RESTORE_BATCH_MISMATCH and NOT restore
+      const staleRestoreRes = await fetch(`${monoBase}/api/projects/${pMono}/sources/${second.source.id}/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedDeletedAt: staleDeletedAt }),
+      });
+      assert.equal(staleRestoreRes.status, 409);
+      assert.equal(((await staleRestoreRes.json()) as { errorCode: string }).errorCode, 'RESTORE_BATCH_MISMATCH');
+
+      // Current token succeeds
+      const okRestoreRes = await fetch(`${monoBase}/api/projects/${pMono}/sources/${second.source.id}/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedDeletedAt: currentDeletedAt }),
+      });
+      assert.equal(okRestoreRes.status, 200);
+    } finally {
+      await new Promise<void>((resolve) => monoServer.close(() => resolve()));
     }
   });
 });

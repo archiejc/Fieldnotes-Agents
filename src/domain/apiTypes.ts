@@ -436,6 +436,7 @@ export interface EmptyTrashResponse {
 export interface DuplicateSourceGroup {
   matchKind: 'content_sha256' | 'title_filename';
   sha256?: string;
+  suspected?: boolean;
   count: number;
   sources: Array<{ id: string; title: string; filename: string; modality: SourceModality; sliceCount: number; createdAt: string }>;
 }

@@ -520,7 +520,7 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     const delDupMsg = delDupFinal.data.message as { text: string; actions?: Array<{ actionType: string; payload: string }> };
     assert.doesNotMatch(delDupMsg.text, /\*\*/, 'delete_duplicates reply must not contain raw ** markdown');
     assert.doesNotMatch(delDupMsg.text, /`/, 'delete_duplicates reply must not contain raw backticks');
-    assert.ok(delDupMsg.actions?.some((a) => a.actionType === 'restore_source' && a.payload === 'SRC-E2E-2'));
+    assert.ok(delDupMsg.actions?.some((a) => a.actionType === 'restore_source' && /^SRC-E2E-2::\S+/.test(a.payload)));
     const delDupWs = delDupFinal.data.workspace as StudioState;
     assert.ok(delDupWs.sources.some((s) => s.id === 'SRC-E2E-1'));
     assert.ok(!delDupWs.sources.some((s) => s.id === 'SRC-E2E-2'));
@@ -572,12 +572,314 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     });
     const d1 = await cliDispatcher.executeTool('delete_source', { sourceId: 'SRC-E2E-2' });
     assert.equal(d1.ok, true);
-    assert.ok(cliDispatcher.state.collectedActions.some((a) => a.actionType === 'restore_source' && a.payload === 'SRC-E2E-2'));
+    const undoChip = cliDispatcher.state.collectedActions.find((a) => a.actionType === 'restore_source' && /^SRC-E2E-2::\S+/.test(a.payload));
+    assert.ok(undoChip, 'undo chip must encode ${sourceId}::${deletedAt}');
     // Stale explicit restore for non-existent ID must fail and MUST NOT restore SRC-E2E-2!
     const staleRestore = await cliDispatcher.executeTool('restore_source', { sourceId: 'SRC-PERMANENTLY-GONE' });
     assert.equal(staleRestore.ok, false);
     // SRC-E2E-2 must still be in trash (not accidentally restored)
-    const r2 = await cliDispatcher.executeTool('restore_source', { sourceId: 'SRC-E2E-2' });
+    const r2 = await cliDispatcher.executeTool('restore_source', { sourceId: undoChip.payload });
     assert.equal(r2.ok, true);
+  });
+
+  it('6. Finding ①: quoted targets verbatim, sub-source exclusions, custom retention, and scoped restore', async () => {
+    // 6a. Verbatim quoted targets
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除《访谈资料》', 'sources'), {
+      kind: 'delete_source',
+      targetHint: '访谈资料',
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('delete "Field Source"', 'sources'), {
+      kind: 'delete_source',
+      targetHint: 'Field Source',
+    });
+
+    // 6b. Bare English duplicate phrasing (Finding ⑥)
+    for (const p of ['find duplicates', 'check duplicates', 'check for duplicates', 'list duplicates', 'scan duplicates', 'detect duplicates']) {
+      assert.equal(detectStage01SourceLifecycleIntent(p, 'sources')?.kind, 'find_duplicates', `Expected find_duplicates for: ${p}`);
+      assert.equal(classifyTurnWritePolicy(p, 'sources', false).readOnly, true, `Expected readOnly=true for: ${p}`);
+    }
+    for (const p of ['delete duplicates', 'remove duplicates', 'clean up duplicates', 'deduplicate', 'deduplicate sources']) {
+      assert.equal(detectStage01SourceLifecycleIntent(p, 'sources')?.kind, 'delete_duplicates', `Expected delete_duplicates for: ${p}`);
+    }
+
+    // 6c. Sub-source deletions MUST return null
+    const subSourcePrompts = [
+      '删除重复段落', '删除重复行', '删除重复句子', '删除重复摘录', '删除重复切片', '删除重复字段', '删除重复记录',
+      'delete duplicate rows', 'delete duplicate lines', 'delete duplicate paragraphs',
+      'delete duplicate sentences', 'delete duplicate excerpts', 'delete duplicate slices',
+      'remove duplicate rows', 'remove duplicate lines', 'remove duplicate paragraphs',
+      '删除 SRC-1 里的姓名', '删除 SRC-01 中的敏感信息', '删除《访谈》里的第二段',
+      'delete names from SRC-1', 'remove PII from SRC-01', 'delete paragraph 2 in "Survey"',
+    ];
+    for (const p of subSourcePrompts) {
+      assert.equal(detectStage01SourceLifecycleIntent(p, 'sources'), null, `Must reject sub-source prompt: ${p}`);
+    }
+
+    // 6d. Custom retention qualifier
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除重复资料，保留最新的', 'sources'), {
+      kind: 'delete_duplicates',
+      hasCustomRetention: true,
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('delete duplicates and keep the newest', 'sources'), {
+      kind: 'delete_duplicates',
+      hasCustomRetention: true,
+    });
+
+    // 6e. Scoped restore target extraction
+    assert.deepEqual(detectStage01SourceLifecycleIntent('恢复《访谈》', 'sources'), {
+      kind: 'restore_source',
+      sourceIdHint: null,
+      targetHint: '访谈',
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('restore "Interview"', 'sources'), {
+      kind: 'restore_source',
+      sourceIdHint: null,
+      targetHint: 'Interview',
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('恢复访谈', 'sources'), {
+      kind: 'restore_source',
+      sourceIdHint: null,
+      targetHint: '访谈',
+    });
+
+    // 6f. Isolated project E2E: exact quoted match, sub-source 0-mutation, custom retention 0-mutation, scoped restore
+    const pid = 'PROJ-SL-FINDING1';
+    await db.insert(schema.projects).values({
+      id: pid,
+      title: 'Finding 1 Test',
+      description: 'Isolated',
+      caseDossierTitle: 'Finding 1 Test',
+      isCase04Seed: false,
+      isActive: false,
+      activeStage: 'sources',
+      ontologyColdStart: true,
+      schemaVersion: 1,
+      uiStateJson: { seq: 1 },
+      createdAt: new Date('2026-02-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-02-01T00:00:00.000Z'),
+    });
+    const sha3 = computeBufferSha256('three copies payload');
+    await db.insert(schema.sources).values([
+      {
+        id: 'SRC-F1-SHORT', projectId: pid, title: '访谈', filename: 'short.txt', modality: 'document',
+        included: true, contentSha256: sha3, meta: 'TXT', summary: 's1', dateRecorded: '2026-06-01',
+        sortOrder: 0, createdAt: new Date('2026-06-01T00:00:00.000Z'), updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+      },
+      {
+        id: 'SRC-F1-LONG', projectId: pid, title: '访谈资料', filename: 'long.txt', modality: 'document',
+        included: true, contentSha256: sha3, meta: 'TXT', summary: 's2', dateRecorded: '2026-06-02',
+        sortOrder: 1, createdAt: new Date('2026-06-02T00:00:00.000Z'), updatedAt: new Date('2026-06-02T00:00:00.000Z'),
+      },
+      {
+        id: 'SRC-F1-THIRD', projectId: pid, title: '第三份', filename: 'third.txt', modality: 'document',
+        included: true, contentSha256: sha3, meta: 'TXT', summary: 's3', dateRecorded: '2026-06-03',
+        sortOrder: 2, createdAt: new Date('2026-06-03T00:00:00.000Z'), updatedAt: new Date('2026-06-03T00:00:00.000Z'),
+      },
+      {
+        id: 'SRC-F1-TRASH4', projectId: pid, title: '第四份', filename: 'fourth.txt', modality: 'document',
+        included: true, contentSha256: null, meta: 'TXT', summary: 's4', dateRecorded: '2026-06-04',
+        sortOrder: 3, deletedAt: new Date('2026-06-10T12:00:00.000Z'),
+        createdAt: new Date('2026-06-04T00:00:00.000Z'), updatedAt: new Date('2026-06-10T12:00:00.000Z'),
+      },
+    ]);
+
+    const nonCliRouter = {
+      isSlotConfigured: async () => false,
+      getOnboardingStatus: async () => ({ configured: false, allSlotsConfigured: false }),
+      generateStructured: async () => { throw new Error('Should not call LLM'); },
+      embedTexts: async () => ({ vectors: [], modelId: 'none' }),
+    } as unknown as ManageableModelRouter;
+    const orch = createSidekickOrchestrator({ db, blobStorage, modelRouter: nonCliRouter, skillRegistry: defaultSkillRegistry });
+    const runF1 = async (prompt: string) => {
+      const req = await orch.validateRequest(pid, { stage: 'sources', prompt });
+      const evts: Array<{ event: string; data: Record<string, unknown> }> = [];
+      await orch.runStream({ projectId: pid, request: req, emit: (event, data) => evts.push({ event, data: data as unknown as Record<string, unknown> }) });
+      return evts.find((e) => e.event === 'message_final')!;
+    };
+
+    // Custom retention must NOT delete anything
+    const retFinal = await runF1('删除重复资料，保留最新的');
+    assert.equal((retFinal.data.workspace as StudioState).sources.length, 3);
+    assert.match(String((retFinal.data.message as { text: string }).text), /自定义保留/);
+
+    // Sub-source deletion requests return null intent (bypass source lifecycle) and leave all 3 sources active in DB
+    const { eq, isNull, and } = await import('drizzle-orm');
+    const countActive = async () =>
+      (await db.select({ id: schema.sources.id }).from(schema.sources).where(and(eq(schema.sources.projectId, pid), isNull(schema.sources.deletedAt)))).length;
+    await runF1('删除重复段落');
+    assert.equal(await countActive(), 3);
+    await runF1('delete duplicate rows');
+    assert.equal(await countActive(), 3);
+    await runF1('删除 SRC-F1-SHORT 里的姓名');
+    assert.equal(await countActive(), 3);
+    await runF1('delete names from SRC-F1-SHORT');
+    assert.equal(await countActive(), 3);
+
+    // Scoped restore when "访谈" is NOT in trash (only "第四份" is in trash) must NOT restore "第四份"!
+    const missRestore = await runF1('恢复《访谈》');
+    assert.equal((missRestore.data.workspace as StudioState).sources.some((s) => s.id === 'SRC-F1-TRASH4'), false);
+    assert.match(String((missRestore.data.message as { text: string }).text), /未在回收站中找到|not found/i);
+
+    // Exact quoted delete: 删除《访谈资料》 must delete SRC-F1-LONG ONLY, keeping SRC-F1-SHORT ("访谈") active!
+    const delLongFinal = await runF1('删除《访谈资料》');
+    const afterDelLong = delLongFinal.data.workspace as StudioState;
+    assert.equal(afterDelLong.sources.some((s) => s.id === 'SRC-F1-LONG'), false);
+    assert.equal(afterDelLong.sources.some((s) => s.id === 'SRC-F1-SHORT'), true);
+
+    // Trash "访谈" older than "第四份" (simulate older deletedAt) and verify 恢复《访谈》 restores "访谈", NOT "第四份"!
+    await runF1('删除《访谈》');
+    await db.update(schema.sources).set({ deletedAt: new Date('2026-06-09T00:00:00.000Z') }).where((await import('drizzle-orm')).eq(schema.sources.id, 'SRC-F1-SHORT'));
+    const okRestore = await runF1('恢复《访谈》');
+    const afterOkRestore = okRestore.data.workspace as StudioState;
+    assert.equal(afterOkRestore.sources.some((s) => s.id === 'SRC-F1-SHORT'), true, 'must restore 访谈');
+    assert.equal(afterOkRestore.sources.some((s) => s.id === 'SRC-F1-TRASH4'), false, 'must NOT restore 第四份');
+  });
+
+  it('7. Finding ② & ⑥: read-only duplicate check hard-blocks rogue delete_source; runtime guard intercepts false completion', async () => {
+    const ws = makeWorkspaceStub();
+    let sawDeleteTool = true;
+    const rogueResults: Array<Record<string, unknown>> = [];
+    const rogueRouter: ManageableModelRouter = {
+      getSlotProviderKind: async () => 'openai_compatible',
+      isSlotConfigured: async () => true,
+      runAgentTurn: async (params: {
+        tools: Array<{ name: string }>;
+        onToolCall: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      }) => {
+        sawDeleteTool = params.tools.some((t) => t.name === 'delete_source');
+        rogueResults.push(await params.onToolCall('delete_source', { sourceId: 'SRC-DUP-A' }));
+        return { handled: true, providerKind: 'openai_compatible', replyText: 'Checked duplicates.', toolCallCount: 1 };
+      },
+    } as unknown as ManageableModelRouter;
+
+    for (const p of ['帮我查重', 'check for duplicates']) {
+      assert.equal(classifyTurnWritePolicy(p, 'sources', false).readOnly, true);
+      sawDeleteTool = true;
+      const beforeLen = rogueResults.length;
+      await runAutonomousAgentTurn({
+        db, blobStorage, modelRouter: rogueRouter, skillRegistry: defaultSkillRegistry,
+        projectId, userMsgId: `MSG-ROGUE-${p}`, prompt: p, stage: 'sources',
+        selectedGraphItemId: null, initialWorkspace: ws,
+        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+      });
+      assert.equal(sawDeleteTool, false, `delete_source must NOT be exposed during "${p}"`);
+      assert.equal(rogueResults.length, beforeLen + 1);
+      assert.equal(rogueResults[beforeLen]?.blocked, true, `delete_source must be hard-blocked during "${p}"`);
+    }
+    const stillActive = await db.select().from(schema.sources);
+    assert.ok(stillActive.some((s) => s.id === 'SRC-DUP-A' && s.deletedAt === null));
+
+    // Finding ⑥: false completion guard on 0 tool calls
+    const liarZh = await runAutonomousAgentTurn({
+      db, blobStorage, modelRouter: makeStubModelRouter('已删除全部资料。'),
+      skillRegistry: defaultSkillRegistry, projectId, userMsgId: 'MSG-LIAR-ZH',
+      prompt: '删除资料', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
+      emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+      emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+    });
+    assert.doesNotMatch(liarZh.replyText, /已删除全部资料/);
+    assert.match(liarZh.replyText, /未执行任何写入工具|0 份资料/);
+
+    const liarEn = await runAutonomousAgentTurn({
+      db, blobStorage, modelRouter: makeStubModelRouter('I have deleted all sources.'),
+      skillRegistry: defaultSkillRegistry, projectId, userMsgId: 'MSG-LIAR-EN',
+      prompt: 'delete source', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
+      emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+      emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+    });
+    assert.doesNotMatch(liarEn.replyText, /have deleted all/i);
+    assert.match(liarEn.replyText, /No write tool was executed|0 workspace changes/i);
+
+    // Negated honest reply must NOT be replaced
+    const honestZh = await runAutonomousAgentTurn({
+      db, blobStorage, modelRouter: makeStubModelRouter('未删除任何资料，请提供具体 ID。'),
+      skillRegistry: defaultSkillRegistry, projectId, userMsgId: 'MSG-HONEST-ZH',
+      prompt: '删除资料', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
+      emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+      emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+    });
+    assert.match(honestZh.replyText, /未删除任何资料/);
+  });
+
+  it('8. Legacy suspected duplicate PDFs (no SHA/blob, same anchor text, different summary/size) are NEVER auto-deleted in either path', async () => {
+    const pid = 'PROJ-SL-LEGACY';
+    await db.insert(schema.projects).values({
+      id: pid, title: 'Legacy PDF Test', description: 'Isolated', caseDossierTitle: 'Legacy PDF Test',
+      isCase04Seed: false, isActive: false, activeStage: 'sources', ontologyColdStart: true, schemaVersion: 1,
+      uiStateJson: { seq: 1 }, createdAt: new Date('2026-03-01T00:00:00.000Z'), updatedAt: new Date('2026-03-01T00:00:00.000Z'),
+    });
+    await db.insert(schema.sources).values([
+      {
+        id: 'SRC-LEG-1', projectId: pid, title: 'Survey', filename: 'record.pdf', modality: 'document',
+        included: true, contentSha256: null, blobKey: null, sizeBytes: 1000, meta: 'PDF · 1 KB',
+        summary: 'Short survey summary A', dateRecorded: '2026-06-01', sortOrder: 0,
+        createdAt: new Date('2026-06-01T00:00:00.000Z'), updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+      },
+      {
+        id: 'SRC-LEG-2', projectId: pid, title: 'Survey', filename: 'record.pdf', modality: 'document',
+        included: true, contentSha256: null, blobKey: null, sizeBytes: 9000, meta: 'PDF · 9 KB',
+        summary: 'Different expanded survey summary B', dateRecorded: '2026-06-02', sortOrder: 1,
+        createdAt: new Date('2026-06-02T00:00:00.000Z'), updatedAt: new Date('2026-06-02T00:00:00.000Z'),
+      },
+    ]);
+    await db.insert(schema.sourceAnchors).values([
+      { id: 'ANC-LEG-1', projectId: pid, sourceId: 'SRC-LEG-1', anchorKind: 'paragraph', pageNo: 1, locator: 'p.1', rawText: 'Shared page 1 anchor text', sortOrder: 0 },
+      { id: 'ANC-LEG-2', projectId: pid, sourceId: 'SRC-LEG-2', anchorKind: 'paragraph', pageNo: 1, locator: 'p.1', rawText: 'Shared page 1 anchor text', sortOrder: 0 },
+    ]);
+
+    // Path 1: non-CLI sidekickOrchestrator
+    const nonCliRouter = {
+      isSlotConfigured: async () => false,
+      getOnboardingStatus: async () => ({ configured: false, allSlotsConfigured: false }),
+      generateStructured: async () => { throw new Error('Should not call LLM'); },
+      embedTexts: async () => ({ vectors: [], modelId: 'none' }),
+    } as unknown as ManageableModelRouter;
+    const orch = createSidekickOrchestrator({ db, blobStorage, modelRouter: nonCliRouter, skillRegistry: defaultSkillRegistry });
+    const req = await orch.validateRequest(pid, { stage: 'sources', prompt: '删除重复材料' });
+    const evts: Array<{ event: string; data: Record<string, unknown> }> = [];
+    await orch.runStream({ projectId: pid, request: req, emit: (event, data) => evts.push({ event, data: data as unknown as Record<string, unknown> }) });
+    const final1 = evts.find((e) => e.event === 'message_final')!;
+    assert.match(String((final1.data.message as { text: string }).text), /疑似/);
+    assert.equal((final1.data.workspace as StudioState).sources.length, 2, 'Path 1 must delete 0 legacy suspected PDFs');
+
+    // Path 2: zero-tool fallback in agentHarness
+    const fbOut = await runAutonomousAgentTurn({
+      db, blobStorage, modelRouter: makeStubModelRouter(''), skillRegistry: defaultSkillRegistry,
+      projectId: pid, userMsgId: 'MSG-LEG-FB', prompt: 'Delete duplicate sources', stage: 'sources',
+      selectedGraphItemId: null, initialWorkspace: makeWorkspaceStub(),
+      emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+      emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+    });
+    assert.match(fbOut.replyText, /suspected|0 deletions/i);
+    const { eq, isNull, and } = await import('drizzle-orm');
+    const remaining = await db
+      .select()
+      .from(schema.sources)
+      .where(and(eq(schema.sources.projectId, pid), isNull(schema.sources.deletedAt)));
+    assert.equal(remaining.length, 2, 'Path 2 fallback must delete 0 legacy suspected PDFs');
+  });
+
+  it('9. Finding ④: undo chip token encodes deletedAt and stale expectedDeletedAt fails cleanly', async () => {
+    const cliDispatcher = createSkillToolDispatcher({
+      db, blobStorage, modelRouter: makeStubModelRouter(''), skillRegistry: defaultSkillRegistry,
+      projectId, stage: 'sources', readOnlyTurn: false,
+    });
+    const d1 = await cliDispatcher.executeTool('delete_source', { sourceId: 'SRC-E2E-1' });
+    assert.equal(d1.ok, true);
+    const chip = cliDispatcher.state.collectedActions.find((a) => a.actionType === 'restore_source' && /^SRC-E2E-1::\S+/.test(a.payload));
+    assert.ok(chip);
+
+    const stale = await cliDispatcher.executeTool('restore_source', {
+      sourceId: 'SRC-E2E-1',
+      expectedDeletedAt: '2020-01-01T00:00:00.000Z',
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.result.staleUndoToken, true);
+    assert.equal(cliDispatcher.hasCommittedWrite('restore_source'), false);
+
+    // Restoring with the matching encoded chip payload succeeds
+    const ok = await cliDispatcher.executeTool('restore_source', { sourceId: chip.payload });
+    assert.equal(ok.ok, true);
   });
 });

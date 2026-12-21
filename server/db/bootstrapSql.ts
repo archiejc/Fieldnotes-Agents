@@ -3,6 +3,7 @@ export const SCHEMA_DDL_VERSION = 4;
 /** Idempotent PostgreSQL / PGlite bootstrap DDL matching all 20 tables in `server/db/schema.ts`, with pgvector + HNSW cosine indexes. */
 export const BOOTSTRAP_SQL = `
 CREATE EXTENSION IF NOT EXISTS vector;
+CREATE SEQUENCE IF NOT EXISTS fieldnotes_source_id_seq START WITH 1;
 
 CREATE TABLE IF NOT EXISTS provider_profiles (
   id TEXT PRIMARY KEY,

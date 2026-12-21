@@ -913,8 +913,26 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
         opts,
         { Accept: 'application/json' },
       ),
-    restoreSource: (projectId: string, sourceId: string, opts?: ApiRequestOptions) =>
-      sendJson<RestoreSourceResponse>('POST', `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/restore`, undefined, opts, { Accept: 'application/json' }),
+    restoreSource: (
+      projectId: string,
+      sourceId: string,
+      expectedDeletedAtOrOpts?: string | null | ApiRequestOptions,
+      maybeOpts?: ApiRequestOptions,
+    ) => {
+      const expectedDeletedAt = typeof expectedDeletedAtOrOpts === 'string'
+        ? expectedDeletedAtOrOpts.trim() || undefined
+        : undefined;
+      const opts = typeof expectedDeletedAtOrOpts === 'object' && expectedDeletedAtOrOpts !== null
+        ? expectedDeletedAtOrOpts
+        : maybeOpts;
+      return sendJson<RestoreSourceResponse>(
+        'POST',
+        `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/restore`,
+        expectedDeletedAt ? { expectedDeletedAt } : undefined,
+        opts,
+        { Accept: 'application/json' },
+      );
+    },
     listTrashedSources: (projectId: string, opts?: ApiRequestOptions) =>
       getJson<ListTrashedSourcesResponse>(`/api/projects/${enc(projectId)}/sources/trash`, opts, { Accept: 'application/json' }),
     emptySourceTrash: (projectId: string, opts?: ApiRequestOptions) =>

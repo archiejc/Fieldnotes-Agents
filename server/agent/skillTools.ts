@@ -9,6 +9,8 @@ import {
   restoreSourceInDb,
   softDeleteSourceInDb,
   SourceNotTrashedError,
+  SourceRestoreAmbiguousError,
+  SourceRestoreBatchMismatchError,
   TrashEmptyError,
 } from '../db/sourceLifecycle';
 import { enrichWorkspaceNonSeedSlices, hydrateEnrichedWorkspace } from '../routes/projects';
@@ -38,6 +40,7 @@ export interface SkillToolDispatcherCallbacks {
 export interface CreateToolDispatcherParams {
   db: AppDatabase; blobStorage: BlobStorageAdapter; modelRouter: ModelRouterInterface; skillRegistry: SkillRegistry;
   projectId: string; stage?: StageId; userMsgId?: string | null; readOnlyTurn?: boolean; readOnlyReason?: string | null;
+  allowSourceDelete?: boolean;
   signal?: AbortSignal; callbacks?: SkillToolDispatcherCallbacks;
 }
 export interface ToolDispatcherState {
@@ -73,7 +76,7 @@ const RunGroundedSynthesizerArgsSchema = z.object({
 });
 const IngestPresetSourceArgsSchema = z.object({ presetId: z.enum(['PRESET-IMG-RELAY', 'PRESET-PDF-SENSOR']), stayOnStage: optBool() });
 const DeleteSourceArgsSchema = z.object({ sourceId: optStr(), query: optStr() });
-const RestoreSourceArgsSchema = z.object({ sourceId: optStr() });
+const RestoreSourceArgsSchema = z.object({ sourceId: optStr(), query: optStr(), expectedDeletedAt: optStr() });
 const NavigateStageArgsSchema = z.object({
   stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   graphFilter: z.enum(['all', 'tension_hypothesis', 'confirmed']).nullable().optional(),
@@ -156,7 +159,7 @@ function stableSerializeArgs(value: unknown): string {
 }
 
 export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
-  const { db, blobStorage, modelRouter, skillRegistry, projectId, stage, userMsgId, readOnlyTurn = false, readOnlyReason = null, signal, callbacks } = params;
+  const { db, blobStorage, modelRouter, skillRegistry, projectId, stage, userMsgId, readOnlyTurn = false, readOnlyReason = null, allowSourceDelete = true, signal, callbacks } = params;
   const state: ToolDispatcherState = { executedTools: [], executedSkills: [], latestWorkspace: null, latestPageUpdate: null, latestArtifact: null, collectedActions: [] };
 
   let lastEntityTypeIds: string[] = [];
@@ -166,11 +169,12 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
   const inFlightWrites = new Map<string, Promise<ToolOutcome>>();
   const skillCategoryChains = new Map<string, Promise<unknown>>();
 
-  const exposedTools: ReadonlyArray<FieldNotesToolDefinition> = readOnlyTurn
+  const exposedTools: ReadonlyArray<FieldNotesToolDefinition> = (readOnlyTurn
     ? FIELDNOTES_AGENT_TOOLS.filter((t) => READ_ONLY_TOOL_WHITELIST.has(t.name)).map((t) =>
         t.name === 'run_epistemic_auditor' ? { ...t, mutatesWorkspace: false, annotations: READ_ONLY_ANNOTATIONS } : t,
       )
-    : FIELDNOTES_AGENT_TOOLS;
+    : FIELDNOTES_AGENT_TOOLS
+  ).filter((t) => (t.name === 'delete_source' ? !readOnlyTurn && allowSourceDelete : true));
 
   const dedupeKeyOf = (toolName: string, rawArgs: Record<string, unknown>): string => {
     const scope = userMsgId ?? projectId;
@@ -219,6 +223,15 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     if (!def) {
       const error = `Unknown tool "${toolName}".`;
       return Promise.resolve({ ok: false, result: { error }, error });
+    }
+    if (toolName === 'delete_source' && (readOnlyTurn || !allowSourceDelete)) {
+      const reason = 'delete_source requires an explicit user request to delete a whole source and is blocked in read-only or non-delete turns.';
+      state.executedTools.push({ toolName, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: 'Blocked delete_source call.', error: reason });
+      return Promise.resolve({
+        ok: false,
+        result: { ok: false, blocked: true, ...(readOnlyTurn ? { blockedReadOnlyTurn: true } : {}), toolName, reason, error: reason },
+        error: reason,
+      });
     }
     if (readOnlyTurn) {
       const asksWrite = toolName === 'run_epistemic_auditor' && rawArgs !== null && typeof rawArgs === 'object' && (rawArgs as { readOnly?: unknown }).readOnly === false;
@@ -432,13 +445,24 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     async find_duplicate_sources(def, _raw, key) {
       callbacks?.onStepProgress?.('Scanning active Stage 01 sources for duplicates…', def.skillName);
       const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
-      const summary = scan.duplicateGroups.length === 0
+      const groups = scan.duplicateGroups.map((g) => ({
+        ...g,
+        suspected: Boolean(g.suspected ?? g.matchKind === 'title_filename'),
+      }));
+      const confirmedCount = groups.filter((g) => !g.suspected).length;
+      const suspectedCount = groups.filter((g) => g.suspected).length;
+      const summary = groups.length === 0
         ? `Scanned ${scan.totalActiveSources} active source(s): no duplicates found.`
-        : `Found ${scan.duplicateGroups.length} duplicate group(s) (${scan.duplicateSourceCount} redundant copy/copies) across ${scan.totalActiveSources} active source(s).`;
+        : `Found ${groups.length} duplicate group(s) (${confirmedCount} confirmed content match, ${suspectedCount} suspected title/filename without verified original hash) across ${scan.totalActiveSources} active source(s). Suspected groups must not be auto-deleted in batch.`;
       return recordOutcome(def, key, summary, false, {
         totalActiveSources: scan.totalActiveSources,
         duplicateSourceCount: scan.duplicateSourceCount,
-        duplicateGroups: scan.duplicateGroups,
+        confirmedCount,
+        suspectedCount,
+        duplicateGroups: groups,
+        note: suspectedCount > 0
+          ? 'Groups with suspected=true (title_filename) have no verified original file SHA-256 hash and must NOT be batch-deleted automatically.'
+          : undefined,
         summary,
       });
     },
@@ -463,8 +487,9 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         }
       } else {
         const ql = reqQuery.toLowerCase();
+        const stemOf = (fn: string) => fn.replace(/\.[^./\\]+$/, '').toLowerCase();
         const exactId = active.filter((s) => s.id.toLowerCase() === ql);
-        const exactName = exactId.length ? exactId : active.filter((s) => s.title.toLowerCase() === ql || s.filename.toLowerCase() === ql);
+        const exactName = exactId.length ? exactId : active.filter((s) => s.title.toLowerCase() === ql || s.filename.toLowerCase() === ql || stemOf(s.filename) === ql);
         const matches = exactName.length ? exactName : active.filter((s) => s.title.toLowerCase().includes(ql) || s.filename.toLowerCase().includes(ql));
         if (matches.length === 0) {
           const error = `No active source matched "${reqQuery}".`;
@@ -491,7 +516,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         id: `act-restore-source-${res.sourceId}`,
         label: isZh ? `撤销删除「${res.title}」` : `Undo delete "${res.title}"`,
         actionType: 'restore_source',
-        payload: res.sourceId,
+        payload: `${res.sourceId}::${res.deletedAt}`,
       });
       return recordOutcome(def, key, summary, true, {
         sourceId: res.sourceId, title: res.title, sliceCount: res.sliceCount,
@@ -501,11 +526,26 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     },
     async restore_source(def, raw, key) {
       const args = RestoreSourceArgsSchema.parse(raw);
-      const targetId = args.sourceId?.trim() || null;
-      callbacks?.onStepProgress?.(targetId ? `Restoring source "${targetId}" from trash…` : 'Restoring most recently deleted source from trash…', def.skillName);
+      const rawId = args.sourceId?.trim() || '';
+      const sepIdx = rawId.indexOf('::');
+      const actualSourceId = (sepIdx >= 0 ? rawId.slice(0, sepIdx) : rawId).trim() || null;
+      const chipDeletedAt = sepIdx >= 0 ? rawId.slice(sepIdx + 2).trim() || null : null;
+      const expectedDeletedAt = args.expectedDeletedAt?.trim() || chipDeletedAt || null;
+      const reqQuery = args.query?.trim() || null;
+      callbacks?.onStepProgress?.(
+        actualSourceId
+          ? `Restoring source "${actualSourceId}" from trash…`
+          : reqQuery
+            ? `Restoring source matching "${reqQuery}" from trash…`
+            : 'Restoring most recently deleted source from trash…',
+        def.skillName,
+      );
       let res;
       try {
-        res = await restoreSourceInDb(db, projectId, targetId);
+        res = await restoreSourceInDb(db, projectId, actualSourceId, {
+          query: reqQuery,
+          expectedDeletedAt,
+        });
       } catch (err) {
         if (err instanceof SourceNotFoundError) {
           state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
@@ -514,6 +554,14 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         if (err instanceof SourceNotTrashedError) {
           state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
           return { ok: false, result: { ok: false, alreadyActive: true, sourceId: err.sourceId, error: err.message }, error: err.message };
+        }
+        if (err instanceof SourceRestoreAmbiguousError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, ambiguous: true, candidates: err.candidates, error: err.message }, error: err.message };
+        }
+        if (err instanceof SourceRestoreBatchMismatchError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, staleUndoToken: true, sourceId: err.sourceId, error: err.message }, error: err.message };
         }
         if (err instanceof TrashEmptyError) {
           state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });

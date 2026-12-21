@@ -15,8 +15,11 @@ import {
   listTrashedSourcesInDb,
   permanentlyDeleteSourceInDb,
   restoreSourceInDb,
+  softDeleteConfirmedDuplicateSourcesInDb,
   softDeleteSourceInDb,
   SourceNotTrashedError,
+  SourceRestoreAmbiguousError,
+  SourceRestoreBatchMismatchError,
   TrashEmptyError,
 } from '../db/sourceLifecycle';
 import {
@@ -666,5 +669,170 @@ describe('Pack A: sourceSoftDeleteLifecycle', () => {
       ],
     };
     assert.equal(deriveKnowledgeGraph(synthetic, true).nodes.length, 0);
+  });
+
+  it('9) legacy no-SHA/no-blob PDFs are marked suspected=true and never auto-deleted by softDeleteConfirmedDuplicateSourcesInDb', async () => {
+    const { project } = await createBlankProject(db, { id: 'p-suspected-dups', title: 'Suspected Dups Project' });
+    const pid = project.id;
+    await seedOntology(db, pid);
+
+    // Two legacy PDFs with NO content_sha256, NO blob_key, identical anchor text, different summary & sizeBytes.
+    await db.insert(schema.sources).values([
+      {
+        id: 'LEG-PDF-1',
+        projectId: pid,
+        title: 'Survey',
+        filename: 'record.pdf',
+        modality: 'document',
+        blobKey: null,
+        hasBlob: false,
+        sizeBytes: 1000,
+        contentSha256: null,
+        included: true,
+        isStagedPreset: false,
+        meta: 'PDF',
+        summary: 'Short legacy summary A',
+        dateRecorded: '2026-01-01',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+      {
+        id: 'LEG-PDF-2',
+        projectId: pid,
+        title: 'Survey',
+        filename: 'record.pdf',
+        modality: 'document',
+        blobKey: null,
+        hasBlob: false,
+        sizeBytes: 9000,
+        contentSha256: null,
+        included: true,
+        isStagedPreset: false,
+        meta: 'PDF',
+        summary: 'Expanded legacy summary B',
+        dateRecorded: '2026-01-02',
+        createdAt: new Date('2026-01-02T00:00:00.000Z'),
+      },
+    ]);
+    await db.insert(schema.sourceAnchors).values([
+      { id: 'LEG-PDF-1-ANC', projectId: pid, sourceId: 'LEG-PDF-1', anchorKind: 'paragraph', locator: 'Page 1', rawText: 'Shared extracted OCR text.', sortOrder: 0 },
+      { id: 'LEG-PDF-2-ANC', projectId: pid, sourceId: 'LEG-PDF-2', anchorKind: 'paragraph', locator: 'Page 1', rawText: 'Shared extracted OCR text.', sortOrder: 0 },
+    ]);
+
+    const scan = await findDuplicateSourceGroupsInProject(db, rawBlobs, pid);
+    assert.equal(scan.duplicateGroups.length, 1);
+    assert.equal(scan.duplicateGroups[0]!.matchKind, 'title_filename');
+    assert.equal(scan.duplicateGroups[0]!.suspected, true);
+    assert.deepEqual(scan.duplicateGroups[0]!.sources.map((s) => s.id), ['LEG-PDF-1', 'LEG-PDF-2']);
+
+    const batchRes = await softDeleteConfirmedDuplicateSourcesInDb(db, rawBlobs, pid);
+    assert.equal(batchRes.deleted.length, 0, 'Must NEVER auto-delete legacy suspected duplicates without SHA/blob');
+    assert.equal(batchRes.suspectedGroups.length, 1);
+    assert.equal(batchRes.suspectedGroups[0]!.suspected, true);
+    assert.equal(batchRes.suspectedGroups[0]!.matchKind, 'title_filename');
+    assert.equal(batchRes.totalActiveSources, 2);
+    assert.deepEqual(new Set(batchRes.workspace.sources.map((s) => s.id)), new Set(['LEG-PDF-1', 'LEG-PDF-2']));
+
+    // Now add confirmed SHA-256 duplicates (one with explicit sha, one with legacy blob matching the exact same bytes)
+    const dupBytes = Buffer.from('confirmed binary duplicate payload');
+    const dupSha = computeBufferSha256(dupBytes);
+    const dupBlob = await rawBlobs.putBlob({ projectId: pid, filename: 'exact.bin', mimeType: 'application/octet-stream', buffer: dupBytes });
+    await seedSourceWithSlice(db, {
+      projectId: pid, sourceId: 'CONF-KEEP', title: 'Confirmed Keeper', filename: 'exact.txt',
+      sliceId: 'CONF-SL-1', text: 'keeper slice', blobKey: dupBlob.blobKey, contentSha256: null,
+    });
+    await seedSourceWithSlice(db, {
+      projectId: pid, sourceId: 'CONF-DUP', title: 'Confirmed Dup', filename: 'exact-copy.txt',
+      sliceId: 'CONF-SL-2', text: 'dup slice', contentSha256: dupSha,
+    });
+
+    // Make CONF-KEEP strictly earlier than CONF-DUP so keeper selection is deterministic
+    await db.update(schema.sources).set({ createdAt: new Date('2026-01-03T00:00:00.000Z') }).where(eq(schema.sources.id, 'CONF-KEEP'));
+    await db.update(schema.sources).set({ createdAt: new Date('2026-01-04T00:00:00.000Z') }).where(eq(schema.sources.id, 'CONF-DUP'));
+
+    const scanWithConf = await findDuplicateSourceGroupsInProject(db, rawBlobs, pid);
+    const confGroup = scanWithConf.duplicateGroups.find((g) => g.matchKind === 'content_sha256');
+    assert.ok(confGroup);
+    assert.equal(confGroup.suspected, false);
+
+    // Seed an orphan node & edge solely supported by CONF-DUP to verify counts
+    const et = `${pid}-ET-1`;
+    const rt = `${pid}-RT-1`;
+    await db.insert(schema.canonicalNodes).values([
+      { id: 'CONF-ONLY-N', projectId: pid, canonicalName: 'Dup Only Node', primaryTypeId: et, layoutX: 0, layoutY: 0 },
+      { id: 'CONF-ONLY-N2', projectId: pid, canonicalName: 'Dup Only Target', primaryTypeId: et, layoutX: 50, layoutY: 0 },
+    ]);
+    await db.insert(schema.entityMentions).values([
+      { id: 'CONF-ONLY-M', projectId: pid, canonicalNodeId: 'CONF-ONLY-N', canonicalName: 'Dup Only Node', entityTypeId: et, sourceId: 'CONF-DUP', sliceId: 'CONF-SL-2', locator: 'P1', excerpt: 'only', status: 'verified' },
+      { id: 'CONF-ONLY-M2', projectId: pid, canonicalNodeId: 'CONF-ONLY-N2', canonicalName: 'Dup Only Target', entityTypeId: et, sourceId: 'CONF-DUP', sliceId: 'CONF-SL-2', locator: 'P1', excerpt: 'only 2', status: 'verified' },
+    ]);
+    await db.insert(schema.relationTriples).values([
+      { id: 'CONF-ONLY-R', projectId: pid, relationTypeId: rt, fromNodeId: 'CONF-ONLY-N', toNodeId: 'CONF-ONLY-N2', sourceIds: ['CONF-DUP'], edgeNature: 'observed', status: 'verified' },
+    ]);
+    await db.insert(schema.tripleSlices).values([
+      { id: 'CONF-ONLY-TS', projectId: pid, tripleId: 'CONF-ONLY-R', sliceId: 'CONF-SL-2', sourceId: 'CONF-DUP', sortOrder: 0 },
+    ]);
+    await db.update(schema.projects).set({
+      uiStateJson: { sourceFilterId: 'CONF-DUP', highlightedSliceId: 'CONF-SL-2', seq: 1 },
+    }).where(eq(schema.projects.id, pid));
+
+    const batchConf = await softDeleteConfirmedDuplicateSourcesInDb(db, rawBlobs, pid);
+    assert.equal(batchConf.deleted.length, 1);
+    assert.equal(batchConf.deleted[0]!.sourceId, 'CONF-DUP');
+    assert.equal(batchConf.deleted[0]!.keptSourceId, 'CONF-KEEP');
+    assert.equal(batchConf.deleted[0]!.sliceCount, 1);
+    assert.equal(batchConf.deleted[0]!.orphanNodeCount, 2);
+    assert.equal(batchConf.deleted[0]!.orphanEdgeCount, 1);
+    assert.ok(batchConf.deleted[0]!.deletedAt);
+    assert.equal(batchConf.suspectedGroups.length, 1, 'Legacy PDFs remain suspected');
+    assert.equal(batchConf.totalActiveSources, 3);
+    assert.equal(batchConf.workspace.sourceFilterId, null);
+    assert.equal(batchConf.workspace.highlightedSliceId, null);
+    assert.deepEqual(new Set(batchConf.workspace.sources.map((s) => s.id)), new Set(['LEG-PDF-1', 'LEG-PDF-2', 'CONF-KEEP']));
+  });
+
+  it('10) scoped restoreSourceInDb by query & expectedDeletedAt batch guard', async () => {
+    const { project } = await createBlankProject(db, { id: 'p-scoped-restore', title: 'Scoped Restore Project' });
+    const pid = project.id;
+
+    await seedSourceWithSlice(db, { projectId: pid, sourceId: 'SC-1', title: '访谈', filename: 'interview.md', sliceId: 'SC-SL1', text: 'interview text' });
+    await seedSourceWithSlice(db, { projectId: pid, sourceId: 'SC-2', title: '第四份', filename: 'fourth.md', sliceId: 'SC-SL2', text: 'fourth text' });
+    await seedSourceWithSlice(db, { projectId: pid, sourceId: 'SC-3', title: '访谈记录二', filename: 'interview-2.md', sliceId: 'SC-SL3', text: 'interview 2' });
+
+    const del1 = await softDeleteSourceInDb(db, pid, 'SC-1');
+    await new Promise((r) => setTimeout(r, 10));
+    await softDeleteSourceInDb(db, pid, 'SC-2');
+
+    // Non-matching query throws SourceNotFoundError (NEVER falls back to latest "第四份")
+    await assert.rejects(
+      () => restoreSourceInDb(db, pid, null, { query: '不存在' }),
+      (err: unknown) => err instanceof SourceNotFoundError,
+    );
+    assert.deepEqual(new Set((await listTrashedSourcesInDb(db, pid)).map((s) => s.id)), new Set(['SC-1', 'SC-2']));
+
+    // Exact title query "访谈" restores SC-1 (not "第四份")
+    const restored1 = await restoreSourceInDb(db, pid, null, { query: '访谈' });
+    assert.equal(restored1.sourceId, 'SC-1');
+    assert.deepEqual((await listTrashedSourcesInDb(db, pid)).map((s) => s.id), ['SC-2']);
+
+    // Exact title tier beats substring tier: "访谈" restores SC-1 even with SC-3 trashed
+    await softDeleteSourceInDb(db, pid, 'SC-1');
+    await softDeleteSourceInDb(db, pid, 'SC-3');
+    // Ambiguous substring query "interv" matches both SC-1 (interview.md) and SC-3 (interview-2.md) -> throws SourceRestoreAmbiguousError
+    await assert.rejects(
+      () => restoreSourceInDb(db, pid, null, { query: 'interv' }),
+      (err: unknown) => err instanceof SourceRestoreAmbiguousError && err.candidates.length === 2,
+    );
+
+    // Stale expectedDeletedAt fails with SourceRestoreBatchMismatchError and leaves SC-1 in trash
+    await assert.rejects(
+      () => restoreSourceInDb(db, pid, 'SC-1', { expectedDeletedAt: del1.deletedAt }),
+      (err: unknown) => err instanceof SourceRestoreBatchMismatchError && err.sourceId === 'SC-1',
+    );
+    assert.ok((await listTrashedSourcesInDb(db, pid)).some((s) => s.id === 'SC-1'));
+
+    // Exact current deletedAt succeeds
+    const currentTrashSc1 = (await listTrashedSourcesInDb(db, pid)).find((s) => s.id === 'SC-1')!;
+    const okRestore = await restoreSourceInDb(db, pid, 'SC-1', { expectedDeletedAt: currentTrashSc1.deletedAt });
+    assert.equal(okRestore.sourceId, 'SC-1');
   });
 });

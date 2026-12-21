@@ -8,6 +8,7 @@ import type {
 } from '../../src/domain/apiTypes';
 import { createSkillToolDispatcher } from '../agent/skillTools';
 import type { AppDatabase } from '../db/client';
+import { softDeleteConfirmedDuplicateSourcesInDb } from '../db/sourceLifecycle';
 import { startLoopbackMcpBridge, type LoopbackMcpHandle } from '../mcp/mcpLoopbackBridge';
 import type { ManageableModelRouter } from '../providers/modelRouter';
 import type { SkillRegistry } from '../skills/registry';
@@ -169,10 +170,12 @@ export function buildAgentSystemPrompt(
             '',
             `### Active Turn Routing Override (Stage 01 Source Lifecycle: ${srcLifecycle.kind})`,
             srcLifecycle.kind === 'delete_duplicates'
-              ? '- Call `find_duplicate_sources`, keep the earliest source per group, and call `delete_source` for duplicate copies only. Never route to `run_curation_scoper`.'
+              ? srcLifecycle.hasCustomRetention
+                ? '- User requested a custom retention rule. Do NOT delete any source; ask which exact source ID to remove.'
+                : '- Call `find_duplicate_sources`; keep earliest in confirmed (`suspected=false`) groups only and never auto-delete `suspected=true` groups.'
               : srcLifecycle.kind === 'delete_source'
                 ? '- Call `delete_source` (soft-delete only; ask to clarify if missing/ambiguous). Never route to `run_curation_scoper`.'
-                : '- Call `restore_source` (pass exact `sourceId` if given, or omit for most recent). Never route to `run_curation_scoper`.',
+                : '- Call `restore_source` (pass `sourceId` or `query` if given). Never route to `run_curation_scoper`.',
           ]
         : isKgBuild
           ? [
@@ -242,6 +245,10 @@ export async function runAutonomousAgentTurn(
 
   const isZh = /[\u4e00-\u9fff]/.test(prompt);
   const turnWritePolicy = classifyTurnWritePolicy(prompt, stage, false);
+  const srcLifecycle = detectStage01SourceLifecycleIntent(prompt, stage);
+  const allowSourceDelete =
+    !turnWritePolicy.readOnly &&
+    (srcLifecycle?.kind === 'delete_source' || (srcLifecycle?.kind === 'delete_duplicates' && !srcLifecycle.hasCustomRetention));
   const streamSanitizer = createStreamingSurfaceSanitizer(emitTokenDelta);
   const safeEmitPlan = (steps: string[], skillChain: string[]) =>
     emitStepPlan(steps.map(sanitizeResearcherSurfaceText), skillChain);
@@ -254,6 +261,7 @@ export async function runAutonomousAgentTurn(
     db, blobStorage, modelRouter, skillRegistry, projectId, stage, userMsgId,
     readOnlyTurn: turnWritePolicy.readOnly,
     readOnlyReason: turnWritePolicy.reason,
+    allowSourceDelete,
     signal,
     callbacks: {
       onStepProgress: safeEmitProgress,
@@ -284,9 +292,24 @@ export async function runAutonomousAgentTurn(
     runtimeLabel,
   );
 
-  const srcLifecycle = detectStage01SourceLifecycleIntent(prompt, stage);
   const stage04 = turnWritePolicy.readOnly ? null : detectStage04SynthesisIntent(prompt, stage, initialWorkspace.latestArtifact);
   const isAdj = turnWritePolicy.readOnly ? false : detectStage03GovernanceAdjudicationIntent(prompt, stage);
+
+  const ZH_MUTATION_CLAIM_RE = /(?:已删除|已经删除|删掉了|已清理|已移除|已恢复|已撤销删除|已完成删除|全部删除)/g;
+  const ZH_NEGATION_PREFIX_RE = /(?:未|没有|并未|不会|无法|不能|尚未|还未|不曾|勿|别|不要|不是)\s*$/;
+  const EN_MUTATION_CLAIM_RE = /\b(?:deleted\s+all|have\s+deleted|has\s+been\s+deleted|successfully\s+deleted|removed\s+all|cleaned\s+up|restored\s+the|have\s+restored|has\s+been\s+restored)\b/gi;
+  const EN_NEGATION_PREFIX_RE = /(?:\bnot|\bno|\bhaven['\u2019]?t|\bhasn['\u2019]?t|\bdidn['\u2019]?t|\bcannot|\bcan['\u2019]?t|\bunable\s+to|\bnever|\bwithout)\s+$/i;
+  const claimsUnnegatedMutation = (text: string): boolean => {
+    for (const m of text.matchAll(ZH_MUTATION_CLAIM_RE)) {
+      const prefix = text.slice(Math.max(0, (m.index ?? 0) - 8), m.index ?? 0);
+      if (!ZH_NEGATION_PREFIX_RE.test(prefix)) return true;
+    }
+    for (const m of text.matchAll(EN_MUTATION_CLAIM_RE)) {
+      const prefix = text.slice(Math.max(0, (m.index ?? 0) - 18), m.index ?? 0);
+      if (!EN_NEGATION_PREFIX_RE.test(prefix)) return true;
+    }
+    return false;
+  };
 
   const buildOutcome = (replyRaw: string, providerKind: ProviderKind, toolCallCount: number): AutonomousAgentOutcome => ({
     handled: true,
@@ -309,23 +332,70 @@ export async function runAutonomousAgentTurn(
     }
     if (turnWritePolicy.readOnly) return null;
     if (srcLifecycle?.kind === 'delete_duplicates') {
-      const scanRes = await dispatcher.executeTool('find_duplicate_sources', {});
-      if (!scanRes.ok) return null;
-      const groups = Array.isArray(scanRes.result.duplicateGroups) ? scanRes.result.duplicateGroups as Array<{ sources?: Array<{ id: string; title: string }> }> : [];
-      if (groups.length === 0) {
+      if (srcLifecycle.hasCustomRetention) {
+        const msg = isZh
+          ? '你指定了自定义保留规则（未执行任何删除）。请明确指定要移至回收站的资料 ID，再重新发送指令。'
+          : 'You requested a custom retention rule, so no sources were deleted. Please specify the exact source ID(s) to move to trash.';
+        return buildOutcome(msg, activeKind, dispatcher.state.executedTools.length);
+      }
+      const res = await softDeleteConfirmedDuplicateSourcesInDb(db, blobStorage, projectId);
+      const formatSuspected = () =>
+        res.suspectedGroups.map((g, i) => {
+          const members = g.sources.map((s) => (isZh ? `「${s.title}」（${s.id}）` : `"${s.title}" (${s.id})`)).join(' / ');
+          return isZh ? `- 疑似第 ${i + 1} 组：${members}` : `- Suspected group ${i + 1}: ${members}`;
+        });
+      if (res.deleted.length === 0 && res.suspectedGroups.length > 0) {
+        const msg = [
+          isZh
+            ? `仅检测到 ${res.suspectedGroups.length} 组疑似重复资料（标题与文件名相同，但缺少可靠原件哈希），为避免误删，已跳过自动批量删除（删除 0 份资料）：`
+            : `Only ${res.suspectedGroups.length} suspected duplicate group(s) were found (same title/filename without verified original file SHA-256 hash). No sources were deleted (0 deletions):`,
+          ...formatSuspected(),
+          isZh ? '如需删除其中某份，请明确指定其资料 ID。' : 'To remove a specific copy, please confirm with its exact source ID.',
+        ].join('\n');
+        return buildOutcome(msg, activeKind, dispatcher.state.executedTools.length);
+      }
+      if (res.deleted.length === 0) {
         const msg = isZh ? '未发现重复资料，未执行删除。' : 'No duplicate active sources were found. No changes were made.';
         return buildOutcome(msg, activeKind, dispatcher.state.executedTools.length);
       }
-      const deletedLines: string[] = [];
-      for (const g of groups) {
-        const copies = (g.sources ?? []).slice(1);
-        for (const c of copies) {
-          const dRes = await dispatcher.executeTool('delete_source', { sourceId: c.id });
-          if (dRes.ok && typeof dRes.result.summary === 'string') deletedLines.push(`- ${dRes.result.summary}`);
-          else deletedLines.push(`- ${dRes.error ?? `Failed to delete ${c.id}`}`);
-        }
+      const lines: string[] = [];
+      let totalSlices = 0;
+      let totalNodes = 0;
+      let totalEdges = 0;
+      for (const entry of res.deleted) {
+        totalSlices += entry.sliceCount;
+        totalNodes += entry.orphanNodeCount;
+        totalEdges += entry.orphanEdgeCount;
+        dispatcher.state.collectedActions.push({
+          id: `act-restore-source-${entry.sourceId}`,
+          label: isZh ? `撤销删除「${entry.title}」` : `Undo delete "${entry.title}"`,
+          actionType: 'restore_source',
+          payload: `${entry.sourceId}::${entry.deletedAt}`,
+        });
+        lines.push(
+          isZh
+            ? `- 已移除副本「${entry.title}」（${entry.sourceId}，保留「${entry.keptTitle}」）：隐藏 ${entry.sliceCount} 条摘录、${entry.orphanNodeCount} 个孤立节点、${entry.orphanEdgeCount} 条孤立关系`
+            : `- Trashed duplicate "${entry.title}" (${entry.sourceId}, kept "${entry.keptTitle}"): hid ${entry.sliceCount} excerpt(s), ${entry.orphanNodeCount} orphan node(s), ${entry.orphanEdgeCount} orphan edge(s)`,
+        );
       }
-      return buildOutcome(deletedLines.join('\n'), activeKind, dispatcher.state.executedTools.length);
+      const summary = isZh
+        ? `已清理 ${res.deleted.length} 份已确认重复资料（移至回收站，可随时撤销），隐藏 ${totalSlices} 条摘录、${totalNodes} 个节点和 ${totalEdges} 条关系。`
+        : `Moved ${res.deleted.length} confirmed duplicate source(s) to trash (recoverable); hid ${totalSlices} excerpt(s), ${totalNodes} node(s), and ${totalEdges} edge(s).`;
+      const pageUpdate = safePageUpdate({ stage: 'sources', summary })!;
+      dispatcher.state.latestWorkspace = res.workspace;
+      dispatcher.state.latestPageUpdate = pageUpdate;
+      emitStatePatch(res.workspace);
+      emitPageUpdate(pageUpdate);
+      if (res.suspectedGroups.length > 0) {
+        lines.push(
+          '',
+          isZh
+            ? `另有 ${res.suspectedGroups.length} 组疑似重复（无原件哈希）已跳过，未自动删除：`
+            : `Skipped ${res.suspectedGroups.length} suspected duplicate group(s) (no verified original hash):`,
+          ...formatSuspected(),
+        );
+      }
+      return buildOutcome([summary, '', ...lines].join('\n'), activeKind, dispatcher.state.executedTools.length + 1);
     }
     if (srcLifecycle?.kind === 'delete_source') {
       const hint = srcLifecycle.targetHint;
@@ -340,7 +410,10 @@ export async function runAutonomousAgentTurn(
       return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
     }
     if (srcLifecycle?.kind === 'restore_source') {
-      const toolRes = await dispatcher.executeTool('restore_source', { sourceId: srcLifecycle.sourceIdHint });
+      const toolRes = await dispatcher.executeTool('restore_source', {
+        sourceId: srcLifecycle.sourceIdHint ?? null,
+        query: srcLifecycle.targetHint ?? null,
+      });
       const text = toolRes.ok
         ? (typeof toolRes.result.replyText === 'string' ? toolRes.result.replyText : String(toolRes.result.summary ?? ''))
         : (typeof toolRes.error === 'string' ? toolRes.error : String(toolRes.result.error ?? 'Could not restore source.'));
@@ -460,6 +533,11 @@ export async function runAutonomousAgentTurn(
           ? '本轮未生成有效答复，也未对工作区执行任何改动。请换一种更明确的表述，或直接指定要处理的资料、本体或图谱对象。'
           : 'No reply was generated and no workspace changes were made in this turn. Please rephrase or specify the exact source, ontology item, or graph element to act on.';
       }
+    }
+    if (rawReply && !dispatcher.hasCommittedWrite() && claimsUnnegatedMutation(rawReply)) {
+      rawReply = isZh
+        ? '本轮未执行任何写入工具，工作区未发生任何改动（0 份资料被删除或恢复）。请指定明确的资料 ID 或完整标题，或重试该操作。'
+        : 'No write tool was executed and 0 workspace changes were made (no sources were deleted or restored). Please specify the exact source ID or full title, or retry the request.';
     }
     return buildOutcome(rawReply, dispatchRes.providerKind, totalToolCalls);
   } finally {

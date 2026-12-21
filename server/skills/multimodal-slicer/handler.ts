@@ -7,6 +7,7 @@ import { case04TemplateId } from '../../../src/domain/case04Ids';
 import * as schema from '../../db/schema';
 import {
   DuplicateSourceError,
+  SourceTargetConflictError,
   computeBufferSha256,
   isBlobReferencedAnywhere,
 } from '../../db/sourceLifecycle';
@@ -77,6 +78,29 @@ function allocatePrefixedId(existingIds: Set<string>, prefix: string, startNum: 
   const id = `${prefix}${String(n).padStart(2, '0')}`;
   existingIds.add(id);
   return id;
+}
+
+async function allocateMonotonicSourceId(
+  tx: SkillExecutionContext['db'],
+  liveSourceIds: Set<string>,
+): Promise<string> {
+  await tx.execute(sql`CREATE SEQUENCE IF NOT EXISTS fieldnotes_source_id_seq START WITH 1`);
+  const maxExisting = maxIdSuffix(liveSourceIds, 'SRC-');
+  const seqRes = await tx.execute(sql`SELECT nextval('fieldnotes_source_id_seq')::bigint AS val`);
+  const seqRow = (seqRes.rows as Array<{ val?: string | number }> | undefined)?.[0];
+  let nextNum = Number(seqRow?.val ?? 1);
+  if (!Number.isFinite(nextNum) || nextNum <= maxExisting) {
+    nextNum = maxExisting + 1;
+    await tx.execute(sql`SELECT setval('fieldnotes_source_id_seq', ${nextNum}, true)`);
+  }
+  let candidate = `SRC-${String(nextNum).padStart(2, '0')}`;
+  while (liveSourceIds.has(candidate)) {
+    nextNum += 1;
+    await tx.execute(sql`SELECT setval('fieldnotes_source_id_seq', ${nextNum}, true)`);
+    candidate = `SRC-${String(nextNum).padStart(2, '0')}`;
+  }
+  liveSourceIds.add(candidate);
+  return candidate;
 }
 
 function dedupeAnchorId(candidate: string, sourceId: string, usedIds: Set<string>, fallbackIdx: number): string {
@@ -493,6 +517,16 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
         if (owner && owner.projectId !== ctx.projectId) throw new Error(`Source ID "${requestedSourceId}" already exists in another project ("${owner.projectId}").`);
       }
       const existingSource = requestedSourceId ? existingSources.find((s) => s.id === requestedSourceId) : undefined;
+      if (requestedSourceId && existingSource && existingSource.deletedAt !== null) {
+        throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+      }
+      if (requestedSourceId && duplicatePolicy === 'replace' && !existingSource) {
+        throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+      }
+      const hadExistingSource = Boolean(existingSource);
+      const expectedUpdatedAtMs = existingSource?.updatedAt ? new Date(existingSource.updatedAt).getTime() : null;
+      const expectedContentSha256 = existingSource?.contentSha256 ?? null;
+      const expectedBlobKey = existingSource?.blobKey ?? null;
 
       // 2. Resolve binary/text payload before checking slot gate or writing blobs
       const hasFreshInline = Boolean(input.fileBase64?.trim() && !input.blobKey?.trim());
@@ -698,6 +732,7 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
               mediaUrl: schema.sources.mediaUrl, imageUrl: schema.sources.imageUrl,
               title: schema.sources.title, filename: schema.sources.filename, modality: schema.sources.modality,
               isStagedPreset: schema.sources.isStagedPreset, deletedAt: schema.sources.deletedAt, contentSha256: schema.sources.contentSha256,
+              updatedAt: schema.sources.updatedAt,
             }).from(schema.sources),
             tx.select({ id: schema.sourceAnchors.id, projectId: schema.sourceAnchors.projectId, sourceId: schema.sourceAnchors.sourceId }).from(schema.sourceAnchors),
             tx.select({ id: schema.dataSlices.id, projectId: schema.dataSlices.projectId, sourceId: schema.dataSlices.sourceId, sortOrder: schema.dataSlices.sortOrder }).from(schema.dataSlices),
@@ -714,11 +749,28 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             if (owner && owner.projectId !== ctx.projectId) throw new Error(`Source ID "${requestedSourceId}" already exists in another project ("${owner.projectId}").`);
             liveExistingSource = owner;
             finalSourceId = requestedSourceId;
+
+            if (hadExistingSource) {
+              if (!liveExistingSource) {
+                throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+              }
+              if (liveExistingSource.deletedAt !== null) {
+                throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_DELETED_CONCURRENTLY');
+              }
+              const liveUpdatedAtMs = liveExistingSource.updatedAt ? new Date(liveExistingSource.updatedAt).getTime() : null;
+              const liveContentSha256 = liveExistingSource.contentSha256 ?? null;
+              const liveBlobKey = liveExistingSource.blobKey ?? null;
+              if (
+                liveUpdatedAtMs !== expectedUpdatedAtMs ||
+                liveContentSha256 !== expectedContentSha256 ||
+                liveBlobKey !== expectedBlobKey
+              ) {
+                throw new SourceTargetConflictError(requestedSourceId, 'SOURCE_MODIFIED_CONCURRENTLY');
+              }
+            }
           } else if (existingSource) {
             liveExistingSource = liveGlobalSources.find((s) => s.id === existingSource.id && s.projectId === ctx.projectId);
             finalSourceId = existingSource.id;
-          } else if (liveSourceIds.has(sourceId)) {
-            finalSourceId = allocatePrefixedId(liveSourceIds, 'SRC-', Math.max(liveGlobalSources.filter((s) => s.projectId === ctx.projectId).length + 1, maxIdSuffix(liveSourceIds, 'SRC-') + 1));
           } else {
             finalSourceId = sourceId;
           }
@@ -745,11 +797,7 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
                 finalSourceId = activeDup.id;
               } else {
                 liveExistingSource = undefined;
-                finalSourceId = allocatePrefixedId(
-                  liveSourceIds,
-                  'SRC-',
-                  Math.max(liveGlobalSources.filter((s) => s.projectId === ctx.projectId).length + 1, maxIdSuffix(liveSourceIds, 'SRC-') + 1),
-                );
+                finalSourceId = await allocateMonotonicSourceId(tx, liveSourceIds);
               }
             } else if (!liveExistingSource && contentSha256) {
               const activeDup = findLiveActiveDup(null);
@@ -773,6 +821,11 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
                 contentSha256,
               );
             }
+          }
+
+          // Allocate monotonic non-reused SRC-* ID for brand-new inserts (after duplicate rejection check).
+          if (!requestedSourceId && !liveExistingSource) {
+            finalSourceId = await allocateMonotonicSourceId(tx, liveSourceIds);
           }
 
           liveSourceIds.add(finalSourceId);
@@ -913,7 +966,10 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
           throwIfAborted(ctx.signal, 'Source ingestion cancelled before transaction commit.');
         });
       } catch (txErr) {
-        if (newlyWrittenBlobKey) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, newlyWrittenBlobKey);
+        if (newlyWrittenBlobKey) {
+          const stillReferenced = await isBlobReferencedAnywhere(ctx.db, newlyWrittenBlobKey).catch(() => false);
+          if (!stillReferenced) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, newlyWrittenBlobKey);
+        }
         throw txErr;
       }
 

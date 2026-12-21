@@ -385,7 +385,7 @@ export default function App() {
   const [deletingSourceId, setDeletingSourceId] = useState<string | null>(null);
   const [restoringSourceId, setRestoringSourceId] = useState<string | null>(null);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
-  const [undoDeleteBanner, setUndoDeleteBanner] = useState<UndoDeleteBannerInfo | null>(null);
+  const [undoDeleteBanner, setUndoDeleteBanner] = useState<(UndoDeleteBannerInfo & { deletedAt?: string }) | null>(null);
   const [buildingGraph, setBuildingGraph] = useState(false);
   const [buildGraphError, setBuildGraphError] = useState<string | null>(null);
   const [buildGraphNotice, setBuildGraphNotice] = useState<string | null>(null);
@@ -1311,6 +1311,7 @@ export default function App() {
         sliceCount: res.sliceCount,
         orphanNodeCount: res.orphanNodeCount,
         orphanEdgeCount: res.orphanEdgeCount,
+        deletedAt: res.deletedAt,
       });
       refreshTrashedSources(reqProjectId, reqEpoch);
       showRecentPageUpdate({
@@ -1356,8 +1357,12 @@ export default function App() {
     }
   };
 
-  const handleRestoreSource = async (sourceId: string) => {
-    const exactId = sourceId.trim();
+  const handleRestoreSource = async (sourceIdOrPayload: string, expectedDeletedAtArg?: string | null) => {
+    const raw = sourceIdOrPayload.trim();
+    const sepIdx = raw.indexOf('::');
+    const exactId = (sepIdx >= 0 ? raw.slice(0, sepIdx) : raw).trim();
+    const payloadDeletedAt = sepIdx >= 0 ? raw.slice(sepIdx + 2).trim() || undefined : undefined;
+    const expectedDeletedAt = (expectedDeletedAtArg ?? payloadDeletedAt)?.trim() || undefined;
     const reqProjectId = activeProjectIdRef.current;
     if (!backendConnected || !reqProjectId || !exactId || restoringSourceId) {
       if (!exactId) {
@@ -1372,7 +1377,7 @@ export default function App() {
     setRestoringSourceId(exactId);
     setProjectError(null);
     try {
-      const res = await restoreSource(reqProjectId, exactId);
+      const res = await restoreSource(reqProjectId, exactId, expectedDeletedAt);
       if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
       setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
@@ -1389,14 +1394,17 @@ export default function App() {
     } catch (err) {
       if (!isStale(reqEpoch, reqProjectId)) {
         const status = err instanceof ApiHttpError ? err.status : undefined;
+        const code = err instanceof ApiHttpError ? err.errorCode : undefined;
         if (status === 404 || status === 409) {
           refreshTrashedSources(reqProjectId, reqEpoch);
           setUndoDeleteBanner((curr) => (curr?.sourceId === exactId ? null : curr));
           showRecentPageUpdate({
             stage: stageRef.current,
-            summary: status === 409
-              ? L('This source is already active.', '该资料已在工作区中，无需重复恢复。')
-              : L('This source can no longer be restored because it was permanently removed or expired.', '该资料已被永久删除或已过期，无法恢复。'),
+            summary: code === 'RESTORE_BATCH_MISMATCH'
+              ? L('This undo link is outdated and no longer matches the current Trash entry.', '该撤销操作已过期，与当前回收站记录不匹配，未恢复其他批次。')
+              : status === 409
+                ? L('This source is already active.', '该资料已在工作区中，无需重复恢复。')
+                : L('This source can no longer be restored because it was permanently removed or expired.', '该资料已被永久删除或已过期，无法恢复。'),
           });
         } else {
           setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not restore the source.', '恢复资料失败。'));
@@ -1777,7 +1785,7 @@ export default function App() {
                   undoDeleteBanner={undoDeleteBanner}
                   onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
                   onDeleteSource={(sourceId) => void handleDeleteSource(sourceId)}
-                  onUndoDelete={(sourceId) => void handleRestoreSource(sourceId)}
+                  onUndoDelete={(sourceId) => void handleRestoreSource(sourceId, undoDeleteBanner?.sourceId === sourceId ? undoDeleteBanner.deletedAt : undefined)}
                   onDismissUndoDelete={() => setUndoDeleteBanner(null)}
                   onUpdateFilters={handleUpdateFilters} onResetFilters={handleResetFilters} onToggleSliceFocus={handleToggleSliceFocus} onToggleSourceInclusion={handleToggleSourceInclusion}
                   onDropFiles={handleDropFilesOnSourcesStage}
