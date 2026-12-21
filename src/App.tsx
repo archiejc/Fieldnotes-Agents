@@ -12,7 +12,7 @@ import {
   type OntologyLensId, type PageUpdateNotice, type SliceFocusThemeId,
   type SourceModality, type StageId,
 } from './domain/data';
-import type { DuplicateSourceInfo, ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem } from './domain/apiTypes';
+import type { DuplicateSourceInfo, ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem, WorkspaceDirScanImportResponse } from './domain/apiTypes';
 import {
   addCustomNoteSource, addPresetSource, applyCurateFilters, applyOntologyLens,
   applySliceFocusCluster, approveAllHighStakesLeads, approveGraphLead,
@@ -27,9 +27,9 @@ import {
   deleteProject, deleteSource, downloadProjectExport, emptySourceTrash, fetchProjectExport,
   getBootstrap, getMcpInstallGuide, importProjectBackup, ingestSourcePreset,
   isDuplicateSourceError, isModelNotConfiguredError, listProjects, listTrashedSources,
-  patchCuration, rebindSourceBlob, resliceSource, restoreSource, seedCase04Project,
+  patchCuration, rebindSourceBlob, resliceSource, restoreSource, scanImportProjectWorkspaceDir, seedCase04Project,
   streamSidekick, switchOntologyLens, triggerBrowserDownload, updateProjectVisibility,
-  uploadSourceFile,
+  updateProjectWorkspaceDir, uploadSourceFile,
 } from './api/client';
 import type { PluginInstallGuide, SupportedPluginHostId } from '../server/mcp/hostConfigs';
 import { TopNav } from './components/TopNav';
@@ -49,6 +49,9 @@ import { PluginConnectModal, type UnifiedConnectMode } from './components/Plugin
 import { SidekickModelSetupCard, type SetupChannelTab } from './components/SidekickModelSetupCard';
 import { DesktopUpdateModal } from './components/DesktopUpdateModal';
 import { DesktopUpdaterProvider } from './domain/desktopUpdater';
+import { retainProjectFolder, formatShortFolderName, getDesktopProjectFolderBridge, isWorkspaceDirDisconnected } from './domain/desktopProjectFolder';
+import { WorkspaceDirScanModal } from './components/WorkspaceDirScanModal';
+import { useCloudAuth } from './auth/CloudAuthContext';
 import { getDriveAuthSnapshot, initDriveAuth } from './lib/googleDriveAuth';
 import { LOCALE_STORAGE_KEY, LocaleProvider, formatCurationNotice, getPresetLensShortLabel, resolveInitialLocale, type AppLocale } from './domain/i18n';
 import { formatArtifactMarkdownForLocale, localizeProjectsForLocale, localizeStudioStateForLocale, toCanonicalCase04SignalId } from './domain/case04En';
@@ -165,7 +168,7 @@ function normalizeWorkspaceMessages(ws: StudioState, prevSeq = 0): StudioState {
 }
 
 function mergeWorkspacePreservingUi(prev: StudioState, incoming: StudioState, stage = prev.stage): StudioState {
-  const normalized = normalizeWorkspaceMessages(incoming, prev.seq);
+  const normalized = normalizeWorkspaceMessages(retainProjectFolder(prev, incoming), prev.seq);
   const hasNew = normalized.slices.length > prev.slices.length || normalized.sources.length > prev.sources.length;
   const slices = hasNew
     ? reconcileSlicesAfterLiveUpdate(normalized.slices, normalized.sources, {
@@ -186,7 +189,7 @@ function mergeWorkspacePreservingUi(prev: StudioState, incoming: StudioState, st
 }
 
 function mergeWorkspaceWithFinalMessage(prev: StudioState, incoming: StudioState, finalMessage: AgentMessage): StudioState {
-  const base = normalizeWorkspaceMessages(incoming, prev.seq);
+  const base = normalizeWorkspaceMessages(retainProjectFolder(prev, incoming), prev.seq);
   const enriched = enrichMessageArtifactMarkdown(base, finalMessage);
   const agentMessages = base.agentMessages.some((m) => m.id === enriched.id)
     ? base.agentMessages.map((m) => (m.id === enriched.id ? enriched : m))
@@ -372,6 +375,18 @@ export default function App() {
   const [setupRequiredSlot, setSetupRequiredSlot] = useState<TaskModelSlot | null>(null);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [offlineMode, setOfflineMode] = useState(false);
+  const cloudAuth = useCloudAuth();
+  const desktopProjectFolder = getDesktopProjectFolderBridge();
+  const desktopFolderAvailable = Boolean(desktopProjectFolder) && !cloudAuth.enabled && !offlineMode;
+  const [dismissedWorkspaceDirBannerKey, setDismissedWorkspaceDirBannerKey] = useState<string | null>(null);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [scanModalProjectId, setScanModalProjectId] = useState<string | null>(null);
+  const [scanModalProjectTitle, setScanModalProjectTitle] = useState<string>('');
+  const [scanModalWorkspaceDir, setScanModalWorkspaceDir] = useState<string | null>(null);
+  const [scanModalLoading, setScanModalLoading] = useState(false);
+  const [scanModalImporting, setScanModalImporting] = useState(false);
+  const [scanModalError, setScanModalError] = useState<string | null>(null);
+  const [scanModalResult, setScanModalResult] = useState<WorkspaceDirScanImportResponse | null>(null);
   const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
   const [showCover, setShowCover] = useState(() => resolveInitialCoverVisibility());
   const [workingState, setWorkingState] = useState<AgentWorkingState | null>(null);
@@ -530,8 +545,11 @@ export default function App() {
         p.id === targetId
           ? {
               ...p, title: ws.projectTitle ?? p.title, activeStage: ws.stage,
-              sourceCount: ws.sources.length, sliceCount: ws.slices.length,
-              nodeCount: g.nodes.length, edgeCount: g.edges.length, updatedAt: new Date().toISOString(),
+            sourceCount: ws.sources.length, sliceCount: ws.slices.length,
+            nodeCount: g.nodes.length, edgeCount: g.edges.length,
+            workspaceDir: ws.workspaceDir !== undefined ? ws.workspaceDir : p.workspaceDir,
+            workspaceDirStatus: ws.workspaceDirStatus !== undefined ? ws.workspaceDirStatus : p.workspaceDirStatus,
+            updatedAt: new Date().toISOString(),
             }
           : p,
       ),);
@@ -590,7 +608,7 @@ export default function App() {
     const base = normalizeWorkspaceMessages(workspace, state.seq);
     const nextWs = resetScope ? resetSourcesScope(base, highlightedSliceId) : { ...base, stage: 'sources' as StageId, highlightedSliceId };
     setState((prev) => ({
-      ...nextWs,
+      ...retainProjectFolder(prev, nextWs),
       seq: computeMonotonicSeq(prev.seq, nextWs.seq, nextWs.agentMessages),
       sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
       sourceFilterId: resetScope ? null : prev.sourceFilterId,
@@ -805,6 +823,13 @@ export default function App() {
     () => (!activeProjectId || activeMissingBlobSources.length === 0 ? null : `${activeProjectId}:${activeMissingBlobSources.map((s) => s.sourceId).sort().join(',')}`),
     [activeProjectId, activeMissingBlobSources],);
   const showMissingBlobBanner = Boolean(missingBlobBannerKey) && dismissedMissingBlobBannerKey !== missingBlobBannerKey;
+  const workspaceDirBannerKey = useMemo(() => {
+    if (!desktopFolderAvailable || !activeProjectId || !displayState.workspaceDir) return null;
+    if (!isWorkspaceDirDisconnected(displayState.workspaceDirStatus)) return null;
+    return `${activeProjectId}:${displayState.workspaceDir}:${displayState.workspaceDirStatus?.state ?? ''}`;
+  }, [desktopFolderAvailable, activeProjectId, displayState.workspaceDir, displayState.workspaceDirStatus]);
+  const showWorkspaceDirDisconnectedBanner =
+    Boolean(workspaceDirBannerKey) && dismissedWorkspaceDirBannerKey !== workspaceDirBannerKey;
   const previewGraph = useMemo(() => deriveKnowledgeGraph(displayState, true), [displayState]);
   const focusedSliceCount = useMemo(() => displayState.slices.filter((sl) => sl.focused).length, [displayState.slices]);
   const report = useMemo(() => resolveReportSelection(displayState.latestArtifact ?? displayState.generatedArtifact, displayState.artifactHistory, reportVersionKey), [displayState, reportVersionKey]);
@@ -1050,10 +1075,13 @@ export default function App() {
     enterWorkbench();
   };
 
-  const handleCreateProject = async (title: string, description?: string) => {
+  const handleCreateProject = async (title: string, description?: string, workspaceDir?: string | null): Promise<boolean | string> => {
     if (projectBusy) return false;
     setProjectError(null);
     const cleanTitle = title.trim() || (L('Untitled Research Project', '未命名研究项目'));
+    const cleanWorkspaceDir = desktopFolderAvailable && typeof workspaceDir === 'string' && workspaceDir.trim()
+      ? workspaceDir.trim()
+      : undefined;
     invalidateInFlightProjectRequests();
     setGraphFocusRequest(null);
     setSynthesisGraphPreviewDefault(false);
@@ -1075,16 +1103,170 @@ export default function App() {
     }
     setProjectBusy(true);
     try {
-      const res = await createProject({ title: cleanTitle, description });
+      const res = await createProject({
+        title: cleanTitle,
+        description,
+        ...(cleanWorkspaceDir ? { workspaceDir: cleanWorkspaceDir } : {}),
+      });
       if (res.project.id !== res.workspace.projectId) return false;
       commitActivatedWorkspace(res.project.id, res.workspace, 'sources');
       setProjects(upsertActiveProject(res.project));
       enterWorkbench();
       return true;
-    } catch {
+    } catch (err) {
+      const msg = err instanceof ApiHttpError && err.message.trim() ? err.message.trim() : null;
+      if (msg) {
+        setProjectError(msg);
+        return msg;
+      }
       return false;
     } finally {
       setProjectBusy(false);
+    }
+  };
+
+  const handleSelectWorkspaceDirectory = async (defaultPath?: string): Promise<string | null> => {
+    if (!desktopProjectFolder || !desktopFolderAvailable) return null;
+    try {
+      const res = await desktopProjectFolder.selectDirectory(defaultPath ? { defaultPath } : undefined);
+      return res.canceled || !res.path ? null : res.path;
+    } catch (err) {
+      setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not open the folder picker.', '无法打开文件夹选择器。'));
+      return null;
+    }
+  };
+
+  const handleOpenProjectFolder = async (dirPath: string | null | undefined) => {
+    if (!desktopProjectFolder || !desktopFolderAvailable || !dirPath) return;
+    try {
+      const res = await desktopProjectFolder.openDirectory(dirPath);
+      if (!res.ok) {
+        setProjectError(res.error?.trim() || L('Could not open the local project folder.', '无法打开本地项目文件夹。'));
+      }
+    } catch (err) {
+      setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not open the local project folder.', '无法打开本地项目文件夹。'));
+    }
+  };
+
+  const handleRelocateProjectFolder = async (projectId: string, currentPath?: string | null) => {
+    if (!desktopProjectFolder || !desktopFolderAvailable || !backendConnected || projectBusy) return;
+    const picked = await handleSelectWorkspaceDirectory(currentPath ?? undefined);
+    if (!picked) return;
+    setProjectError(null);
+    setProjectBusy(true);
+    try {
+      const res = await updateProjectWorkspaceDir(projectId, { workspaceDir: picked });
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? { ...p, ...res.project, workspaceDir: res.workspaceDir, workspaceDirStatus: res.workspaceDirStatus } : p)),
+      );
+      if (activeProjectIdRef.current === projectId) {
+        setState((prev) => mergeWorkspacePreservingUi(prev, {
+          ...res.workspace,
+          workspaceDir: res.workspaceDir,
+          workspaceDirStatus: res.workspaceDirStatus,
+        }, prev.stage));
+        setDismissedWorkspaceDirBannerKey(null);
+        showRecentPageUpdate({
+          stage: stageRef.current,
+          summary: L(`Linked folder "${formatShortFolderName(res.workspaceDir)}"`, `已关联文件夹「${formatShortFolderName(res.workspaceDir)}」`),
+        });
+      }
+    } catch (err) {
+      setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not update the project folder.', '更新项目文件夹失败。'));
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const handleUnbindProjectFolder = async (projectId: string) => {
+    if (!desktopFolderAvailable || !backendConnected || projectBusy) return;
+    setProjectError(null);
+    setProjectBusy(true);
+    try {
+      const res = await updateProjectWorkspaceDir(projectId, { workspaceDir: null });
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? { ...p, ...res.project, workspaceDir: null, workspaceDirStatus: res.workspaceDirStatus } : p)),
+      );
+      if (activeProjectIdRef.current === projectId) {
+        setState((prev) => mergeWorkspacePreservingUi(prev, {
+          ...res.workspace,
+          workspaceDir: null,
+          workspaceDirStatus: res.workspaceDirStatus,
+        }, prev.stage));
+        setDismissedWorkspaceDirBannerKey(null);
+        showRecentPageUpdate({
+          stage: stageRef.current,
+          summary: L('Folder unlinked; local files were not modified', '已解除文件夹关联，本地文件保持不变'),
+        });
+      }
+    } catch (err) {
+      setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not unlink the project folder.', '解除文件夹关联失败。'));
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const runScanPreview = async (projectId: string) => {
+    setScanModalLoading(true);
+    setScanModalError(null);
+    try {
+      const res = await scanImportProjectWorkspaceDir(projectId, { mode: 'preview' });
+      setScanModalResult(res);
+      setScanModalWorkspaceDir(res.workspaceDir);
+    } catch (err) {
+      setScanModalError(err instanceof Error && err.message.trim() ? err.message : L('Could not scan the project folder.', '扫描项目文件夹失败。'));
+    } finally {
+      setScanModalLoading(false);
+    }
+  };
+
+  const handleOpenScanImportModal = (project: { id: string; title: string; workspaceDir?: string | null }) => {
+    if (!desktopFolderAvailable || !backendConnected) return;
+    setScanModalProjectId(project.id);
+    setScanModalProjectTitle(project.title);
+    setScanModalWorkspaceDir(project.workspaceDir ?? null);
+    setScanModalResult(null);
+    setScanModalError(null);
+    setScanModalOpen(true);
+    void runScanPreview(project.id);
+  };
+
+  const handleConfirmScanImport = async (relativePaths: string[]) => {
+    if (!scanModalProjectId || relativePaths.length === 0 || scanModalImporting) return;
+    setScanModalImporting(true);
+    setScanModalError(null);
+    try {
+      const res = await scanImportProjectWorkspaceDir(scanModalProjectId, { mode: 'import', relativePaths });
+      setScanModalResult(res);
+      if (res.project) {
+        setProjects((prev) => prev.map((p) => (p.id === res.project!.id ? { ...p, ...res.project! } : p)));
+      }
+      if (res.workspace && activeProjectIdRef.current === scanModalProjectId) {
+        setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace!, prev.stage));
+        syncSummaryFromWorkspace(res.workspace);
+      }
+      const importedCount = res.imported?.length ?? 0;
+      if (res.failed?.length) {
+        const names = res.failed.map((file) => file.relativePath).join(', ');
+        setScanModalError(L(
+          `Imported ${importedCount}. Could not import: ${names}. Check the files and scan again.`,
+          `已导入 ${importedCount} 份资料。以下文件导入失败，请检查后重新扫描：${names}。`,
+        ));
+        return;
+      }
+      const dupCount = res.skippedDuplicates?.length ?? 0;
+      setScanModalOpen(false);
+      showRecentPageUpdate({
+        stage: stageRef.current,
+        summary: L(
+          `Imported ${importedCount} file${importedCount === 1 ? '' : 's'}${dupCount > 0 ? ` (${dupCount} duplicate${dupCount === 1 ? '' : 's'} skipped)` : ''}`,
+          `已从文件夹导入 ${importedCount} 份资料${dupCount > 0 ? `（跳过 ${dupCount} 份重复内容）` : ''}`,
+        ),
+      });
+    } catch (err) {
+      setScanModalError(err instanceof Error && err.message.trim() ? err.message : L('Could not import selected files.', '导入所选文件失败。'));
+    } finally {
+      setScanModalImporting(false);
     }
   };
 
@@ -1755,10 +1937,58 @@ export default function App() {
         offline={offlineMode} modelConfigured={offlineMode ? false : Boolean(modelStatus?.configured)} modelStatus={offlineMode ? null : modelStatus}
         onOpenModelSetup={handleOpenModelSetup} onOpenPluginConnect={handleOpenModelSetup} driveConnected={driveConnected} onOpenGoogleDrive={() => setDriveModalOpen(true)}
         onOpenAddSource={() => setState((prev) => ({ ...prev, addSourceModalOpen: true }))} sidekickDockOpen={displayState.agentDrawerOpen}
+        desktopFolderAvailable={desktopFolderAvailable}
+        activeWorkspaceDir={displayState.workspaceDir ?? null}
+        activeWorkspaceDirStatus={displayState.workspaceDirStatus}
+        onOpenActiveProjectFolder={() => void handleOpenProjectFolder(displayState.workspaceDir)}
+        onScanImportActiveProjectFolder={() => handleOpenScanImportModal({
+          id: activeProjectId,
+          title: displayState.projectTitle ?? displayState.caseDossierTitle ?? activeProjectId,
+          workspaceDir: displayState.workspaceDir ?? null,
+        })}
+        onRelocateActiveProjectFolder={() => void handleRelocateProjectFolder(activeProjectId, displayState.workspaceDir)}
+        onUnbindActiveProjectFolder={() => void handleUnbindProjectFolder(activeProjectId)}
         onToggleSidekickDock={() => setState((prev) => ({ ...prev, agentDrawerOpen: !prev.agentDrawerOpen }))} onReturnToCover={handleReturnToCover} onReturnToHub={handleReturnToHub} />
 
       <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden pb-[54px] md:pb-0">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {showWorkspaceDirDisconnectedBanner && (
+            <div role="status" data-testid="workspace-dir-disconnected-banner" className="shrink-0 bg-[var(--accent-tint)] border-b border-[var(--accent-border)] text-[var(--ink)] px-4 py-2 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0 flex-1 text-[12.5px]">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+                <span className="truncate">
+                  <span className="font-medium text-[var(--accent-text)]">
+                    {L('Local project folder is disconnected — editing and analysis are unaffected.', '本地项目文件夹未连接，项目编辑与分析不受影响。')}
+                  </span>
+                  {displayState.workspaceDir && (
+                    <span className="text-[var(--ink-secondary)] ml-1.5" title={displayState.workspaceDir}>
+                      ({formatShortFolderName(displayState.workspaceDir)})
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="workspace-dir-relocate-btn"
+                  disabled={projectBusy}
+                  onClick={() => void handleRelocateProjectFolder(activeProjectId, displayState.workspaceDir)}
+                  className="h-7 px-2.5 rounded-[6px] border border-[var(--border-hover)] bg-[var(--surface)] hover:bg-[var(--subtle-hover)] text-[12px] font-medium text-[var(--ink)] whitespace-nowrap cursor-pointer transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
+                >
+                  {L('Relocate folder', '重新定位文件夹')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="workspace-dir-dismiss-btn"
+                  aria-label={L('Dismiss folder notice', '关闭文件夹提示')}
+                  onClick={() => setDismissedWorkspaceDirBannerKey(workspaceDirBannerKey)}
+                  className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center border border-transparent cursor-pointer text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--surface)] transition-colors"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
           {showMissingBlobBanner && (
             <MissingBlobRestoreBanner missingSources={activeMissingBlobSources} locale={locale} rebindingSourceId={rebindingSourceId} rebindError={rebindError}
               onRebindSource={(sourceId, file) => void handleRebindSourceBlob(sourceId, file)} onDismiss={() => setDismissedMissingBlobBannerKey(missingBlobBannerKey)} />
@@ -1909,7 +2139,13 @@ export default function App() {
       ) : effectiveView === 'workbench' && workspace ? workspace : (
         <div inert={backendConnected === null || showCover}>
           <ProjectHub offline={offlineMode} projects={displayProjects} activeProjectId={activeProjectId} modelConfigured={offlineMode ? false : Boolean(modelStatus?.configured)}
-            modelStatus={offlineMode ? null : modelStatus} busy={projectBusy} onOpenProject={handleOpenProjectFromHub} onCreateProject={handleCreateProject}
+            modelStatus={offlineMode ? null : modelStatus} busy={projectBusy}
+            desktopFolderAvailable={desktopFolderAvailable}
+            onSelectWorkspaceDirectory={handleSelectWorkspaceDirectory}
+            onOpenProjectFolder={(proj) => void handleOpenProjectFolder(proj.workspaceDir)}
+            onScanImportProjectFolder={(proj) => handleOpenScanImportModal({ id: proj.id, title: proj.title, workspaceDir: proj.workspaceDir })}
+            onRelocateProjectFolder={(proj) => void handleRelocateProjectFolder(proj.id, proj.workspaceDir)}
+            onOpenProject={handleOpenProjectFromHub} onCreateProject={handleCreateProject}
             onRequestDeleteProject={handleRequestDeleteProject} onExportProject={handleExportProject}
             onToggleProjectVisibility={handleToggleProjectVisibility} onLoadSampleCase04={handleLoadSampleCase04}
             onOpenModelSetup={handleOpenModelSetup} onReturnToCover={handleReturnToCover} />
@@ -1952,6 +2188,24 @@ export default function App() {
         }}
         onConfirm={() => void handleConfirmDeleteProject()} />
       <DesktopUpdateModal locale={locale} />
+      <WorkspaceDirScanModal
+        open={scanModalOpen && desktopFolderAvailable}
+        locale={locale}
+        projectId={scanModalProjectId}
+        projectTitle={scanModalProjectTitle}
+        workspaceDir={scanModalWorkspaceDir}
+        loading={scanModalLoading}
+        importing={scanModalImporting}
+        error={scanModalError}
+        scanResult={scanModalResult}
+        onClose={() => {
+          if (!scanModalImporting) setScanModalOpen(false);
+        }}
+        onConfirmImport={handleConfirmScanImport}
+        onRetryScan={() => {
+          if (scanModalProjectId) return runScanPreview(scanModalProjectId);
+        }}
+      />
       {showCover && <KineticReliefCover onEnterWorkbench={handleEnterFromCover} />}
       </DesktopUpdaterProvider>
     </LocaleProvider>);

@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -16,6 +17,8 @@ const {
 const {
   buildSecureWebPreferences,
   evaluateDesktopNavigation,
+  isTrustedDesktopIpcSender,
+  validateOpenDirectoryPath,
 } = require('./securityPolicy.cjs');
 const { createDesktopUpdater, normalizeVersionString } = require('./updater.cjs');
 const { resolveMainWindowIconPath } = require('./windowIcon.cjs');
@@ -26,6 +29,94 @@ const VALID_THEME_SOURCES = new Set(['light', 'dark', 'system']);
 const UI_PREFERENCES_FILENAME = 'ui-preferences.json';
 const SHOW_FALLBACK_TIMEOUT_MS = 1500;
 const UPDATER_STATE_CHANGED_CHANNEL = 'fieldnotes:updater:state-changed';
+const PROJECT_FOLDER_SELECT_CHANNEL = 'fieldnotes:project-folder:select-directory';
+const PROJECT_FOLDER_OPEN_CHANNEL = 'fieldnotes:project-folder:open-directory';
+const DESKTOP_CLIENT_HEADER = 'X-FieldNotes-Desktop';
+const DESKTOP_TOKEN_HEADER = 'X-FieldNotes-Desktop-Token';
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
+
+function createProjectFolderIpcHandlers({
+  dialog: dialogMod,
+  shell: shellMod,
+  fs: fsMod = fs,
+  getMainWindow = () => mainWindow,
+  getAllowedOrigin = () => (backendController ? backendController.getOrigin() : ''),
+} = {}) {
+  return {
+    async selectDirectory(event, options) {
+      if (!isTrustedDesktopIpcSender(event, getAllowedOrigin())) {
+        throw new Error('Untrusted IPC sender origin.');
+      }
+
+      const dialogOpts = {
+        properties: ['openDirectory', 'createDirectory'],
+      };
+
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' || Array.isArray(options)) {
+          throw new Error('Invalid selectDirectory options.');
+        }
+        if (options.defaultPath !== undefined) {
+          if (typeof options.defaultPath !== 'string' || CONTROL_CHAR_RE.test(options.defaultPath)) {
+            throw new Error('Invalid defaultPath argument.');
+          }
+          const trimmedDefaultPath = options.defaultPath.trim();
+          if (trimmedDefaultPath) {
+            dialogOpts.defaultPath = trimmedDefaultPath;
+          }
+        }
+        if (options.title !== undefined) {
+          if (typeof options.title !== 'string' || CONTROL_CHAR_RE.test(options.title)) {
+            throw new Error('Invalid title argument.');
+          }
+          const trimmedTitle = options.title.trim();
+          if (trimmedTitle) {
+            dialogOpts.title = trimmedTitle;
+          }
+        }
+      }
+
+      const parentWin = typeof getMainWindow === 'function' ? getMainWindow() : null;
+      const hasLiveParent =
+        parentWin && !(typeof parentWin.isDestroyed === 'function' && parentWin.isDestroyed());
+      const res = hasLiveParent
+        ? await dialogMod.showOpenDialog(parentWin, dialogOpts)
+        : await dialogMod.showOpenDialog(dialogOpts);
+
+      if (
+        !res ||
+        res.canceled ||
+        !Array.isArray(res.filePaths) ||
+        res.filePaths.length === 0 ||
+        typeof res.filePaths[0] !== 'string' ||
+        !res.filePaths[0]
+      ) {
+        return { canceled: true, path: null };
+      }
+
+      return { canceled: false, path: res.filePaths[0] };
+    },
+
+    async openDirectory(event, dirPath) {
+      if (!isTrustedDesktopIpcSender(event, getAllowedOrigin())) {
+        throw new Error('Untrusted IPC sender origin.');
+      }
+
+      const check = validateOpenDirectoryPath(dirPath, fsMod);
+      if (!check.ok) {
+        return { ok: false, error: check.reason };
+      }
+
+      const errStr = await shellMod.openPath(check.normalizedPath);
+      if (typeof errStr === 'string' && errStr.trim().length > 0) {
+        return { ok: false, error: errStr.trim() };
+      }
+
+      return { ok: true };
+    },
+  };
+}
 
 let mainWindow = null;
 let backendController = null;
@@ -33,6 +124,7 @@ let updaterController = null;
 let shutdownPromise = null;
 let isShuttingDown = false;
 let persistedThemeMode = 'system';
+let desktopCapabilityToken = '';
 
 function normalizeThemeMode(mode) {
   return VALID_THEME_SOURCES.has(mode) ? mode : 'system';
@@ -469,6 +561,41 @@ if (!gotLock) {
 }
 
 const guardedWebContents = new WeakSet();
+const desktopHeaderSessions = new WeakSet();
+
+function attachDesktopApiHeaderInjector(contents, getAllowedOrigin, getDesktopToken) {
+  const sess = contents?.session;
+  const webRequest = sess?.webRequest;
+  if (!sess || !webRequest || typeof webRequest.onBeforeSendHeaders !== 'function') {
+    return false;
+  }
+  if (desktopHeaderSessions.has(sess)) {
+    return false;
+  }
+  desktopHeaderSessions.add(sess);
+
+  webRequest.onBeforeSendHeaders((details, callback) => {
+    const requestHeaders = { ...(details?.requestHeaders || {}) };
+    const allowedOrigin = typeof getAllowedOrigin === 'function' ? getAllowedOrigin() : '';
+    const decision = evaluateDesktopNavigation(details?.url, allowedOrigin);
+    if (decision.action === 'allow' && decision.normalizedUrl) {
+      try {
+        const parsed = new URL(decision.normalizedUrl);
+        if (parsed.pathname === '/api' || parsed.pathname.startsWith('/api/')) {
+          requestHeaders[DESKTOP_CLIENT_HEADER] = '1';
+          const token = typeof getDesktopToken === 'function' ? String(getDesktopToken() || '').trim() : '';
+          if (token) {
+            requestHeaders[DESKTOP_TOKEN_HEADER] = token;
+          }
+        }
+      } catch {
+        // Ignore malformed URLs
+      }
+    }
+    callback({ requestHeaders });
+  });
+  return true;
+}
 
 function getPreloadPath() {
   return path.join(__dirname, 'preload.cjs');
@@ -482,6 +609,8 @@ function attachWebContentsNavigationGuards(contents) {
 
   const getAllowedOrigin = () =>
     backendController ? backendController.getOrigin() : '';
+
+  attachDesktopApiHeaderInjector(contents, getAllowedOrigin, () => desktopCapabilityToken);
 
   const handleNavigationDecision = (targetUrl, preventDefault) => {
     const decision = evaluateDesktopNavigation(targetUrl, getAllowedOrigin());
@@ -600,6 +729,11 @@ async function bootDesktopApp() {
   process.env.FIELDNOTES_APP_ROOT =
     process.env.FIELDNOTES_APP_ROOT || app.getAppPath();
   process.env.FIELDNOTES_ELECTRON_EXEC_PATH = process.execPath;
+  process.env.FIELDNOTES_DESKTOP_RUNTIME = '1';
+  desktopCapabilityToken =
+    (process.env.FIELDNOTES_DESKTOP_TOKEN || '').trim() ||
+    crypto.randomBytes(24).toString('hex');
+  process.env.FIELDNOTES_DESKTOP_TOKEN = desktopCapabilityToken;
   if (app.isPackaged) {
     process.env.FIELDNOTES_DESKTOP_PACKAGED = '1';
   }
@@ -670,6 +804,22 @@ if (gotLock) {
     return getOrCreateUpdaterController().openReleasePage(url);
   });
 
+  const projectFolderIpcHandlers = createProjectFolderIpcHandlers({
+    dialog,
+    shell,
+    fs,
+    getMainWindow: () => mainWindow,
+    getAllowedOrigin: () => (backendController ? backendController.getOrigin() : ''),
+  });
+
+  ipcMain.handle(PROJECT_FOLDER_SELECT_CHANNEL, (event, options) => {
+    return projectFolderIpcHandlers.selectDirectory(event, options);
+  });
+
+  ipcMain.handle(PROJECT_FOLDER_OPEN_CHANNEL, (event, dirPath) => {
+    return projectFolderIpcHandlers.openDirectory(event, dirPath);
+  });
+
   nativeTheme.on('updated', () => {
     applyMainWindowBackground();
   });
@@ -719,6 +869,11 @@ module.exports = {
   UI_PREFERENCES_FILENAME,
   SHOW_FALLBACK_TIMEOUT_MS,
   UPDATER_STATE_CHANGED_CHANNEL,
+  PROJECT_FOLDER_SELECT_CHANNEL,
+  PROJECT_FOLDER_OPEN_CHANNEL,
+  DESKTOP_CLIENT_HEADER,
+  DESKTOP_TOKEN_HEADER,
+  attachDesktopApiHeaderInjector,
   normalizeThemeMode,
   normalizeDismissedVersion,
   getUiPreferencesPath,
@@ -735,5 +890,6 @@ module.exports = {
   handleMenuCheckForUpdates,
   stopBackendBeforeQuit,
   getOrCreateUpdaterController,
+  createProjectFolderIpcHandlers,
   createMainWindow,
 };

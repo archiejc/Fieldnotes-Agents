@@ -48,12 +48,14 @@ CREATE TABLE IF NOT EXISTS projects (
   owner_uid TEXT,
   owner_email TEXT,
   visibility TEXT NOT NULL DEFAULT 'private',
+  workspace_dir TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_uid TEXT;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_email TEXT;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private';
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_dir TEXT;
 CREATE INDEX IF NOT EXISTS idx_projects_is_active ON projects(is_active);
 CREATE INDEX IF NOT EXISTS idx_projects_owner_visibility ON projects(owner_uid, visibility);
 

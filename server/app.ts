@@ -62,6 +62,12 @@ import {
   createBlobStorage,
   type BlobStorageAdapter,
 } from './storage/blobStorage';
+import {
+  createProjectMirrorService,
+  isProjectWorkspaceDirSupported,
+  WorkspaceDirError,
+  type ProjectMirrorService,
+} from './storage/projectMirror';
 import { computeDataDirHash } from './instanceRegistry';
 import { resolveDefaultRuntimeDataDir, validateEarlyDatabaseUrl } from './listenOptions';
 import { resolvePackageAssetPath, resolvePackageRoot } from './runtimePaths';
@@ -98,6 +104,9 @@ export interface CreateAppOptions {
   enableLocalEmbeddingFallback?: boolean;
   seedOnBoot?: boolean;
   enableFrontend?: boolean;
+  desktopRuntime?: boolean;
+  desktopToken?: string;
+  enableWorkspaceDirMirror?: boolean;
   httpServer?: HttpServer;
   mode?: AppServeMode;
   distDir?: string;
@@ -334,13 +343,37 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     throw err;
   }
 
+  const resolvedHomeDir = options.homeDir?.trim() || env.HOME?.trim() || undefined;
+  const mirrorEnabled =
+    options.enableWorkspaceDirMirror === false
+      ? false
+      : isProjectWorkspaceDirSupported({
+          storageMode: dbCtx.storageMode,
+          blobMode: blobStorage.mode,
+          env: routerEnv,
+          desktopRuntime: Boolean(options.desktopRuntime || options.enableWorkspaceDirMirror === true),
+        });
+  const desktopToken = (options.desktopToken ?? routerEnv.FIELDNOTES_DESKTOP_TOKEN ?? '').trim() || null;
+  const projectMirror: ProjectMirrorService = createProjectMirrorService({
+    db: dbCtx.db,
+    blobStorage,
+    baseDataDir,
+    pgDataDir,
+    blobsDir,
+    secretKeyPath,
+    masterKey: options.masterKey,
+    homeDir: resolvedHomeDir,
+    enabled: mirrorEnabled,
+    desktopToken,
+  });
+
   const defaultModalityParser = createDefaultModalityParser({
     ppStructure: { env: routerEnv, hostCliVisionOptions: { env: routerEnv, harnessOptions: parserCliHarnessOptions } },
   });
   const skillRegistry = options.skillRegistry
     ? withAppModalityParser(options.skillRegistry, defaultModalityParser)
     : createSkillRegistry({ 'multimodal-slicer': createMultimodalSlicerSkill({ parser: defaultModalityParser }) });
-  const sidekickOrchestrator = createSidekickOrchestrator({ db: dbCtx.db, blobStorage, modelRouter, skillRegistry });
+  const sidekickOrchestrator = createSidekickOrchestrator({ db: dbCtx.db, blobStorage, modelRouter, projectMirror, skillRegistry });
 
   const resolvedMode: AppServeMode = options.enableFrontend === false
     ? 'api_only'
@@ -355,6 +388,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     res.vary('Origin');
     res.vary('Sec-Fetch-Site');
+    res.vary('X-FieldNotes-Desktop');
+    res.vary('X-FieldNotes-Desktop-Token');
     if (!allowsBrowserOrigin(req)) {
       next(new HttpRequestError(403, 'ORIGIN_NOT_ALLOWED', 'Cross-origin API requests are not allowed.'));
       return;
@@ -365,7 +400,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, Accept, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, Accept, X-Requested-With, X-FieldNotes-Desktop, X-FieldNotes-Desktop-Token');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, Content-Disposition');
     if (req.method === 'OPTIONS') return void res.status(204).end();
     next();
@@ -436,7 +471,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
 
   const appPackageRoot = resolvePackageRoot(import.meta.url, routerEnv);
   const eventBus = createWorkspaceEventBus();
-  const resolvedHomeDir = options.homeDir?.trim() || env.HOME?.trim() || undefined;
   const hostSetupService = createHostSetupService({ repoRoot: appPackageRoot, baseDataDir, scratchDir, homeDir: resolvedHomeDir, env: routerEnv, modelRouter });
   const googleDriveOAuth = createGoogleDriveDesktopOAuthService({
     baseDataDir,
@@ -450,15 +484,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
 
   const apiRouter = Router();
   apiRouter.use(createCloudAuthRouterAndMiddleware({ db: dbCtx.db, env: routerEnv, packageRoot: appPackageRoot, ...(options.cloudAuthVerifyTokenOverride ? { verifyTokenOverride: options.cloudAuthVerifyTokenOverride } : {}) }));
-  apiRouter.use(createProjectsRouter({ dbCtx, blobStorage, modelRouter, env: routerEnv, instanceIdentity: { instanceId, dataDirHash, frontendEnabled } }));
-  apiRouter.use(createSourcesRouter({ db: dbCtx.db, blobStorage, modelRouter, skillRegistry, env: routerEnv }));
+  apiRouter.use(createProjectsRouter({ dbCtx, blobStorage, modelRouter, projectMirror, skillRegistry, env: routerEnv, instanceIdentity: { instanceId, dataDirHash, frontendEnabled } }));
+  apiRouter.use(createSourcesRouter({ db: dbCtx.db, blobStorage, modelRouter, projectMirror, skillRegistry, env: routerEnv }));
   apiRouter.use(createModelsRouter({ modelRouter, getParserStatus }));
   apiRouter.use(createParsersRouter({ env: routerEnv, getStatus: getParserStatus }));
   apiRouter.use(createOntologyAndGraphRouter({ db: dbCtx.db, blobStorage, modelRouter, skillRegistry }));
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
   apiRouter.use(createSidekickRouter({ orchestrator: sidekickOrchestrator }));
   apiRouter.use(createGoogleDriveRouter({ oauthService: googleDriveOAuth }));
-  apiRouter.use(createMcpRouter({ db: dbCtx.db, eventBus, modelRouter, baseDataDir, scratchDir, homeDir: resolvedHomeDir, hostSetupService, env: routerEnv }));
+  apiRouter.use(createMcpRouter({ db: dbCtx.db, eventBus, modelRouter, projectMirror, baseDataDir, scratchDir, homeDir: resolvedHomeDir, hostSetupService, env: routerEnv }));
   app.use('/api', apiRouter);
 
   app.use('/api', (req: Request, res: Response) => {
@@ -487,7 +521,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
       }));
       return;
     }
-    if (err instanceof ProjectNotFoundError || err instanceof LensNotFoundError || err instanceof SourceNotFoundError || err instanceof BlobNotFoundError || err instanceof BlobDeletionError || err instanceof SidekickValidationError) {
+    if (err instanceof ProjectNotFoundError || err instanceof LensNotFoundError || err instanceof SourceNotFoundError || err instanceof BlobNotFoundError || err instanceof BlobDeletionError || err instanceof SidekickValidationError || err instanceof WorkspaceDirError) {
       res.status(err.statusCode).json(httpErrorDto(err.code, err.message));
       return;
     }

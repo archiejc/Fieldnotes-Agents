@@ -196,6 +196,7 @@ export async function createDesktopBackendController(options: DesktopBackendCont
       env,
       dataDir: baseDataDir,
       enableFrontend: true,
+      desktopRuntime: true,
       mode: env.NODE_ENV === 'development' ? 'development' : 'production',
       seedOnBoot: true,
       instanceId,

@@ -43,6 +43,7 @@ import type { ExplicitEvolutionHint } from '../skills/ontology-architect/schema'
 import { defaultSkillRegistry, type SkillRegistry } from '../skills/registry';
 import { ModelNotConfiguredError, type ModelRouterInterface, type SkillExecutionContext } from '../skills/types';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
+import type { ProjectMirrorService } from '../storage/projectMirror';
 import {
   createStreamingSurfaceSanitizer,
   sanitizeArtifactSurface,
@@ -147,6 +148,7 @@ export interface SidekickOrchestratorDeps {
   db: AppDatabase;
   blobStorage: BlobStorageAdapter;
   modelRouter: ModelRouterInterface;
+  projectMirror?: ProjectMirrorService;
   skillRegistry?: SkillRegistry;
 }
 
@@ -1582,7 +1584,7 @@ function sanitizeMsgSurface(m: AgentMessage): AgentMessage {
 }
 
 export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): SidekickOrchestrator {
-  const { db, blobStorage, modelRouter } = deps;
+  const { db, blobStorage, modelRouter, projectMirror } = deps;
   const registry = deps.skillRegistry ?? defaultSkillRegistry;
   const projectTurnQueues = new Map<string, Promise<void>>();
 
@@ -1759,7 +1761,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
     let stepIdx = -1;
     const emitStepProgress = (stepLabel: string, skill: string) => safeEmit('step_progress', { activeStepIdx: ++stepIdx, stepLabel, skill });
     const makeSkillCtx = (skillName: string): SkillExecutionContext => ({
-      db, blobStorage, modelRouter, projectId, stage: request.stage,
+      db, blobStorage, modelRouter, ...(projectMirror ? { projectMirror } : {}), projectId, stage: request.stage,
       emitStep: (l) => emitStepProgress(l, skillName),
       emitTokenDelta: (d) => safeEmit('token_delta', { delta: d }),
     });
@@ -1893,6 +1895,13 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           },
         });
         if (!out.handled) return false;
+        if (projectMirror?.enabled) {
+          const prevSourceIds = ws0.sources.map((s) => s.id).join('\0');
+          const nextSourceIds = out.latestWorkspace ? out.latestWorkspace.sources.map((s) => s.id).join('\0') : prevSourceIds;
+          if (out.latestArtifact || prevSourceIds !== nextSourceIds) {
+            await projectMirror.syncProjectBestEffort(projectId);
+          }
+        }
         await finalize({
           stage: out.latestPageUpdate?.stage ?? request.stage, activeStageOverride: out.latestPageUpdate?.stage,
           text: out.replyText, actions: out.actions.length ? out.actions : null, pageUpdate: out.latestPageUpdate,
@@ -1994,6 +2003,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             skillChain: ['multimodal-slicer'],
           });
           const res = await softDeleteConfirmedDuplicateSourcesInDb(db, blobStorage, projectId);
+          if (res.deleted.length > 0) await projectMirror?.syncProjectBestEffort(projectId);
           const formatSuspected = () =>
             res.suspectedGroups.map((g, i) => {
               const items = g.sources
@@ -2109,6 +2119,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
           });
           emitStepProgress(isZh ? '执行软删除并同步摘录与图谱投影…' : 'Soft-deleting source & updating projection…', 'multimodal-slicer');
           const delRes = await softDeleteSourceInDb(db, projectId, target.id);
+          await projectMirror?.removeSourceBestEffort(projectId, delRes.sourceId);
           const summary = isZh
             ? `已将「${delRes.title}」（${delRes.sourceId}）移至回收站：隐藏 ${delRes.sliceCount} 条摘录、${delRes.orphanNodeCount} 个关联实体节点和 ${delRes.orphanEdgeCount} 条关系。可点击下方按钮撤销删除。`
             : `Moved "${delRes.title}" (${delRes.sourceId}) to trash: hid ${delRes.sliceCount} excerpt(s), ${delRes.orphanNodeCount} orphan node(s), and ${delRes.orphanEdgeCount} orphan edge(s). Use the chip below to undo.`;
@@ -2143,6 +2154,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
                 targetCandidates: candidates.length > 0 ? candidates : null,
               },
             );
+            await projectMirror?.syncSourceBestEffort(projectId, res.sourceId);
             const summary = isZh
               ? `已恢复「${res.title}」（${res.sourceId}）：恢复 ${res.sliceCount} 条摘录、${res.restoredNodeCount} 个关联实体节点和 ${res.restoredEdgeCount} 条关系。`
               : `Restored "${res.title}" (${res.sourceId}): restored ${res.sliceCount} excerpt(s), ${res.restoredNodeCount} node(s), and ${res.restoredEdgeCount} edge(s).`;

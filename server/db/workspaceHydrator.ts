@@ -1113,6 +1113,7 @@ export async function lockProjectLifecycle(db: AppDatabase): Promise<void> {
 export interface CreateBlankProjectInput {
   id?: string; title: string; description?: string;
   ownerUid?: string | null; ownerEmail?: string | null; visibility?: 'private' | 'team';
+  workspaceDir?: string | null;
 }
 export async function createBlankProject(
   db: AppDatabase,
@@ -1129,6 +1130,7 @@ export async function createBlankProject(
       ontologyColdStart: true, schemaVersion: 0, embeddingModelId: null,
       ownerUid: input.ownerUid ?? null, ownerEmail: input.ownerEmail ?? null,
       visibility: input.visibility === 'team' ? 'team' : 'private',
+      workspaceDir: typeof input.workspaceDir === 'string' && input.workspaceDir.trim() ? input.workspaceDir.trim() : null,
       uiStateJson: defaultProjectUiState(), createdAt: now, updatedAt: now,
     }).returning();
     return created!;
@@ -1228,13 +1230,17 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
     entityTypeRows, relationTypeRows, lensRows, membershipRows,
   );
 
+  const exportUiState: Record<string, unknown> = isPlainRecord(project.uiStateJson) ? { ...project.uiStateJson } : {};
+  delete exportUiState.workspaceDirLastSyncedAt;
+  delete exportUiState.workspaceDir;
+
   return {
     formatVersion: 'fieldnotes-project-export-v1', version: '1.0', exportedAt: new Date().toISOString(),
     project: {
       id: project.id, title: project.title, description: project.description, caseDossierTitle: project.caseDossierTitle,
       isCase04Seed: project.isCase04Seed, activeStage: normalizeWorkspaceStage(project.activeStage, project.uiStateJson),
       activeLensId: project.activeLensId, ontologyColdStart: project.ontologyColdStart, schemaVersion: project.schemaVersion,
-      embeddingModelId: project.embeddingModelId, uiState: isPlainRecord(project.uiStateJson) ? { ...project.uiStateJson } : {},
+      embeddingModelId: project.embeddingModelId, uiState: exportUiState,
       createdAt: project.createdAt.toISOString(), updatedAt: project.updatedAt.toISOString(),
     },
     themes: ws.projectThemes ?? [],

@@ -3,6 +3,7 @@ import {
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
   PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
 } from '../domain/apiTypes';
+import { isDesktopProjectFolderAvailable } from '../domain/desktopProjectFolder';
 import type {
   ActivateProjectResponse, AddNoteSourceRequest, AddPresetSourceRequest,
   AntigravityAcpStatus, BootstrapResponse, BuildKnowledgeGraphRequest,
@@ -22,9 +23,12 @@ import type {
   SidekickSseEventMap, SidekickSseEventName, SidekickStatePatchPayload,
   SidekickStepPlanPayload, SidekickStepProgressPayload, SidekickStreamRequest,
   SidekickTokenDeltaPayload, SwitchLensRequest, SwitchLensResponse,
+  SyncProjectWorkspaceDirResponse,
   TaskModelSlot, TestProviderRequest, TestProviderResponse,
-  UpdateBindingsRequest, UpdateProjectVisibilityResponse, UploadSourceResponse,
-  UpsertProviderRequest, WorkspaceResponse,
+  UpdateBindingsRequest, UpdateProjectVisibilityResponse,
+  UpdateProjectWorkspaceDirRequest, UpdateProjectWorkspaceDirResponse,
+  UploadSourceResponse, UpsertProviderRequest,
+  WorkspaceDirScanImportRequest, WorkspaceDirScanImportResponse, WorkspaceResponse,
 } from '../domain/apiTypes';
 import type { PluginInstallGuide } from '../../server/mcp/hostConfigs';
 
@@ -155,8 +159,13 @@ async function applyApiAuthHeaders(
   const merged = new Headers(baseHeaders);
   if (init?.headers) new Headers(init.headers).forEach((v, k) => merged.set(k, v));
 
+  const trustedOrigin = isTrustedAuthUrl(targetUrl, trustedBaseUrl);
+  if (trustedOrigin && isDesktopProjectFolderAvailable() && !merged.has('X-FieldNotes-Desktop')) {
+    merged.set('X-FieldNotes-Desktop', '1');
+  }
+
   const provider = defaultAuthTokenProvider;
-  if (provider && !merged.has('Authorization') && isTrustedAuthUrl(targetUrl, trustedBaseUrl)) {
+  if (provider && !merged.has('Authorization') && trustedOrigin) {
     let token: string | null = null;
     try {
       token = await provider();
@@ -173,7 +182,11 @@ async function applyApiAuthHeaders(
     merged.set('Authorization', `Bearer ${token}`);
   }
 
-  const hasHeaders = init?.headers !== undefined || baseHeaders !== undefined || merged.has('Authorization');
+  const hasHeaders =
+    init?.headers !== undefined ||
+    baseHeaders !== undefined ||
+    merged.has('Authorization') ||
+    merged.has('X-FieldNotes-Desktop');
   return {
     ...init,
     credentials: init?.credentials ?? 'same-origin',
@@ -888,7 +901,26 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     getHealth: (opts?: ApiRequestOptions) => getJson<HealthResponse>('/api/health', opts),
     getBootstrap: (opts?: ApiRequestOptions) => getJson<BootstrapResponse>('/api/bootstrap', opts),
     listProjects: (opts?: ApiRequestOptions) => getJson<ListProjectsResponse>('/api/projects', opts),
-    createProject: (req: CreateProjectRequest, opts?: ApiRequestOptions) => sendJson<CreateProjectResponse>('POST', '/api/projects', req, opts),
+    createProject: (req: CreateProjectRequest, opts?: ApiRequestOptions) =>
+      sendJson<CreateProjectResponse>(
+        'POST',
+        '/api/projects',
+        req.workspaceDir !== undefined
+          ? { title: req.title, ...(req.description !== undefined ? { description: req.description } : {}), workspaceDir: req.workspaceDir }
+          : req,
+        opts,
+      ),
+    updateProjectWorkspaceDir: (projectId: string, req: UpdateProjectWorkspaceDirRequest, opts?: ApiRequestOptions) =>
+      sendJson<UpdateProjectWorkspaceDirResponse>('PATCH', `/api/projects/${enc(projectId)}/workspace-dir`, req, opts),
+    syncProjectWorkspaceDir: (projectId: string, opts?: ApiRequestOptions) =>
+      sendJson<SyncProjectWorkspaceDirResponse>('POST', `/api/projects/${enc(projectId)}/workspace-dir/sync`, undefined, opts),
+    scanImportProjectWorkspaceDir: (projectId: string, req?: WorkspaceDirScanImportRequest, opts?: ApiRequestOptions) =>
+      sendJson<WorkspaceDirScanImportResponse>(
+        'POST',
+        `/api/projects/${enc(projectId)}/workspace-dir/scan-import`,
+        req ?? { mode: 'preview' },
+        opts,
+      ),
     seedCase04Project: (opts?: ApiRequestOptions) => sendJson<SeedCase04Response>('POST', '/api/projects/seed-case04', undefined, opts, { Accept: 'application/json' }),
     activateProject: (projectId: string, opts?: ApiRequestOptions) => sendJson<ActivateProjectResponse>('POST', `/api/projects/${enc(projectId)}/activate`, undefined, opts),
     deleteProject: (projectId: string, opts?: ApiRequestOptions) => sendJson<DeleteProjectResponse>('DELETE', `/api/projects/${enc(projectId)}`, undefined, opts),
@@ -988,7 +1020,9 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
 
 const defaultClient = createApiClient();
 export const {
-  getHealth, getBootstrap, listProjects, createProject, seedCase04Project,
+  getHealth, getBootstrap, listProjects, createProject,
+  updateProjectWorkspaceDir, syncProjectWorkspaceDir, scanImportProjectWorkspaceDir,
+  seedCase04Project,
   activateProject, deleteProject, getWorkspace, getProjectExportUrl, fetchProjectExport,
   downloadProjectExport, importProjectBackup, checkDuplicateSource, uploadSourceFile, rebindSourceBlob,
   resliceSource, deleteSource, restoreSource, listTrashedSources, emptySourceTrash,

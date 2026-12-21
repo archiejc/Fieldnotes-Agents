@@ -9,6 +9,7 @@ import { buildPluginInstallGuide, type HostLoginRequest, type SupportedPluginHos
 import { createHostPluginMcpDispatcher } from '../mcp/hostPluginTools';
 import { createHostSetupService, type HostSetupService } from '../mcp/hostSetupService';
 import type { ManageableModelRouter } from '../providers/modelRouter';
+import type { ProjectMirrorService } from '../storage/projectMirror';
 import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 import { resolvePackageAssetPathFrom, resolvePackageRoot } from '../runtimePaths';
 import { isCloudAuthEnabled, resolveAdminUidByEmail, resolvePersonalMcpToken } from '../auth/cloudAuth';
@@ -23,6 +24,7 @@ export interface CreateMcpRouterDeps {
   db: AppDatabase;
   eventBus: WorkspaceEventBus;
   modelRouter?: ManageableModelRouter;
+  projectMirror?: ProjectMirrorService;
   baseDataDir?: string;
   scratchDir?: string;
   homeDir?: string;
@@ -184,6 +186,7 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
     const dispatcher = createHostPluginMcpDispatcher({
       db: deps.db,
       eventBus: deps.eventBus,
+      projectMirror: deps.projectMirror,
       viewerOrigin: serverOriginOf(req),
       ppStructureUrl: envSource.FIELDNOTES_PP_STRUCTURE_URL?.trim() || null,
       authUser: mcpAuthUser,

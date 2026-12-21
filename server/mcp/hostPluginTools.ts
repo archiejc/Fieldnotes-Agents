@@ -13,6 +13,7 @@ import { activateProject, createBlankProject, getActiveProjectId, listProjects, 
 import type { WorkspaceEventBus } from '../events/workspaceBus';
 import { enrichWorkspaceNonSeedSlices, hydrateEnrichedWorkspace } from '../routes/projects';
 import { zodToStrictJsonSchema } from '../skills/types';
+import type { ProjectMirrorService } from '../storage/projectMirror';
 
 export interface HostMcpToolDefinition {
   name: string;
@@ -24,6 +25,7 @@ export interface HostMcpToolDefinition {
 export interface HostMcpDispatcherParams {
   db: AppDatabase;
   eventBus?: WorkspaceEventBus;
+  projectMirror?: ProjectMirrorService;
   viewerOrigin: string;
   ppStructureUrl?: string | null;
   authUser?: { uid: string; email?: string | null } | null;
@@ -328,6 +330,7 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
             }
             await tx.update(schema.projects).set({ activeStage: 'sources', updatedAt: new Date() }).where(eq(schema.projects.id, projectId));
           });
+          await params.projectMirror?.syncSourceBestEffort(projectId, sourceId);
           const ws = await broadcast(projectId, `Added "${args.title.trim()}" (${createdSliceIds.length} slices)`, 'sources');
           return ok({
             projectId, sourceId, sliceIds: createdSliceIds,
@@ -607,6 +610,7 @@ export function createHostPluginMcpDispatcher(params: HostMcpDispatcherParams) {
             title: args.title.trim(), subtitle: args.subtitle?.trim() ?? '', generatedAtVersion: wsBefore.schemaVersion ?? 1,
             groundedNodeCount: graph.nodes.length, groundedEdgeCount: graph.edges.length, sectionsJson: sections, evidenceGapsJson: evidenceGaps, markdownContent,
           });
+          await params.projectMirror?.syncArtifactBestEffort(projectId, artifactId);
           await broadcast(projectId, `Saved ${args.kind} brief v${nextVersion}: "${args.title.trim()}"`, 'studio');
           return ok({ projectId, artifactId, kind: args.kind, versionNo: nextVersion, sectionCount: sections.length, viewerUrl: viewerUrlFor(projectId, 'studio') });
         }

@@ -20,6 +20,7 @@ import type { SkillRegistry } from '../skills/registry';
 import { zodToStrictJsonSchema, type ModelRouterInterface, type SkillExecutionContext } from '../skills/types';
 import { sanitizeResearcherSurfaceText, sanitizeWorkspaceSurface } from '../harness/surfaceSanitizer';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
+import type { ProjectMirrorService } from '../storage/projectMirror';
 import { updateProjectStageAndUi } from '../orchestrator/orchShared';
 
 export interface FieldNotesToolAnnotations {
@@ -41,6 +42,7 @@ export interface SkillToolDispatcherCallbacks {
 }
 export interface CreateToolDispatcherParams {
   db: AppDatabase; blobStorage: BlobStorageAdapter; modelRouter: ModelRouterInterface; skillRegistry: SkillRegistry;
+  projectMirror?: ProjectMirrorService;
   projectId: string; stage?: StageId; userMsgId?: string | null; readOnlyTurn?: boolean; readOnlyReason?: string | null;
   allowSourceDelete?: boolean;
   // Harness calls (including the CLI bridge) may only act on the user's selected target.
@@ -219,7 +221,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
   };
 
   const makeCtx = (skillName: string): SkillExecutionContext => ({
-    db, blobStorage, modelRouter, projectId, stage,
+    db, blobStorage, modelRouter, ...(params.projectMirror ? { projectMirror: params.projectMirror } : {}), projectId, stage,
     emitStep: (label) => callbacks?.onStepProgress?.(label, skillName),
     emitTokenDelta: (delta) => callbacks?.onTokenDelta?.(delta),
   });
@@ -613,6 +615,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       }
       callbacks?.onStepProgress?.(`Moving source "${target.title}" to trash…`, def.skillName);
       const res = await softDeleteSourceInDb(db, projectId, target.id);
+      await params.projectMirror?.removeSourceBestEffort(projectId, res.sourceId);
       const isZh = /[\u4e00-\u9fff]/.test(res.title);
       const summary = isZh
         ? `已将「${res.title}」（${res.sourceId}）移至回收站：隐藏 ${res.sliceCount} 条摘录，${res.orphanNodeCount} 个关联实体节点和 ${res.orphanEdgeCount} 条关系已同步隐藏。`
@@ -719,6 +722,7 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         }
         throw err;
       }
+      await params.projectMirror?.syncSourceBestEffort(projectId, res.sourceId);
       const isZh = /[\u4e00-\u9fff]/.test(res.title);
       const summary = isZh
         ? `已恢复「${res.title}」（${res.sourceId}）：恢复 ${res.sliceCount} 条摘录、${res.restoredNodeCount} 个关联实体节点和 ${res.restoredEdgeCount} 条关系。`

@@ -53,6 +53,29 @@ const updater = Object.freeze({
   },
 });
 
+const projectFolder = Object.freeze({
+  selectDirectory: (options) => {
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' || Array.isArray(options)) {
+        return Promise.reject(new Error('Invalid selectDirectory options.'));
+      }
+      if (options.defaultPath !== undefined && (typeof options.defaultPath !== 'string' || options.defaultPath.includes('\0'))) {
+        return Promise.reject(new Error('Invalid defaultPath argument.'));
+      }
+      if (options.title !== undefined && (typeof options.title !== 'string' || options.title.includes('\0'))) {
+        return Promise.reject(new Error('Invalid title argument.'));
+      }
+    }
+    return ipcRenderer.invoke('fieldnotes:project-folder:select-directory', options ?? {});
+  },
+  openDirectory: (dirPath) => {
+    if (typeof dirPath !== 'string' || !dirPath.trim() || dirPath.includes('\0')) {
+      return Promise.reject(new Error('Invalid directory path argument.'));
+    }
+    return ipcRenderer.invoke('fieldnotes:project-folder:open-directory', dirPath);
+  },
+});
+
 contextBridge.exposeInMainWorld(
   'fieldnotesDesktop',
   Object.freeze({
@@ -67,5 +90,6 @@ contextBridge.exposeInMainWorld(
       return ipcRenderer.invoke('fieldnotes:set-theme-source', mode);
     },
     updater,
+    projectFolder,
   }),
 );

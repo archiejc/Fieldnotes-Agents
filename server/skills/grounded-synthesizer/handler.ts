@@ -641,6 +641,7 @@ export async function runGroundedSynthesizer(rawInput: GroundedSynthesizerInput,
           strippedNodeIds: validation.strippedNodeIds, strippedEdgeIds: validation.strippedEdgeIds,
         },
       });
+      await ctx.projectMirror?.syncArtifactBestEffort(ctx.projectId, artifactId);
       const workspace = sanitizeWorkspaceSurface(await hydrateWorkspaceState(ctx.db, ctx.projectId));
       const hydratedArtifact = sanitizeArtifactSurface(workspace.artifactHistory?.find((a) => a.id === artifactId) ?? workspace.generatedArtifact ?? assembled);
       const pageSummary = sanitizeResearcherSurfaceText(

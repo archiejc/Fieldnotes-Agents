@@ -62,6 +62,7 @@ export interface ProjectUiStateJson {
   agentDrawerOpen?: boolean;
   addSourceModalOpen?: boolean;
   missingBlobSourceIds?: string[];
+  workspaceDirLastSyncedAt?: string | null;
   notice?: string;
   seq?: number;
 }
@@ -126,6 +127,7 @@ export const projects = pgTable(
     ownerUid: text('owner_uid'),
     ownerEmail: text('owner_email'),
     visibility: text('visibility').$type<'private' | 'team'>().default('private').notNull(),
+    workspaceDir: text('workspace_dir'),
     ...createdUpdated(),
   },
   (t) => [

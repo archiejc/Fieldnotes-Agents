@@ -33,11 +33,15 @@ const CLEARED_CURATE_FILTERS = {
   sourceFilterId: null, curateModalityFilter: null, curateContentCategoryFilter: null, curateSignalFilterId: null, activeSliceTheme: 'all' as SliceFocusThemeId, activeThemeSlug: 'all',
 };
 
+import type { ProjectWorkspaceDirStatus } from './apiTypes';
+
 export interface StudioState {
   projectId?: string;
   projectTitle?: string;
   caseDossierTitle?: string;
   isCase04Seed?: boolean;
+  workspaceDir?: string | null;
+  workspaceDirStatus?: ProjectWorkspaceDirStatus;
   stage: StageId;
   sourcesSubPage: SourcesSubPageId;
   highlightedSliceId: string | null;
