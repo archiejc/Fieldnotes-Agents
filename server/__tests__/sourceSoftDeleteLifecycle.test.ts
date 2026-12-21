@@ -604,7 +604,13 @@ describe('Pack A: sourceSoftDeleteLifecycle', () => {
     // Legacy no-blob note with same title/filename but DIFFERENT text (MUST NOT group!)
     await seedSourceWithSlice(db, { projectId: pid, sourceId: 'DUP-NOTE-DIFF', title: 'Field Note', filename: 'note.txt', sliceId: 'DSL-5', text: 'different note body' });
 
+    const legacyHash = async () => (await db.select({ hash: schema.sources.contentSha256 })
+      .from(schema.sources).where(eq(schema.sources.id, 'DUP-BLOB-1')))[0].hash;
+    const readOnly = await findDuplicateSourceGroupsInProject(db, rawBlobs, pid);
+    assert.equal(readOnly.duplicateGroups.find(g => g.sha256 === sha)?.count, 2);
+    assert.equal(await legacyHash(), null, 'Sidekick scans must leave legacy rows untouched');
     const match = await findActiveDuplicateBySha256(db, rawBlobs, pid, sha, { excludeSourceId: 'DUP-BLOB-2' });
+    assert.equal(await legacyHash(), sha, 'upload lookup backfills from original bytes');
     assert.ok(match);
     assert.equal(match.id, 'DUP-BLOB-1');
     assert.equal(match.sliceCount, 1);

@@ -156,23 +156,26 @@ function resetUiRefsForDeletedSources(
   return nextUi;
 }
 
-async function backfillSourceSha256FromBlob(
+async function resolveSourceSha256(
   db: AppDatabase,
   blobStorage: BlobStorageAdapter | null,
   projectId: string,
   row: { id: string; blobKey: string | null; contentSha256: string | null },
+  mode: 'read' | 'backfill',
 ): Promise<string | null> {
   if (row.contentSha256) return row.contentSha256.trim().toLowerCase();
   if (!blobStorage || !row.blobKey) return null;
   try {
     const { buffer } = await blobStorage.readBlobBuffer(projectId, row.blobKey);
     const computed = computeBufferSha256(buffer);
+    if (mode === 'read') return computed;
     await db
       .update(schema.sources)
       .set({ contentSha256: computed })
       .where(and(
         eq(schema.sources.projectId, projectId),
         eq(schema.sources.id, row.id),
+        eq(schema.sources.blobKey, row.blobKey),
         isNull(schema.sources.contentSha256),
       ));
     return computed;
@@ -231,7 +234,7 @@ export async function findActiveDuplicateBySha256(
     // Only backfill from reliable stored blob bytes — never from anchor/slice text.
     for (const row of candidates) {
       if (row.contentSha256 || !row.blobKey) continue;
-      const computed = await backfillSourceSha256FromBlob(db, blobStorage, projectId, row);
+      const computed = await resolveSourceSha256(db, blobStorage, projectId, row, 'backfill');
       if (computed === targetSha) {
         matched = row;
         break;
@@ -282,7 +285,7 @@ export async function findDuplicateSourceGroupsInProject(
   const sliceCounts = await countSlicesBySourceIds(db, projectId, activeRows.map((r) => r.id));
   const shaBySourceId = new Map<string, string>();
   for (const row of activeRows) {
-    const resolved = await backfillSourceSha256FromBlob(db, blobStorage, projectId, row);
+    const resolved = await resolveSourceSha256(db, blobStorage, projectId, row, 'read');
     if (resolved) shaBySourceId.set(row.id, resolved);
   }
 
