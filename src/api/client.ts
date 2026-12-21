@@ -22,9 +22,12 @@ import type {
   SidekickSseEventMap, SidekickSseEventName, SidekickStatePatchPayload,
   SidekickStepPlanPayload, SidekickStepProgressPayload, SidekickStreamRequest,
   SidekickTokenDeltaPayload, SwitchLensRequest, SwitchLensResponse,
+  SyncProjectWorkspaceDirResponse,
   TaskModelSlot, TestProviderRequest, TestProviderResponse,
-  UpdateBindingsRequest, UpdateProjectVisibilityResponse, UploadSourceResponse,
-  UpsertProviderRequest, WorkspaceResponse,
+  UpdateBindingsRequest, UpdateProjectVisibilityResponse,
+  UpdateProjectWorkspaceDirRequest, UpdateProjectWorkspaceDirResponse,
+  UploadSourceResponse, UpsertProviderRequest,
+  WorkspaceDirScanImportRequest, WorkspaceDirScanImportResponse, WorkspaceResponse,
 } from '../domain/apiTypes';
 import type { PluginInstallGuide } from '../../server/mcp/hostConfigs';
 
@@ -888,7 +891,26 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     getHealth: (opts?: ApiRequestOptions) => getJson<HealthResponse>('/api/health', opts),
     getBootstrap: (opts?: ApiRequestOptions) => getJson<BootstrapResponse>('/api/bootstrap', opts),
     listProjects: (opts?: ApiRequestOptions) => getJson<ListProjectsResponse>('/api/projects', opts),
-    createProject: (req: CreateProjectRequest, opts?: ApiRequestOptions) => sendJson<CreateProjectResponse>('POST', '/api/projects', req, opts),
+    createProject: (req: CreateProjectRequest, opts?: ApiRequestOptions) =>
+      sendJson<CreateProjectResponse>(
+        'POST',
+        '/api/projects',
+        req.workspaceDir !== undefined
+          ? { title: req.title, ...(req.description !== undefined ? { description: req.description } : {}), workspaceDir: req.workspaceDir }
+          : req,
+        opts,
+      ),
+    updateProjectWorkspaceDir: (projectId: string, req: UpdateProjectWorkspaceDirRequest, opts?: ApiRequestOptions) =>
+      sendJson<UpdateProjectWorkspaceDirResponse>('PATCH', `/api/projects/${enc(projectId)}/workspace-dir`, req, opts),
+    syncProjectWorkspaceDir: (projectId: string, opts?: ApiRequestOptions) =>
+      sendJson<SyncProjectWorkspaceDirResponse>('POST', `/api/projects/${enc(projectId)}/workspace-dir/sync`, undefined, opts),
+    scanImportProjectWorkspaceDir: (projectId: string, req?: WorkspaceDirScanImportRequest, opts?: ApiRequestOptions) =>
+      sendJson<WorkspaceDirScanImportResponse>(
+        'POST',
+        `/api/projects/${enc(projectId)}/workspace-dir/scan-import`,
+        req ?? { mode: 'preview' },
+        opts,
+      ),
     seedCase04Project: (opts?: ApiRequestOptions) => sendJson<SeedCase04Response>('POST', '/api/projects/seed-case04', undefined, opts, { Accept: 'application/json' }),
     activateProject: (projectId: string, opts?: ApiRequestOptions) => sendJson<ActivateProjectResponse>('POST', `/api/projects/${enc(projectId)}/activate`, undefined, opts),
     deleteProject: (projectId: string, opts?: ApiRequestOptions) => sendJson<DeleteProjectResponse>('DELETE', `/api/projects/${enc(projectId)}`, undefined, opts),
@@ -988,7 +1010,9 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
 
 const defaultClient = createApiClient();
 export const {
-  getHealth, getBootstrap, listProjects, createProject, seedCase04Project,
+  getHealth, getBootstrap, listProjects, createProject,
+  updateProjectWorkspaceDir, syncProjectWorkspaceDir, scanImportProjectWorkspaceDir,
+  seedCase04Project,
   activateProject, deleteProject, getWorkspace, getProjectExportUrl, fetchProjectExport,
   downloadProjectExport, importProjectBackup, checkDuplicateSource, uploadSourceFile, rebindSourceBlob,
   resliceSource, deleteSource, restoreSource, listTrashedSources, emptySourceTrash,

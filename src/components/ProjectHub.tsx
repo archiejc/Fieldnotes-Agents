@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, Plus, Search, Users, X } from 'lucide-react';
+import { AlertTriangle, Folder, FolderInput, FolderOpen, FolderSync, Lock, Plus, Search, Users, X } from 'lucide-react';
 import type { ModelOnboardingStatus, ProjectSummary, ProjectVisibility } from '../domain/apiTypes';
 import { CASE_04_PROJECT_ID, CASE_DOSSIER_TITLE, INITIAL_SLICES, INITIAL_SOURCES, type StageId } from '../domain/data';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
+import { formatShortFolderName, isDesktopProjectFolderAvailable, isWorkspaceDirDisconnected } from '../domain/desktopProjectFolder';
 import { formatEditorialProjectDescription, formatEditorialProjectTitle, useLocale } from '../domain/i18n';
 import { useCloudAuth } from '../auth/CloudAuthContext';
 import { TopBarControls } from './TopBarControls';
@@ -19,8 +20,13 @@ export interface ProjectHubProps {
   modelStatus?: ModelOnboardingStatus | null;
   busy?: boolean;
   defaultCreateModalOpen?: boolean;
+  desktopFolderAvailable?: boolean;
+  onSelectWorkspaceDirectory?: (defaultPath?: string) => Promise<string | null>;
+  onOpenProjectFolder?: (project: ProjectSummary) => void | Promise<void>;
+  onScanImportProjectFolder?: (project: ProjectSummary) => void | Promise<void>;
+  onRelocateProjectFolder?: (project: ProjectSummary) => void | Promise<void>;
   onOpenProject: (projectId: string, stage?: StageId) => void | Promise<void>;
-  onCreateProject: (title: string, description?: string) => void | Promise<boolean | void>;
+  onCreateProject: (title: string, description?: string, workspaceDir?: string | null) => void | Promise<boolean | string | void>;
   onRequestDeleteProject: (projectId: string) => void;
   onExportProject: (projectId: string) => void | Promise<void>;
   onToggleProjectVisibility?: (projectId: string, nextVisibility: ProjectVisibility) => void | Promise<void>;
@@ -120,6 +126,11 @@ export function ProjectHub({
   modelStatus = null,
   busy = false,
   defaultCreateModalOpen = false,
+  desktopFolderAvailable,
+  onSelectWorkspaceDirectory,
+  onOpenProjectFolder,
+  onScanImportProjectFolder,
+  onRelocateProjectFolder,
   onOpenProject,
   onCreateProject,
   onRequestDeleteProject,
@@ -133,16 +144,24 @@ export function ProjectHub({
   const isEn = locale === 'en';
   const cloudAuth = useCloudAuth();
   const isEmpty = projects.length === 0;
+  const folderUiEnabled = desktopFolderAvailable !== undefined
+    ? desktopFolderAvailable && !offline && !cloudAuth.enabled
+    : isDesktopProjectFolderAvailable({ offline, cloudAuthEnabled: cloudAuth.enabled });
 
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<HubSortMode>('recent');
   const [createModalOpen, setCreateModalOpen] = useState(defaultCreateModalOpen);
   const [newTitle, setNewTitle] = useState('');
-  const [createFailed, setCreateFailed] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [newDesc, setNewDesc] = useState('');
+  const [selectedWorkspaceDir, setSelectedWorkspaceDir] = useState<string | null>(null);
+  const [pickingFolder, setPickingFolder] = useState(false);
   const createInputRef = useRef<HTMLInputElement>(null);
-  const L = (en: string, zh: string) => (isEn ? en : zh);
-  const closeModal = () => setCreateModalOpen(false);
+  const closeModal = () => {
+    setCreateModalOpen(false);
+    setCreateError(null);
+    setSelectedWorkspaceDir(null);
+  };
 
   const filteredProjects = useMemo(() => filterHubProjects(projects, searchQuery, sortMode, isEn), [projects, searchQuery, sortMode, isEn]);
 
@@ -161,21 +180,44 @@ export function ProjectHub({
   }, [createModalOpen, busy]);
 
   const openCreateModal = () => {
-    setCreateFailed(false);
+    setCreateError(null);
+    setSelectedWorkspaceDir(null);
     setCreateModalOpen(true);
+  };
+
+  const handlePickWorkspaceDir = async () => {
+    if (!onSelectWorkspaceDirectory || pickingFolder || busy) return;
+    setPickingFolder(true);
+    setCreateError(null);
+    try {
+      const picked = await onSelectWorkspaceDirectory(selectedWorkspaceDir ?? undefined);
+      if (picked) setSelectedWorkspaceDir(picked);
+    } finally {
+      setPickingFolder(false);
+    }
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    setCreateFailed(false);
+    setCreateError(null);
     const title = newTitle.trim() || (isEn ? 'Untitled Research Project' : '未命名研究项目');
-    if (await onCreateProject(title, newDesc.trim() || undefined) === false) {
-      setCreateFailed(true);
+    const result = await onCreateProject(
+      title,
+      newDesc.trim() || undefined,
+      folderUiEnabled ? (selectedWorkspaceDir || undefined) : undefined,
+    );
+    if (result === false) {
+      setCreateError(isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。');
+      return;
+    }
+    if (typeof result === 'string' && result.trim()) {
+      setCreateError(result.trim());
       return;
     }
     setNewTitle('');
     setNewDesc('');
+    setSelectedWorkspaceDir(null);
     closeModal();
   };
 
@@ -294,6 +336,9 @@ export function ProjectHub({
                 const isOwner = !proj.ownerUid || proj.ownerUid === cloudAuth.user?.uid;
                 const isTeam = proj.visibility === 'team';
                 const sampleDate = sample ? `${isEn ? 'Sample project' : '示例项目'} · ${dateLabel}` : dateLabel;
+                const boundDir = folderUiEnabled ? (proj.workspaceDir ?? null) : null;
+                const folderDisconnected = Boolean(boundDir) && isWorkspaceDirDisconnected(proj.workspaceDirStatus);
+                const shortFolder = boundDir ? formatShortFolderName(boundDir) : '';
 
                 return (
                   <article key={proj.id} data-testid={`hub-project-card-${proj.id}`} tabIndex={busy ? -1 : 0} aria-label={isEn ? `Open project ${title}` : `打开项目 ${title}`}
@@ -318,12 +363,58 @@ export function ProjectHub({
                       <div className="fn-hub-card-body">
                         <h2 className="fn-hub-card-title">{title}</h2>
                         {desc ? <p data-testid={`hub-project-desc-${proj.id}`} className="fn-hub-card-desc">{desc}</p> : null}
+                        {boundDir && (
+                          <p data-testid={`hub-project-folder-status-${proj.id}`} title={boundDir}
+                            className={`fn-hub-folder-line ${folderDisconnected ? 'is-disconnected' : ''}`}>
+                            {folderDisconnected
+                              ? <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              : <Folder className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                            <span className="truncate">
+                              {folderDisconnected
+                                ? (isEn ? 'Folder disconnected · Relocate' : '文件夹未连接，可重新定位')
+                                : shortFolder}
+                            </span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
                     <div className="fn-hub-card-foot">
                       {hasContent ? <StatsPair srcCount={proj.sourceCount} sliceCount={proj.sliceCount} isEn={isEn} /> : <span className="fn-hub-empty-stat">{isEn ? 'No sources yet' : '暂无资料'}</span>}
                       <div className="fn-hub-tools">
+                        {folderUiEnabled && boundDir && !folderDisconnected && (
+                          <>
+                            <HubIconBtn testId={`hub-open-folder-${proj.id}`} disabled={busy}
+                              title={isEn ? 'Open folder' : '打开文件夹'} label={isEn ? `Open folder for ${title}` : `打开 ${title} 文件夹`}
+                              onClick={() => void onOpenProjectFolder?.(proj)}>
+                              <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                            </HubIconBtn>
+                            <HubIconBtn testId={`hub-scan-folder-${proj.id}`} disabled={busy}
+                              title={isEn ? 'Scan & import folder' : '扫描并导入文件夹'} label={isEn ? `Scan folder for ${title}` : `扫描导入 ${title} 文件夹`}
+                              onClick={() => void onScanImportProjectFolder?.(proj)}>
+                              <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
+                            </HubIconBtn>
+                            <HubIconBtn testId={`hub-relocate-folder-${proj.id}`} disabled={busy}
+                              title={isEn ? 'Change folder' : '更换文件夹'} label={isEn ? `Change folder for ${title}` : `更换 ${title} 文件夹`}
+                              onClick={() => void onRelocateProjectFolder?.(proj)}>
+                              <FolderSync className="w-3.5 h-3.5" aria-hidden="true" />
+                            </HubIconBtn>
+                          </>
+                        )}
+                        {folderUiEnabled && boundDir && folderDisconnected && (
+                          <HubIconBtn testId={`hub-relocate-folder-${proj.id}`} cls="fn-hub-icon-btn fn-hub-icon-btn--tension" disabled={busy}
+                            title={isEn ? 'Relocate folder' : '重新定位文件夹'} label={isEn ? `Relocate folder for ${title}` : `重新定位 ${title} 文件夹`}
+                            onClick={() => void onRelocateProjectFolder?.(proj)}>
+                            <FolderSync className="w-3.5 h-3.5" aria-hidden="true" />
+                          </HubIconBtn>
+                        )}
+                        {folderUiEnabled && !boundDir && (
+                          <HubIconBtn testId={`hub-relocate-folder-${proj.id}`} disabled={busy}
+                            title={isEn ? 'Link local folder' : '关联本地文件夹'} label={isEn ? `Link local folder for ${title}` : `为 ${title} 关联本地文件夹`}
+                            onClick={() => void onRelocateProjectFolder?.(proj)}>
+                            <Folder className="w-3.5 h-3.5" aria-hidden="true" />
+                          </HubIconBtn>
+                        )}
                         {cloudAuth.enabled && (isOwner && onToggleProjectVisibility ? (
                           <HubIconBtn testId={`hub-visibility-project-${proj.id}`} disabled={busy} title={isTeam ? (isEn ? 'Shared with team (click to make private)' : '团队共享中（点击改为仅自己可见）')
                               : (isEn ? 'Private to you (click to share with team)' : '仅自己可见（点击共享给团队）')}
@@ -376,7 +467,7 @@ export function ProjectHub({
               </button>
             </div>
             <form onSubmit={(e) => void handleCreateSubmit(e)} className="space-y-3.5">
-              {createFailed && <p role="alert" className="text-sm text-[var(--danger-text)]">{isEn ? 'Could not create the project. Please try again.' : '未能创建项目，请重试。'}</p>}
+              {createError && <p role="alert" className="text-sm text-[var(--danger-text)]">{createError}</p>}
               <div className="space-y-1.5">
                 <label htmlFor="hub-create-project-input" className={MODAL_LBL_CLS}>{isEn ? 'Project title' : '项目名称'}</label>
                 <input ref={createInputRef} id="hub-create-project-input" data-testid="hub-create-project-input" type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)}
@@ -387,6 +478,46 @@ export function ProjectHub({
                 <textarea id="hub-create-project-desc" data-testid="hub-create-project-desc" rows={2} value={newDesc} onChange={(e) => setNewDesc(e.target.value)}
                   placeholder={isEn ? 'Brief research question, sources, or field site…' : '简述研究问题、资料范围或田野调查对象…'} className={`py-2 text-[13px] resize-none ${MODAL_FIELD_CLS}`} />
               </div>
+              {folderUiEnabled && (
+                <div data-testid="hub-create-workspace-dir-section" className="space-y-1.5 pt-1">
+                  <span className={MODAL_LBL_CLS}>{isEn ? 'Project folder (optional)' : '本地项目文件夹（可选）'}</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      data-testid="hub-create-workspace-dir-select-btn"
+                      disabled={busy || pickingFolder || !onSelectWorkspaceDirectory}
+                      onClick={() => void handlePickWorkspaceDir()}
+                      className="h-[34px] px-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12.5px] font-medium text-[var(--ink-body)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors disabled:bg-[var(--disabled-bg)] disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                      <span>{isEn ? 'Choose folder' : '选择文件夹'}</span>
+                    </button>
+                    <span
+                      data-testid="hub-create-workspace-dir-path"
+                      title={selectedWorkspaceDir ?? undefined}
+                      className={`flex-1 min-w-0 truncate text-[12.5px] ${selectedWorkspaceDir ? 'text-[var(--ink)]' : 'text-[var(--ink-faint)]'}`}
+                    >
+                      {selectedWorkspaceDir || (isEn ? 'Not linked' : '未关联')}
+                    </span>
+                    {selectedWorkspaceDir && (
+                      <button
+                        type="button"
+                        data-testid="hub-create-workspace-dir-clear-btn"
+                        disabled={busy}
+                        onClick={() => setSelectedWorkspaceDir(null)}
+                        className="h-[30px] px-2 rounded-[6px] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] shrink-0 cursor-pointer transition-colors disabled:text-[var(--disabled-ink)] disabled:cursor-not-allowed"
+                      >
+                        {isEn ? 'Clear' : '清除'}
+                      </button>
+                    )}
+                  </div>
+                  <p data-testid="hub-create-workspace-dir-hint" className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                    {isEn
+                      ? 'Optionally link a local folder to mirror sources and generated reports for easy browsing; core project data stays safely inside FieldNotes.'
+                      : '可选绑定一个本地文件夹，自动同步研究资料与生成的报告，方便在系统文件夹中直接查看；项目核心数据仍安全保存在 FieldNotes 中。'}
+                  </p>
+                </div>
+              )}
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button type="button" data-testid="hub-create-project-cancel" disabled={busy} onClick={() => closeModal()}
                   className={`${MODAL_BTN_BASE} bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] font-medium text-[var(--ink-body)]`}>

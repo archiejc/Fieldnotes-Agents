@@ -4,7 +4,9 @@ import {
   MAX_PROJECT_BACKUP_BYTES, MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES, PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
   type ActivateProjectResponse, type BootstrapResponse, type CreateProjectResponse, type DataSlice, type DeleteProjectResponse,
   type HealthResponse, type ImportProjectMode, type ImportProjectResponse, type ListProjectsResponse, type ProjectExportBundle,
-  type SeedCase04Response, type StudioState, type UpdateProjectVisibilityResponse, type WorkspaceResponse,
+  type ProjectSummary, type SeedCase04Response, type StudioState, type SyncProjectWorkspaceDirResponse,
+  type UpdateProjectVisibilityResponse, type UpdateProjectWorkspaceDirResponse, type WorkspaceDirScanImportResponse,
+  type WorkspaceResponse,
 } from '../../src/domain/apiTypes';
 import { case04TemplateId } from '../../src/domain/case04Ids';
 import type { CloudAuthRequest } from '../auth/cloudAuth';
@@ -17,7 +19,9 @@ import {
 import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
 import type { ManageableModelRouter } from '../providers/modelRouter';
+import { defaultSkillRegistry, type SkillRegistry } from '../skills/registry';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
+import { WorkspaceDirError, type ProjectMirrorService } from '../storage/projectMirror';
 
 export class HttpRequestError extends Error {
   public readonly statusCode: number;
@@ -189,15 +193,32 @@ export interface ProjectsRouterDeps {
   dbCtx: DatabaseContext;
   blobStorage: BlobStorageAdapter;
   modelRouter: ManageableModelRouter;
+  projectMirror?: ProjectMirrorService;
+  skillRegistry?: SkillRegistry;
   env?: Record<string, string | undefined>;
   instanceIdentity?: { instanceId: string; dataDirHash: string; frontendEnabled: boolean };
 }
 
 export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   const router = Router();
-  const { dbCtx, blobStorage, modelRouter } = deps;
+  const { dbCtx, blobStorage, modelRouter, projectMirror } = deps;
+  const skillRegistry = deps.skillRegistry ?? defaultSkillRegistry;
   const db = dbCtx.db;
   const getCloudUser = (req: Request) => (req as CloudAuthRequest).cloudUser ?? null;
+  const isMirrorEnabled = Boolean(projectMirror?.enabled);
+
+  const requireMirror = (): ProjectMirrorService => {
+    if (!projectMirror || !projectMirror.enabled) {
+      throw new HttpRequestError(403, 'WORKSPACE_DIR_UNAVAILABLE', 'Local project folder mirroring is only available in desktop local storage mode.');
+    }
+    return projectMirror;
+  };
+  const attachSummaries = async (summaries: ProjectSummary[]): Promise<ProjectSummary[]> =>
+    isMirrorEnabled && projectMirror ? projectMirror.attachToProjectSummaries(summaries) : summaries;
+  const attachSummary = async (summary: ProjectSummary): Promise<ProjectSummary> =>
+    isMirrorEnabled && projectMirror ? (await projectMirror.attachToProjectSummaries([summary]))[0] ?? summary : summary;
+  const attachWorkspace = async (workspace: StudioState): Promise<StudioState> =>
+    isMirrorEnabled && projectMirror ? projectMirror.attachToWorkspace(workspace) : workspace;
 
   router.get('/health', asyncHandler(async (_req, res) => {
     const [activeProjectId, fastHealth] = await Promise.all([
@@ -210,16 +231,20 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     res.status(200).json({
       ok: true, app: 'fieldnotes', ...(deps.instanceIdentity ?? {}), pid: process.pid,
       storageMode: dbCtx.storageMode, blobMode: blobStorage.mode, activeProjectId,
-      modelConfigured: fastHealth.modelConfigured, parserAccelerator: getParserAcceleratorHealthSummary(deps.env ?? process.env),
+      modelConfigured: fastHealth.modelConfigured,
+      workspaceDirSupported: isMirrorEnabled,
+      parserAccelerator: getParserAcceleratorHealthSummary(deps.env ?? process.env),
     } satisfies HealthResponse);
   }));
 
   router.get('/bootstrap', asyncHandler(async (req, res) => {
     const cloudUser = getCloudUser(req);
     if (cloudUser) {
-      const [projects, modelStatus] = await Promise.all([listProjects(db, cloudUser), modelRouter.getOnboardingStatus()]);
+      const [rawProjects, modelStatus] = await Promise.all([listProjects(db, cloudUser), modelRouter.getOnboardingStatus()]);
+      const projects = await attachSummaries(rawProjects);
       const active = projects.find((p) => p.isActive) ?? projects[0] ?? null;
-      res.status(200).json({ projects, activeProjectId: active?.id ?? null, workspace: active ? await hydrateEnrichedWorkspace(db, active.id) : null, modelStatus } satisfies BootstrapResponse);
+      const workspace = active ? await attachWorkspace(await hydrateEnrichedWorkspace(db, active.id)) : null;
+      res.status(200).json({ projects, activeProjectId: active?.id ?? null, workspace, modelStatus } satisfies BootstrapResponse);
       return;
     }
     const activeProjectId = await resolveOrActivateExistingProjectId(db);
@@ -227,19 +252,21 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       res.status(200).json({ projects: [], activeProjectId: null, workspace: null, modelStatus: await modelRouter.getOnboardingStatus() } satisfies BootstrapResponse);
       return;
     }
-    const [projects, workspace, modelStatus] = await Promise.all([listProjects(db), hydrateEnrichedWorkspace(db, activeProjectId), modelRouter.getOnboardingStatus()]);
+    const [rawProjects, rawWorkspace, modelStatus] = await Promise.all([listProjects(db), hydrateEnrichedWorkspace(db, activeProjectId), modelRouter.getOnboardingStatus()]);
+    const [projects, workspace] = await Promise.all([attachSummaries(rawProjects), attachWorkspace(rawWorkspace)]);
     res.status(200).json({ projects, activeProjectId, workspace, modelStatus } satisfies BootstrapResponse);
   }));
 
   router.get('/projects', asyncHandler(async (req, res) => {
     const cloudUser = getCloudUser(req);
     if (cloudUser) {
-      const projects = await listProjects(db, cloudUser);
+      const projects = await attachSummaries(await listProjects(db, cloudUser));
       res.status(200).json({ projects, activeProjectId: projects.find((p) => p.isActive)?.id ?? projects[0]?.id ?? null } satisfies ListProjectsResponse);
       return;
     }
     const activeProjectId = await resolveOrActivateExistingProjectId(db);
-    res.status(200).json({ projects: activeProjectId ? await listProjects(db) : [], activeProjectId } satisfies ListProjectsResponse);
+    const projects = activeProjectId ? await attachSummaries(await listProjects(db)) : [];
+    res.status(200).json({ projects, activeProjectId } satisfies ListProjectsResponse);
   }));
 
   router.post('/projects/seed-case04', asyncHandler(async (req, res) => {
@@ -249,7 +276,8 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       await db.update(schema.projects).set({ ownerUid: cloudUser.uid, ownerEmail: cloudUser.email, visibility: 'private' }).where(eq(schema.projects.id, CASE_04_PROJECT_ID));
     }
     await activateProject(db, CASE_04_PROJECT_ID);
-    const [projects, workspace] = await Promise.all([listProjects(db, cloudUser), hydrateEnrichedWorkspace(db, CASE_04_PROJECT_ID)]);
+    const [rawProjects, rawWorkspace] = await Promise.all([listProjects(db, cloudUser), hydrateEnrichedWorkspace(db, CASE_04_PROJECT_ID)]);
+    const [projects, workspace] = await Promise.all([attachSummaries(rawProjects), attachWorkspace(rawWorkspace)]);
     const project = projects.find((p) => p.id === CASE_04_PROJECT_ID);
     if (!project) throw new Error('Failed to load Case #04 summary after seeding.');
     res.status(200).json({ seeded: seededRes.seeded, project, activeProjectId: CASE_04_PROJECT_ID, workspace } satisfies SeedCase04Response);
@@ -261,12 +289,29 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     const bodyObj = (req.body ?? {}) as Record<string, unknown>;
     if (bodyObj.title !== undefined && typeof bodyObj.title !== 'string') throw new HttpRequestError(400, 'BAD_REQUEST', 'Project "title" must be a string.');
     if (bodyObj.description !== undefined && bodyObj.description !== null && typeof bodyObj.description !== 'string') throw new HttpRequestError(400, 'BAD_REQUEST', 'Project "description" must be a string.');
+    if (bodyObj.workspaceDir !== undefined && bodyObj.workspaceDir !== null && typeof bodyObj.workspaceDir !== 'string') {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Project "workspaceDir" must be a string or null.');
+    }
+    const rawWorkspaceDir = typeof bodyObj.workspaceDir === 'string' ? bodyObj.workspaceDir.trim() : '';
+    let validatedWorkspaceDir: string | null = null;
+    if (rawWorkspaceDir.length > 0) {
+      const mirror = requireMirror();
+      validatedWorkspaceDir = mirror.validateWorkspaceDirPath(rawWorkspaceDir);
+    }
     const created = await createBlankProject(db, {
       title: typeof bodyObj.title === 'string' ? bodyObj.title : '',
       description: typeof bodyObj.description === 'string' ? bodyObj.description : undefined,
       ownerUid: cloudUser?.uid ?? null, ownerEmail: cloudUser?.email ?? null, visibility: bodyObj.visibility === 'team' ? 'team' : 'private',
+      workspaceDir: validatedWorkspaceDir,
     });
-    res.status(201).json({ project: created.project, workspace: await enrichWorkspaceNonSeedSlices(db, created.workspace) } satisfies CreateProjectResponse);
+    if (validatedWorkspaceDir && projectMirror?.enabled) {
+      await projectMirror.syncProjectBestEffort(created.project.id);
+    }
+    const [project, workspace] = await Promise.all([
+      attachSummary(created.project),
+      attachWorkspace(await enrichWorkspaceNonSeedSlices(db, created.workspace)),
+    ]);
+    res.status(201).json({ project, workspace } satisfies CreateProjectResponse);
   }));
 
   router.post('/projects/import', asyncHandler(async (req, res) => {
@@ -286,22 +331,130 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       if (err instanceof ProjectBundleValidationError) throw new HttpRequestError(400, err.code, err.message, err.fieldPath);
       throw err;
     }
-    const workspace = await enrichWorkspaceNonSeedSlices(db, imported.workspace);
+    const [project, workspace] = await Promise.all([
+      attachSummary(imported.project),
+      attachWorkspace(await enrichWorkspaceNonSeedSlices(db, imported.workspace)),
+    ]);
     const missingBlobSources = imported.missingBlobSources ?? imported.summary.missingBlobSources ?? [];
     res.status(imported.summary.mode === 'overwrite_existing' ? 200 : 201).json({
-      project: imported.project, workspace, summary: { ...imported.summary, missingBlobSources }, missingBlobSources,
+      project, workspace, summary: { ...imported.summary, missingBlobSources }, missingBlobSources,
     } satisfies ImportProjectResponse);
+  }));
+
+  router.patch('/projects/:projectId/workspace-dir', asyncHandler(async (req, res) => {
+    const mirror = requireMirror();
+    const { projectId } = req.params;
+    if (!isPlainObj(req.body)) throw new HttpRequestError(400, 'BAD_REQUEST', 'Request body must be a JSON object.');
+    const rawDir = req.body.workspaceDir;
+    if (rawDir !== null && rawDir !== undefined && typeof rawDir !== 'string') {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "workspaceDir" must be a string or null.');
+    }
+    const [existing] = await db.select().from(schema.projects).where(eq(schema.projects.id, projectId)).limit(1);
+    if (!existing) throw new ProjectNotFoundError(projectId);
+
+    const trimmed = typeof rawDir === 'string' ? rawDir.trim() : '';
+    const nextDir = trimmed.length > 0 ? mirror.validateWorkspaceDirPath(trimmed) : null;
+    await db
+      .update(schema.projects)
+      .set({ workspaceDir: nextDir, updatedAt: new Date() })
+      .where(eq(schema.projects.id, projectId));
+
+    const sync = nextDir ? await mirror.syncProjectBestEffort(projectId) : null;
+    const [rawProjects, rawWorkspace] = await Promise.all([
+      listProjects(db, getCloudUser(req)),
+      hydrateEnrichedWorkspace(db, projectId),
+    ]);
+    const [projects, workspace] = await Promise.all([attachSummaries(rawProjects), attachWorkspace(rawWorkspace)]);
+    const project = projects.find((p) => p.id === projectId);
+    if (!project) throw new ProjectNotFoundError(projectId);
+    const workspaceDirStatus = workspace.workspaceDirStatus ?? mirror.inspectWorkspaceDirStatus(nextDir, sync?.lastSyncedAt ?? existing.uiStateJson?.workspaceDirLastSyncedAt ?? null, projectId);
+    res.status(200).json({
+      project,
+      workspace,
+      workspaceDir: nextDir,
+      workspaceDirStatus,
+      ...(sync ? { sync } : {}),
+    } satisfies UpdateProjectWorkspaceDirResponse);
+  }));
+
+  router.post('/projects/:projectId/workspace-dir/sync', asyncHandler(async (req, res) => {
+    const mirror = requireMirror();
+    const { projectId } = req.params;
+    const syncOut = await mirror.syncProject(projectId);
+    const [rawProjects, rawWorkspace] = await Promise.all([
+      listProjects(db, getCloudUser(req)),
+      hydrateEnrichedWorkspace(db, projectId),
+    ]);
+    const [projects, workspace] = await Promise.all([attachSummaries(rawProjects), attachWorkspace(rawWorkspace)]);
+    const project = projects.find((p) => p.id === projectId);
+    if (!project) throw new ProjectNotFoundError(projectId);
+    res.status(200).json({
+      ok: true,
+      projectId,
+      workspaceDir: syncOut.workspaceDir,
+      workspaceDirStatus: syncOut.workspaceDirStatus,
+      syncedSourcesCount: syncOut.syncedSourcesCount,
+      syncedArtifactsCount: syncOut.syncedArtifactsCount,
+      removedStaleCount: syncOut.removedStaleCount,
+      skippedProtectedCount: syncOut.skippedProtectedCount,
+      lastSyncedAt: syncOut.lastSyncedAt,
+      project,
+      workspace,
+    } satisfies SyncProjectWorkspaceDirResponse);
+  }));
+
+  router.post('/projects/:projectId/workspace-dir/scan-import', asyncHandler(async (req, res) => {
+    const mirror = requireMirror();
+    const { projectId } = req.params;
+    if (req.body !== undefined && req.body !== null && !isPlainObj(req.body)) {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Request body must be a JSON object.');
+    }
+    const bodyObj = (req.body ?? {}) as Record<string, unknown>;
+    const rawMode = bodyObj.mode ?? 'preview';
+    if (rawMode !== 'preview' && rawMode !== 'import') {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "mode" must be "preview" or "import".');
+    }
+    let relativePaths: string[] | undefined;
+    if (bodyObj.relativePaths !== undefined) {
+      if (!Array.isArray(bodyObj.relativePaths) || !bodyObj.relativePaths.every((item) => typeof item === 'string')) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "relativePaths" must be an array of strings.');
+      }
+      relativePaths = bodyObj.relativePaths;
+    }
+    try {
+      const result = await mirror.scanAndImport({
+        projectId,
+        mode: rawMode,
+        relativePaths,
+        modelRouter,
+        skillRegistry,
+      });
+      if (rawMode === 'import') {
+        const [rawProjects, rawWorkspace] = await Promise.all([
+          listProjects(db, getCloudUser(req)),
+          hydrateEnrichedWorkspace(db, projectId),
+        ]);
+        const [projects, workspace] = await Promise.all([attachSummaries(rawProjects), attachWorkspace(rawWorkspace)]);
+        const project = projects.find((p) => p.id === projectId);
+        res.status(200).json({ ...result, ...(project ? { project } : {}), workspace } satisfies WorkspaceDirScanImportResponse);
+        return;
+      }
+      res.status(200).json(result satisfies WorkspaceDirScanImportResponse);
+    } catch (err) {
+      if (err instanceof WorkspaceDirError) throw new HttpRequestError(err.statusCode, err.code, err.message);
+      throw err;
+    }
   }));
 
   router.patch('/projects/:projectId/visibility', asyncHandler(async (req, res) => {
     const nextVis = isPlainObj(req.body) ? req.body.visibility : undefined;
     if (nextVis !== 'private' && nextVis !== 'team') throw new HttpRequestError(400, 'BAD_REQUEST', 'visibility must be "private" or "team".');
-    res.status(200).json({ project: await updateProjectVisibility(db, req.params.projectId, nextVis) } satisfies UpdateProjectVisibilityResponse);
+    res.status(200).json({ project: await attachSummary(await updateProjectVisibility(db, req.params.projectId, nextVis)) } satisfies UpdateProjectVisibilityResponse);
   }));
 
   router.post('/projects/:projectId/activate', asyncHandler(async (req, res) => {
     const activated = await activateProject(db, req.params.projectId);
-    res.status(200).json({ activeProjectId: activated.activeProjectId, workspace: await enrichWorkspaceNonSeedSlices(db, activated.workspace) } satisfies ActivateProjectResponse);
+    res.status(200).json({ activeProjectId: activated.activeProjectId, workspace: await attachWorkspace(await enrichWorkspaceNonSeedSlices(db, activated.workspace)) } satisfies ActivateProjectResponse);
   }));
 
   router.delete('/projects/:projectId', asyncHandler(async (req, res) => {
@@ -310,14 +463,16 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     if (cloudUser) {
       const remaining = await listProjects(db, cloudUser);
       const next = remaining.find((p) => p.isActive) ?? remaining[0] ?? null;
-      res.status(200).json({ ok: true, activeProjectId: next?.id ?? null, workspace: next ? await hydrateEnrichedWorkspace(db, next.id) : null } satisfies DeleteProjectResponse);
+      const workspace = next ? await attachWorkspace(await hydrateEnrichedWorkspace(db, next.id)) : null;
+      res.status(200).json({ ok: true, activeProjectId: next?.id ?? null, workspace } satisfies DeleteProjectResponse);
       return;
     }
-    res.status(200).json({ ok: true, activeProjectId: deleted.activeProjectId, workspace: deleted.workspace ? await enrichWorkspaceNonSeedSlices(db, deleted.workspace) : null } satisfies DeleteProjectResponse);
+    const workspace = deleted.workspace ? await attachWorkspace(await enrichWorkspaceNonSeedSlices(db, deleted.workspace)) : null;
+    res.status(200).json({ ok: true, activeProjectId: deleted.activeProjectId, workspace } satisfies DeleteProjectResponse);
   }));
 
   router.get('/projects/:projectId/workspace', asyncHandler(async (req, res) => {
-    res.status(200).json({ workspace: await hydrateEnrichedWorkspace(db, req.params.projectId) } satisfies WorkspaceResponse);
+    res.status(200).json({ workspace: await attachWorkspace(await hydrateEnrichedWorkspace(db, req.params.projectId)) } satisfies WorkspaceResponse);
   }));
 
   router.get('/projects/:projectId/export', asyncHandler(async (req, res) => {

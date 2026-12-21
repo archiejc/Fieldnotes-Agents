@@ -277,7 +277,7 @@
 .fn-hub-cards-2up { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 
 .fn-hub-float-card, .fn-hub-cobalt-card {
-  width: 100%; text-align: left; border-radius: 8px; height: 204px;
+  width: 100%; text-align: left; border-radius: 8px; min-height: 204px;
   display: flex; flex-direction: column; justify-content: space-between;
   cursor: pointer; font-family: inherit; min-width: 0;
 }
@@ -312,6 +312,8 @@
 .fn-hub-card-body--welcome { margin: 22px 0 16px; }
 .fn-hub-card-title { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.015em; color: var(--ink); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fn-hub-card-desc { margin: 7px 0 0; font-size: 13.5px; color: var(--ink-muted); line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fn-hub-folder-line { margin: 6px 0 0; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; font-size: 12px; line-height: 1.4; color: var(--ink-faint); }
+.fn-hub-folder-line.is-disconnected { color: var(--tension-text); }
 .fn-hub-card-foot { padding-top: 14px; border-top: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .fn-hub-stats { display: inline-flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 1.4; color: var(--ink-muted); min-width: 0; }
 .fn-hub-stats strong { font-size: 13.5px; font-weight: 650; color: var(--ink); }
@@ -326,6 +328,8 @@
   color: var(--ink-faint); cursor: pointer; transition: background-color 140ms ease, color 140ms ease;
 }
 .fn-hub-icon-btn:hover { background-color: var(--subtle); color: var(--ink); }
+.fn-hub-icon-btn--tension { color: var(--tension-text); }
+.fn-hub-icon-btn--tension:hover { background-color: var(--tension-tint); color: var(--tension-text); }
 .fn-hub-icon-btn--danger:hover { background-color: var(--danger-tint); color: var(--danger-text); }
 
 @media (max-width: 1023px) {

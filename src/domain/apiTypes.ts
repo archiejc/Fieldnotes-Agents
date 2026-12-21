@@ -282,11 +282,24 @@ export interface UserGraphOverrideRecord {
 
 export type ProjectVisibility = 'private' | 'team';
 
+export type ProjectWorkspaceDirHealthState = 'unbound' | 'connected' | 'missing' | 'unwritable';
+
+export interface ProjectWorkspaceDirStatus {
+  state: ProjectWorkspaceDirHealthState;
+  path: string | null;
+  accessible: boolean;
+  writable: boolean;
+  lastSyncedAt: string | null;
+  error?: string | null;
+}
+
 export interface ProjectSummary {
   id: string; title: string; description: string; caseDossierTitle: string;
   isCase04Seed: boolean; isActive: boolean; activeStage: StageId;
   sourceCount: number; sliceCount: number; nodeCount: number; edgeCount: number;
   ownerUid?: string | null; ownerEmail?: string | null; visibility?: ProjectVisibility;
+  workspaceDir?: string | null;
+  workspaceDirStatus?: ProjectWorkspaceDirStatus;
   createdAt: string; updatedAt: string;
 }
 
@@ -365,6 +378,7 @@ export interface ProjectExportBundle {
 export interface HealthResponse {
   ok: true; storageMode: 'pglite' | 'postgres'; blobMode: 'local' | 's3';
   activeProjectId: string | null; modelConfigured: boolean;
+  workspaceDirSupported?: boolean;
   app?: 'fieldnotes'; instanceId?: string; pid?: number; dataDirHash?: string; frontendEnabled?: boolean;
   parserAccelerator?: {
     requestedMode: ParserAcceleratorMode; ppStructureConfigured: boolean;
@@ -376,8 +390,76 @@ export interface BootstrapResponse {
   workspace: StudioState | null; modelStatus: ModelOnboardingStatus;
 }
 export interface ListProjectsResponse { projects: ProjectSummary[]; activeProjectId: string | null }
-export interface CreateProjectRequest { title: string; description?: string }
+export interface CreateProjectRequest { title: string; description?: string; workspaceDir?: string | null }
 export interface CreateProjectResponse { project: ProjectSummary; workspace: StudioState }
+
+export interface WorkspaceDirSyncSummary {
+  syncedSourcesCount: number;
+  syncedArtifactsCount: number;
+  removedStaleCount: number;
+  skippedProtectedCount: number;
+  lastSyncedAt: string;
+}
+
+export interface UpdateProjectWorkspaceDirRequest {
+  workspaceDir: string | null;
+}
+
+export interface UpdateProjectWorkspaceDirResponse {
+  project: ProjectSummary;
+  workspace: StudioState;
+  workspaceDir: string | null;
+  workspaceDirStatus: ProjectWorkspaceDirStatus;
+  sync?: WorkspaceDirSyncSummary;
+}
+
+export interface SyncProjectWorkspaceDirResponse extends WorkspaceDirSyncSummary {
+  ok: true;
+  projectId: string;
+  workspaceDir: string;
+  workspaceDirStatus: ProjectWorkspaceDirStatus;
+  project: ProjectSummary;
+  workspace: StudioState;
+}
+
+export type WorkspaceDirScanCandidateStatus = 'new' | 'duplicate' | 'unsupported' | 'too_large' | 'empty';
+
+export interface WorkspaceDirScanCandidate {
+  relativePath: string;
+  filename: string;
+  sizeBytes: number;
+  modality: SourceModality | null;
+  status: WorkspaceDirScanCandidateStatus;
+  sha256?: string;
+  existingSource?: DuplicateSourceInfo;
+  reason?: string;
+}
+
+export interface WorkspaceDirScanImportRequest {
+  mode?: 'preview' | 'import';
+  relativePaths?: string[];
+}
+
+export interface WorkspaceDirScanImportCounts {
+  newCount: number;
+  duplicateCount: number;
+  skippedCount: number;
+  excludedSelfMirrorCount: number;
+}
+
+export interface WorkspaceDirScanImportResponse {
+  mode: 'preview' | 'import';
+  projectId: string;
+  workspaceDir: string;
+  workspaceDirStatus: ProjectWorkspaceDirStatus;
+  candidates: WorkspaceDirScanCandidate[];
+  counts: WorkspaceDirScanImportCounts;
+  imported?: Array<{ relativePath: string; sourceId: string; title: string; sliceCount: number }>;
+  skippedDuplicates?: Array<{ relativePath: string; existingSourceId: string; existingTitle: string }>;
+  failed?: Array<{ relativePath: string; error: string }>;
+  project?: ProjectSummary;
+  workspace?: StudioState;
+}
 export type ImportProjectMode = 'create_new' | 'overwrite_existing';
 export interface ImportProjectRequest {
   bundle: ProjectExportBundle; mode?: ImportProjectMode;

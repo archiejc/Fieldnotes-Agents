@@ -16,6 +16,8 @@ const {
 const {
   buildSecureWebPreferences,
   evaluateDesktopNavigation,
+  isTrustedDesktopIpcSender,
+  validateOpenDirectoryPath,
 } = require('./securityPolicy.cjs');
 const { createDesktopUpdater, normalizeVersionString } = require('./updater.cjs');
 const { resolveMainWindowIconPath } = require('./windowIcon.cjs');
@@ -26,6 +28,92 @@ const VALID_THEME_SOURCES = new Set(['light', 'dark', 'system']);
 const UI_PREFERENCES_FILENAME = 'ui-preferences.json';
 const SHOW_FALLBACK_TIMEOUT_MS = 1500;
 const UPDATER_STATE_CHANGED_CHANNEL = 'fieldnotes:updater:state-changed';
+const PROJECT_FOLDER_SELECT_CHANNEL = 'fieldnotes:project-folder:select-directory';
+const PROJECT_FOLDER_OPEN_CHANNEL = 'fieldnotes:project-folder:open-directory';
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
+
+function createProjectFolderIpcHandlers({
+  dialog: dialogMod,
+  shell: shellMod,
+  fs: fsMod = fs,
+  getMainWindow = () => mainWindow,
+  getAllowedOrigin = () => (backendController ? backendController.getOrigin() : ''),
+} = {}) {
+  return {
+    async selectDirectory(event, options) {
+      if (!isTrustedDesktopIpcSender(event, getAllowedOrigin())) {
+        throw new Error('Untrusted IPC sender origin.');
+      }
+
+      const dialogOpts = {
+        properties: ['openDirectory', 'createDirectory'],
+      };
+
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' || Array.isArray(options)) {
+          throw new Error('Invalid selectDirectory options.');
+        }
+        if (options.defaultPath !== undefined) {
+          if (typeof options.defaultPath !== 'string' || CONTROL_CHAR_RE.test(options.defaultPath)) {
+            throw new Error('Invalid defaultPath argument.');
+          }
+          const trimmedDefaultPath = options.defaultPath.trim();
+          if (trimmedDefaultPath) {
+            dialogOpts.defaultPath = trimmedDefaultPath;
+          }
+        }
+        if (options.title !== undefined) {
+          if (typeof options.title !== 'string' || CONTROL_CHAR_RE.test(options.title)) {
+            throw new Error('Invalid title argument.');
+          }
+          const trimmedTitle = options.title.trim();
+          if (trimmedTitle) {
+            dialogOpts.title = trimmedTitle;
+          }
+        }
+      }
+
+      const parentWin = typeof getMainWindow === 'function' ? getMainWindow() : null;
+      const hasLiveParent =
+        parentWin && !(typeof parentWin.isDestroyed === 'function' && parentWin.isDestroyed());
+      const res = hasLiveParent
+        ? await dialogMod.showOpenDialog(parentWin, dialogOpts)
+        : await dialogMod.showOpenDialog(dialogOpts);
+
+      if (
+        !res ||
+        res.canceled ||
+        !Array.isArray(res.filePaths) ||
+        res.filePaths.length === 0 ||
+        typeof res.filePaths[0] !== 'string' ||
+        !res.filePaths[0]
+      ) {
+        return { canceled: true, path: null };
+      }
+
+      return { canceled: false, path: res.filePaths[0] };
+    },
+
+    async openDirectory(event, dirPath) {
+      if (!isTrustedDesktopIpcSender(event, getAllowedOrigin())) {
+        throw new Error('Untrusted IPC sender origin.');
+      }
+
+      const check = validateOpenDirectoryPath(dirPath, fsMod);
+      if (!check.ok) {
+        return { ok: false, error: check.reason };
+      }
+
+      const errStr = await shellMod.openPath(check.normalizedPath);
+      if (typeof errStr === 'string' && errStr.trim().length > 0) {
+        return { ok: false, error: errStr.trim() };
+      }
+
+      return { ok: true };
+    },
+  };
+}
 
 let mainWindow = null;
 let backendController = null;
@@ -670,6 +758,22 @@ if (gotLock) {
     return getOrCreateUpdaterController().openReleasePage(url);
   });
 
+  const projectFolderIpcHandlers = createProjectFolderIpcHandlers({
+    dialog,
+    shell,
+    fs,
+    getMainWindow: () => mainWindow,
+    getAllowedOrigin: () => (backendController ? backendController.getOrigin() : ''),
+  });
+
+  ipcMain.handle(PROJECT_FOLDER_SELECT_CHANNEL, (event, options) => {
+    return projectFolderIpcHandlers.selectDirectory(event, options);
+  });
+
+  ipcMain.handle(PROJECT_FOLDER_OPEN_CHANNEL, (event, dirPath) => {
+    return projectFolderIpcHandlers.openDirectory(event, dirPath);
+  });
+
   nativeTheme.on('updated', () => {
     applyMainWindowBackground();
   });
@@ -719,6 +823,8 @@ module.exports = {
   UI_PREFERENCES_FILENAME,
   SHOW_FALLBACK_TIMEOUT_MS,
   UPDATER_STATE_CHANGED_CHANNEL,
+  PROJECT_FOLDER_SELECT_CHANNEL,
+  PROJECT_FOLDER_OPEN_CHANNEL,
   normalizeThemeMode,
   normalizeDismissedVersion,
   getUiPreferencesPath,
@@ -735,5 +841,6 @@ module.exports = {
   handleMenuCheckForUpdates,
   stopBackendBeforeQuit,
   getOrCreateUpdaterController,
+  createProjectFolderIpcHandlers,
   createMainWindow,
 };

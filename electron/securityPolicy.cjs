@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
 
@@ -226,6 +229,92 @@ function validateReleasePageUrl(rawUrl) {
   return { ok: true, normalizedUrl: parsed.href, reason: null };
 }
 
+/**
+ * Validates that a candidate directory path for OS file-manager reveal/open:
+ * - Is a non-empty string with zero NUL or ASCII control characters
+ * - Is an absolute path
+ * - Exists on disk and resolves to an existing directory (following valid symlinks,
+ *   rejecting missing paths, regular files, and broken symlinks)
+ */
+function validateOpenDirectoryPath(dirPath, fsMod = fs) {
+  if (typeof dirPath !== 'string') {
+    return {
+      ok: false,
+      normalizedPath: null,
+      reason: 'Directory path must be a string.',
+    };
+  }
+  if (CONTROL_CHAR_RE.test(dirPath)) {
+    return {
+      ok: false,
+      normalizedPath: null,
+      reason: 'Directory path must not contain control characters.',
+    };
+  }
+  const trimmed = dirPath.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      normalizedPath: null,
+      reason: 'Directory path must not be empty.',
+    };
+  }
+  if (!path.isAbsolute(trimmed)) {
+    return {
+      ok: false,
+      normalizedPath: null,
+      reason: 'Directory path must be absolute.',
+    };
+  }
+
+  let realPath;
+  try {
+    realPath = fsMod.realpathSync(trimmed);
+  } catch {
+    return {
+      ok: false,
+      normalizedPath: null,
+      reason: 'Directory does not exist or cannot be accessed.',
+    };
+  }
+
+  let stat;
+  try {
+    stat = fsMod.statSync(realPath);
+  } catch {
+    return {
+      ok: false,
+      normalizedPath: null,
+      reason: 'Directory does not exist or cannot be accessed.',
+    };
+  }
+
+  if (!stat || typeof stat.isDirectory !== 'function' || !stat.isDirectory()) {
+    return {
+      ok: false,
+      normalizedPath: null,
+      reason: 'Target path is not a directory.',
+    };
+  }
+
+  return { ok: true, normalizedPath: realPath, reason: null };
+}
+
+/**
+ * Verifies that an Electron IPC event originated from the trusted local loopback
+ * FieldNotes renderer origin.
+ */
+function isTrustedDesktopIpcSender(event, allowedOrigin) {
+  const senderUrl =
+    event?.senderFrame?.url ||
+    (typeof event?.sender?.getURL === 'function' ? event.sender.getURL() : '') ||
+    '';
+  if (typeof senderUrl !== 'string' || !senderUrl) {
+    return false;
+  }
+  return evaluateDesktopNavigation(senderUrl, allowedOrigin).action === 'allow';
+}
+
 function buildSecureWebPreferences(preloadPath) {
   return {
     preload: preloadPath,
@@ -245,5 +334,7 @@ module.exports = {
   buildSecureWebPreferences,
   evaluateDesktopNavigation,
   isStrictLoopbackHost,
+  isTrustedDesktopIpcSender,
+  validateOpenDirectoryPath,
   validateReleasePageUrl,
 };

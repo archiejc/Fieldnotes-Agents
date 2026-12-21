@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, BookOpen, Check, ChevronDown, Download, FolderOpen, FolderSync, LayoutGrid, Network, PanelRightClose, PanelRightOpen, Plus, Shapes, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, BookOpen, Check, ChevronDown, Download, Folder, FolderInput, FolderOpen, FolderSync, LayoutGrid, Network, PanelRightClose, PanelRightOpen, Plus, Shapes, Trash2, Unlink } from 'lucide-react';
 import { CASE_04_PROJECT_ID, CASE_DOSSIER_TITLE, type StageId } from '../domain/data';
-import type { ModelOnboardingStatus, ProjectSummary } from '../domain/apiTypes';
+import type { ModelOnboardingStatus, ProjectSummary, ProjectWorkspaceDirStatus } from '../domain/apiTypes';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
+import { formatShortFolderName, isWorkspaceDirDisconnected } from '../domain/desktopProjectFolder';
 import { formatEditorialProjectTitle, getStagesForLocale, useLocale } from '../domain/i18n';
 import { resolveActiveConversationEngine } from '../domain/aiReadiness';
 import { TopBarControls } from './TopBarControls';
@@ -23,10 +24,17 @@ export interface TopNavProps {
   activeProjectTitle?: string;
   projectBusy?: boolean;
   onSelectProject?: (projectId: string) => void | Promise<boolean | void>;
-  onCreateProject?: (title: string, description?: string) => void | Promise<boolean | void>;
+  onCreateProject?: (title: string, description?: string, workspaceDir?: string | null) => void | Promise<boolean | string | void>;
   onExportProject?: (projectId: string) => void | Promise<void>;
   onExportReport?: () => void;
   onDeleteProject?: (projectId: string) => void | Promise<void>;
+  desktopFolderAvailable?: boolean;
+  activeWorkspaceDir?: string | null;
+  activeWorkspaceDirStatus?: ProjectWorkspaceDirStatus;
+  onOpenActiveProjectFolder?: () => void | Promise<void>;
+  onScanImportActiveProjectFolder?: () => void | Promise<void>;
+  onRelocateActiveProjectFolder?: () => void | Promise<void>;
+  onUnbindActiveProjectFolder?: () => void | Promise<void>;
   defaultProjectMenuOpen?: boolean;
   sidekickDockOpen?: boolean;
   onToggleSidekickDock?: () => void;
@@ -63,7 +71,11 @@ export function TopNav({
   stage, onSelectStage, onOpenAddSource, offline = false, modelConfigured = true, modelStatus,
   onOpenModelSetup, onOpenPluginConnect, driveConnected = false, onOpenGoogleDrive, projects,
   activeProjectId, activeProjectTitle, projectBusy = false, onSelectProject, onCreateProject,
-  onExportProject, onExportReport, onDeleteProject, defaultProjectMenuOpen = false,
+  onExportProject, onExportReport, onDeleteProject,
+  desktopFolderAvailable = false, activeWorkspaceDir, activeWorkspaceDirStatus,
+  onOpenActiveProjectFolder, onScanImportActiveProjectFolder,
+  onRelocateActiveProjectFolder, onUnbindActiveProjectFolder,
+  defaultProjectMenuOpen = false,
   sidekickDockOpen = true, onToggleSidekickDock, onReturnToCover, onReturnToHub,
 }: TopNavProps) {
   const { locale, toggleLocale } = useLocale();
@@ -79,6 +91,10 @@ export function TopNav({
 
   const resolvedProjectId = activeProjectId ?? projects?.find((p) => p.isActive)?.id ?? projects?.[0]?.id ?? CASE_04_PROJECT_ID;
   const activeSummary = projects?.find((p) => p.id === resolvedProjectId) ?? null;
+  const resolvedWorkspaceDir = activeWorkspaceDir !== undefined ? activeWorkspaceDir : (activeSummary?.workspaceDir ?? null);
+  const resolvedWorkspaceDirStatus = activeWorkspaceDirStatus ?? activeSummary?.workspaceDirStatus;
+  const activeFolderDisconnected = Boolean(resolvedWorkspaceDir) && isWorkspaceDirDisconnected(resolvedWorkspaceDirStatus);
+  const resolvedFolderName = formatShortFolderName(resolvedWorkspaceDir);
   const resolvedProjectTitle = formatEditorialProjectTitle(
     activeProjectTitle ?? activeSummary?.title ?? t(CASE_DOSSIER_TITLE, CASE_04_EN_PROJECT_TITLE),
     isEn, resolvedProjectId === CASE_04_PROJECT_ID,);
@@ -121,7 +137,8 @@ export function TopNav({
     e.preventDefault();
     const trimmed = newTitle.trim();
     if (!trimmed || projectBusy) return;
-    if ((await onCreateProject?.(trimmed)) === false) return setCreateFailed(true);
+    const res = await onCreateProject?.(trimmed);
+    if (res === false || (typeof res === 'string' && res.trim().length > 0)) return setCreateFailed(true);
     setCreateFailed(false);
     setNewTitle('');
     setMenuOpen(false);
@@ -250,6 +267,96 @@ export function TopNav({
                       </div>);
                   })}
                 </div>
+
+                {desktopFolderAvailable && (
+                  <section
+                    data-testid="project-folder-section"
+                    aria-label={t('本地项目文件夹', 'Local project folder')}
+                    className="pt-2 border-t border-[var(--border-subtle)] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-[11.5px] font-medium text-[var(--ink-secondary)] shrink-0">
+                        {t('本地文件夹', 'Project folder')}
+                      </span>
+                      {resolvedWorkspaceDir && (
+                        <span
+                          title={resolvedWorkspaceDir}
+                          className={`text-[11.5px] truncate ${activeFolderDisconnected ? 'text-[var(--tension-text)] font-medium' : 'text-[var(--ink)]'}`}
+                        >
+                          {resolvedFolderName}
+                        </span>
+                      )}
+                    </div>
+
+                    {resolvedWorkspaceDir ? (
+                      <>
+                        {activeFolderDisconnected && (
+                          <div className="rounded-[6px] bg-[var(--tension-tint)] border border-[var(--tension)] px-2.5 py-2 flex items-start gap-1.5 text-[11.5px] leading-snug text-[var(--tension-text)]">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>
+                              {t(
+                                '文件夹未连接，项目编辑与分析不受影响',
+                                'Folder disconnected — project work is unaffected',
+                              )}
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {!activeFolderDisconnected && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="project-folder-open-btn"
+                                onClick={() => closeAnd(() => void onOpenActiveProjectFolder?.())}
+                                className={MENU_UTIL_BTN}
+                              >
+                                <FolderOpen className="w-3 h-3 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                                <span>{t('打开文件夹', 'Open folder')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="project-folder-scan-btn"
+                                onClick={() => closeAnd(() => void onScanImportActiveProjectFolder?.())}
+                                className={MENU_UTIL_BTN}
+                              >
+                                <FolderInput className="w-3 h-3 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                                <span>{t('扫描导入', 'Scan & import')}</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="project-folder-relocate-btn"
+                            onClick={() => closeAnd(() => void onRelocateActiveProjectFolder?.())}
+                            className={MENU_UTIL_BTN}
+                          >
+                            <FolderSync className={`w-3 h-3 shrink-0 ${activeFolderDisconnected ? 'text-[var(--tension-text)]' : 'text-[var(--ink-secondary)]'}`} aria-hidden="true" />
+                            <span>{activeFolderDisconnected ? t('重新定位', 'Relocate folder') : t('更换位置', 'Change folder')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="project-folder-unbind-btn"
+                            onClick={() => closeAnd(() => void onUnbindActiveProjectFolder?.())}
+                            className={MENU_UTIL_BTN}
+                          >
+                            <Unlink className="w-3 h-3 text-[var(--ink-secondary)] shrink-0" aria-hidden="true" />
+                            <span>{t('解除关联', 'Unlink')}</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="project-folder-relocate-btn"
+                        onClick={() => closeAnd(() => void onRelocateActiveProjectFolder?.())}
+                        className={MENU_UTIL_BTN}
+                      >
+                        <Folder className="w-3 h-3 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                        <span>{t('关联本地文件夹', 'Link local folder')}</span>
+                      </button>
+                    )}
+                  </section>
+                )}
 
                 <form onSubmit={(e) => void handleCreateProjectSubmit(e)} className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-1.5">
                   <input type="text" value={newTitle} onChange={(e) => setNewTitle(e.target.value)}

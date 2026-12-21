@@ -14,6 +14,7 @@ import {
 } from '../../src/domain/apiTypes';
 import type { AppDatabase } from '../db/client';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
+import type { ProjectMirrorService } from '../storage/projectMirror';
 
 export { ALL_TASK_MODEL_SLOTS };
 export type { CodexCliStatus, ModelOnboardingStatus, ProviderKind, TaskModelSlot };
@@ -72,6 +73,7 @@ export interface SkillExecutionContext {
   blobStorage: BlobStorageAdapter;
   modelRouter: ModelRouterInterface;
   modalityParser?: ModalityParserAdapter;
+  projectMirror?: ProjectMirrorService;
   projectId: string;
   stage?: StageId;
   signal?: AbortSignal;
