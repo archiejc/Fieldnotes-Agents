@@ -12,7 +12,7 @@ import {
   type OntologyLensId, type PageUpdateNotice, type SliceFocusThemeId,
   type SourceModality, type StageId,
 } from './domain/data';
-import type { ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot } from './domain/apiTypes';
+import type { ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem } from './domain/apiTypes';
 import {
   addCustomNoteSource, addPresetSource, applyCurateFilters, applyOntologyLens,
   applySliceFocusCluster, approveAllHighStakesLeads, approveGraphLead,
@@ -22,18 +22,20 @@ import {
   type CurateFilterPatch, type EvidenceGapAction, type StudioState,
 } from './domain/workspace';
 import {
-  activateProject, buildKnowledgeGraph, createProject, createSourceNote, deleteProject,
-  downloadProjectExport, fetchProjectExport, getBootstrap, getMcpInstallGuide,
-  importProjectBackup, ingestSourcePreset, isModelNotConfiguredError, listProjects,
-  patchCuration, rebindSourceBlob, resliceSource, seedCase04Project, streamSidekick,
-  switchOntologyLens, triggerBrowserDownload, updateProjectVisibility, uploadSourceFile,
+  ApiHttpError, activateProject, buildKnowledgeGraph, createProject, createSourceNote,
+  deleteProject, deleteSource, downloadProjectExport, emptySourceTrash, fetchProjectExport,
+  getBootstrap, getMcpInstallGuide, importProjectBackup, ingestSourcePreset,
+  isDuplicateSourceError, isModelNotConfiguredError, listProjects, listTrashedSources,
+  patchCuration, rebindSourceBlob, resliceSource, restoreSource, seedCase04Project,
+  streamSidekick, switchOntologyLens, triggerBrowserDownload, updateProjectVisibility,
+  uploadSourceFile,
 } from './api/client';
 import type { PluginInstallGuide, SupportedPluginHostId } from '../server/mcp/hostConfigs';
 import { TopNav } from './components/TopNav';
 import { ProjectHub } from './components/ProjectHub';
 import { DeleteProjectConfirmModal } from './components/DeleteProjectConfirmModal';
 import { EvidenceLocker } from './components/EvidenceLocker';
-import { SourcesStage } from './components/SourcesStage';
+import { SourcesStage, type UndoDeleteBannerInfo } from './components/SourcesStage';
 import { OntologyStage } from './components/OntologyStage';
 import { GraphStudioStage, type GraphFocusRequest } from './components/GraphStudioStage';
 import { SynthesisReportWorkbench } from './components/SynthesisReportWorkbench';
@@ -378,6 +380,11 @@ export default function App() {
   const [rebindingSourceId, setRebindingSourceId] = useState<string | null>(null);
   const [rebindError, setRebindError] = useState<string | null>(null);
   const [reslicingSourceId, setReslicingSourceId] = useState<string | null>(null);
+  const [trashedSources, setTrashedSources] = useState<TrashedSourceItem[]>([]);
+  const [deletingSourceId, setDeletingSourceId] = useState<string | null>(null);
+  const [restoringSourceId, setRestoringSourceId] = useState<string | null>(null);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
+  const [undoDeleteBanner, setUndoDeleteBanner] = useState<UndoDeleteBannerInfo | null>(null);
   const [buildingGraph, setBuildingGraph] = useState(false);
   const [buildGraphError, setBuildGraphError] = useState<string | null>(null);
   const [buildGraphNotice, setBuildGraphNotice] = useState<string | null>(null);
@@ -451,6 +458,11 @@ export default function App() {
       setRestoredMissingBlobInfo(null);
       setDismissedMissingBlobBannerKey(null);
       setPendingDroppedFiles(null);
+      setTrashedSources([]);
+      setDeletingSourceId(null);
+      setRestoringSourceId(null);
+      setEmptyingTrash(false);
+      setUndoDeleteBanner(null);
       restoredKnownSourceIdsRef.current = new Set();
     }
     activeProjectIdRef.current = nextProjectId;
@@ -461,6 +473,15 @@ export default function App() {
     reqEpoch !== projectEpochRef.current ||
     activeProjectIdRef.current !== reqProjectId ||
     Boolean(resWs?.projectId && resWs.projectId !== reqProjectId);
+
+  const refreshTrashedSources = (reqProjectId: string, reqEpoch = projectEpochRef.current) => {
+    if (!backendConnected || !reqProjectId) return;
+    void listTrashedSources(reqProjectId)
+      .then((res) => {
+        if (!isStale(reqEpoch, reqProjectId)) setTrashedSources(res.sources ?? []);
+      })
+      .catch(() => {});
+  };
 
   const navigateToHub = (clearProjects = false) => {
     if (clearProjects) {
@@ -697,6 +718,11 @@ export default function App() {
   useEffect(() => initDriveAuth(() => setDriveConnected(true), () => setDriveConnected(false)), []);
 
   useEffect(() => {
+    if (!backendConnected || !activeProjectId) return;
+    refreshTrashedSources(activeProjectId, projectEpochRef.current);
+  }, [backendConnected, activeProjectId]);
+
+  useEffect(() => {
     if (!backendConnected || !activeProjectId || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
     const es = new EventSource(`/api/projects/${encodeURIComponent(activeProjectId)}/events`);
     const handleSync = (ev: MessageEvent<string>) => {
@@ -908,6 +934,7 @@ export default function App() {
             setState((prev) => {
               const m = mergeWorkspacePreservingUi(prev, p.workspace, patchedStage);
               syncSummaryFromWorkspace(m);
+              if (m.sources.length !== prev.sources.length) refreshTrashedSources(reqProjectId, reqEpoch);
               return m;
             });
             syncWorkbenchUrl(reqProjectId, patchedStage);
@@ -935,6 +962,7 @@ export default function App() {
               syncSummaryFromWorkspace(m);
               return m;
             });
+            refreshTrashedSources(reqProjectId, reqEpoch);
             syncWorkbenchUrl(reqProjectId, finalStage);
           },
           onError: (p) => {
@@ -1213,7 +1241,10 @@ export default function App() {
       res = await call(reqProjectId);
     } catch (err) {
       if (isStale(reqEpoch, reqProjectId)) return false;
-      if (opts?.autoSetup !== false && isModelNotConfiguredError(err)) handleRequireModelSetup({ requiredSlot: err.requiredSlot, message: err.message, modelStatus: err.modelStatus });
+      const isAbort = (err as { name?: string } | null)?.name === 'AbortError';
+      if (!isAbort && !isDuplicateSourceError(err) && opts?.autoSetup !== false && isModelNotConfiguredError(err)) {
+        handleRequireModelSetup({ requiredSlot: err.requiredSlot, message: err.message, modelStatus: err.modelStatus });
+      }
       opts?.onError?.(err);
       if (opts?.rethrow) throw err;
       return false;
@@ -1224,13 +1255,163 @@ export default function App() {
     return true;
   };
 
-  const handleUploadSourceFile = async (file: File, customTitle?: string, options?: { keepModalOpen?: boolean }) => {
+  const handleUploadSourceFile = async (
+    file: File,
+    customTitle?: string,
+    options?: { keepModalOpen?: boolean; signal?: AbortSignal; duplicatePolicy?: 'replace' | 'keep_both' },
+  ) => {
     if (!backendConnected) throw new Error(L('File import requires the local service. Paste a note to work offline.', '文件导入需要连接本地服务。离线时可改用粘贴笔记。'));
     await applyServerSourceUpdate(
-      (pid) => uploadSourceFile(pid, file, customTitle),
+      (pid) => uploadSourceFile(pid, file, customTitle, { signal: options?.signal, duplicatePolicy: options?.duplicatePolicy }),
       true,
       (res) => L(`Extracted "${res.source.title}" into ${res.slices.length} excerpts`, `已从「${res.source.title}」提取 ${res.slices.length} 条摘录`),
       { rethrow: true, autoSetup: false, keepModalOpen: options?.keepModalOpen },);
+  };
+
+  const handleDeleteSource = async (sourceId: string) => {
+    const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId || deletingSourceId) return;
+    const reqEpoch = projectEpochRef.current;
+    setDeletingSourceId(sourceId);
+    setProjectError(null);
+    try {
+      const res = await deleteSource(reqProjectId, sourceId);
+      if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
+      curationReqSeqRef.current += 1;
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      syncSummaryFromWorkspace(res.workspace);
+      setUndoDeleteBanner({
+        sourceId: res.sourceId,
+        title: res.title,
+        sliceCount: res.sliceCount,
+        orphanNodeCount: res.orphanNodeCount,
+        orphanEdgeCount: res.orphanEdgeCount,
+      });
+      refreshTrashedSources(reqProjectId, reqEpoch);
+      showRecentPageUpdate({
+        stage: 'sources',
+        summary: L(
+          `Moved "${res.title}" (${res.sliceCount} excerpts) to Trash`,
+          `已将「${res.title}」（${res.sliceCount} 条摘录）移入回收站`,
+        ),
+      });
+    } catch (err) {
+      if (!isStale(reqEpoch, reqProjectId)) {
+        setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not delete the source.', '删除资料失败。'));
+      }
+    } finally {
+      if (projectEpochRef.current === reqEpoch) setDeletingSourceId((curr) => (curr === sourceId ? null : curr));
+    }
+  };
+
+  const handlePermanentDeleteSource = async (sourceId: string) => {
+    const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId || deletingSourceId) return;
+    const reqEpoch = projectEpochRef.current;
+    setDeletingSourceId(sourceId);
+    setProjectError(null);
+    try {
+      const res = await deleteSource(reqProjectId, sourceId, { permanent: true });
+      if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
+      curationReqSeqRef.current += 1;
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      syncSummaryFromWorkspace(res.workspace);
+      setUndoDeleteBanner((curr) => (curr?.sourceId === sourceId ? null : curr));
+      refreshTrashedSources(reqProjectId, reqEpoch);
+      showRecentPageUpdate({
+        stage: 'sources',
+        summary: L(`Permanently deleted "${res.title}"`, `已永久删除「${res.title}」`),
+      });
+    } catch (err) {
+      if (!isStale(reqEpoch, reqProjectId)) {
+        setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not permanently delete the source.', '永久删除资料失败。'));
+      }
+    } finally {
+      if (projectEpochRef.current === reqEpoch) setDeletingSourceId((curr) => (curr === sourceId ? null : curr));
+    }
+  };
+
+  const handleRestoreSource = async (sourceId: string) => {
+    const exactId = sourceId.trim();
+    const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId || !exactId || restoringSourceId) {
+      if (!exactId) {
+        showRecentPageUpdate({
+          stage: stageRef.current,
+          summary: L('No source ID was specified for restore.', '未指定要恢复的资料 ID。'),
+        });
+      }
+      return;
+    }
+    const reqEpoch = projectEpochRef.current;
+    setRestoringSourceId(exactId);
+    setProjectError(null);
+    try {
+      const res = await restoreSource(reqProjectId, exactId);
+      if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
+      curationReqSeqRef.current += 1;
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      syncSummaryFromWorkspace(res.workspace);
+      setUndoDeleteBanner((curr) => (curr?.sourceId === exactId ? null : curr));
+      refreshTrashedSources(reqProjectId, reqEpoch);
+      showRecentPageUpdate({
+        stage: stageRef.current,
+        summary: L(
+          `Restored "${res.title}" (${res.sliceCount} excerpts)`,
+          `已恢复「${res.title}」（${res.sliceCount} 条摘录）`,
+        ),
+      });
+    } catch (err) {
+      if (!isStale(reqEpoch, reqProjectId)) {
+        const status = err instanceof ApiHttpError ? err.status : undefined;
+        if (status === 404 || status === 409) {
+          refreshTrashedSources(reqProjectId, reqEpoch);
+          setUndoDeleteBanner((curr) => (curr?.sourceId === exactId ? null : curr));
+          showRecentPageUpdate({
+            stage: stageRef.current,
+            summary: status === 409
+              ? L('This source is already active.', '该资料已在工作区中，无需重复恢复。')
+              : L('This source can no longer be restored because it was permanently removed or expired.', '该资料已被永久删除或已过期，无法恢复。'),
+          });
+        } else {
+          setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not restore the source.', '恢复资料失败。'));
+        }
+      }
+    } finally {
+      if (projectEpochRef.current === reqEpoch) setRestoringSourceId((curr) => (curr === exactId ? null : curr));
+    }
+  };
+
+  const handleEmptyTrash = async () => {
+    const reqProjectId = activeProjectIdRef.current;
+    if (!backendConnected || !reqProjectId || emptyingTrash) return;
+    const reqEpoch = projectEpochRef.current;
+    setEmptyingTrash(true);
+    setProjectError(null);
+    try {
+      const res = await emptySourceTrash(reqProjectId);
+      if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
+      curationReqSeqRef.current += 1;
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      syncSummaryFromWorkspace(res.workspace);
+      const removedSet = new Set(res.deletedSourceIds);
+      setUndoDeleteBanner((curr) => (curr && removedSet.has(curr.sourceId) ? null : curr));
+      setTrashedSources([]);
+      refreshTrashedSources(reqProjectId, reqEpoch);
+      showRecentPageUpdate({
+        stage: 'sources',
+        summary: L(
+          `Emptied Trash (${res.deletedCount} source${res.deletedCount === 1 ? '' : 's'} removed)`,
+          `已清空回收站（共永久删除 ${res.deletedCount} 份资料）`,
+        ),
+      });
+    } catch (err) {
+      if (!isStale(reqEpoch, reqProjectId)) {
+        setProjectError(err instanceof Error && err.message.trim() ? err.message : L('Could not empty Trash.', '清空回收站失败。'));
+      }
+    } finally {
+      if (projectEpochRef.current === reqEpoch) setEmptyingTrash(false);
+    }
   };
 
   const handleDropFilesOnSourcesStage = (files: File[]) => {
@@ -1481,6 +1662,10 @@ export default function App() {
     }
     if (act.actionType === 'open_add_source') {
       setState((prev) => (act.payload === 'modal' ? { ...prev, addSourceModalOpen: true } : addPresetSource(prev, act.payload, { stayOnStage: true })));
+      return;
+    }
+    if (act.actionType === 'restore_source') {
+      void handleRestoreSource(act.payload);
     }
   };
 
@@ -1548,7 +1733,13 @@ export default function App() {
           {displayState.stage === 'sources' ? (
             <div className="w-full min-w-0 px-0 py-0 lg:min-h-0 lg:flex-1 lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-stretch gap-0">
               <EvidenceLocker sources={displayState.sources} slices={displayState.slices} sourceFilterId={displayState.sourceFilterId} collapsed={displayState.sourcesSidebarCollapsed}
-                reslicingSourceId={reslicingSourceId} onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+                reslicingSourceId={reslicingSourceId} trashedSources={trashedSources}
+                deletingSourceId={deletingSourceId} restoringSourceId={restoringSourceId} emptyingTrash={emptyingTrash}
+                onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+                onDeleteSource={(sourceId) => void handleDeleteSource(sourceId)}
+                onRestoreSource={(sourceId) => void handleRestoreSource(sourceId)}
+                onPermanentDeleteSource={(sourceId) => void handlePermanentDeleteSource(sourceId)}
+                onEmptyTrash={() => void handleEmptyTrash()}
                 onSelectSourceFilter={(sourceId) => handleUpdateFilters({ sourceFilterId: sourceId })}
                 onToggleCollapsed={() => setState((prev) => ({ ...prev, sourcesSidebarCollapsed: !prev.sourcesSidebarCollapsed }))} />
               <main id="main-stage" role="tabpanel" tabIndex={-1} className="min-w-0 flex-1 lg:h-full lg:min-h-0 flex flex-col lg:overflow-hidden focus:outline-none">
@@ -1557,7 +1748,12 @@ export default function App() {
                   modalityFilter={displayState.curateModalityFilter} contentCategoryFilter={displayState.curateContentCategoryFilter ?? null}
                   signalFilterId={displayState.curateSignalFilterId} activeSliceTheme={displayState.activeSliceTheme}
                   activeThemeSlug={displayState.activeThemeSlug} projectThemes={displayState.projectThemes}
-                  reslicingSourceId={reslicingSourceId} onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+                  reslicingSourceId={reslicingSourceId} deletingSourceId={deletingSourceId}
+                  undoDeleteBanner={undoDeleteBanner}
+                  onResliceSource={(sourceId) => void handleResliceSource(sourceId)}
+                  onDeleteSource={(sourceId) => void handleDeleteSource(sourceId)}
+                  onUndoDelete={(sourceId) => void handleRestoreSource(sourceId)}
+                  onDismissUndoDelete={() => setUndoDeleteBanner(null)}
                   onUpdateFilters={handleUpdateFilters} onResetFilters={handleResetFilters} onToggleSliceFocus={handleToggleSliceFocus} onToggleSourceInclusion={handleToggleSourceInclusion}
                   onDropFiles={handleDropFilesOnSourcesStage}
                 />

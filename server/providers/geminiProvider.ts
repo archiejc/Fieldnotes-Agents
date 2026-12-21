@@ -290,29 +290,36 @@ export class GeminiProviderAdapter {
     }
   }
 
-  async embedTexts(modelId: string, texts: string[], opts?: { isQuery?: boolean }): Promise<number[][]> {
+  async embedTexts(modelId: string, texts: string[], opts?: { isQuery?: boolean; signal?: AbortSignal }): Promise<number[][]> {
+    if (opts?.signal?.aborted) throw makeAbortError('Gemini embedTexts cancelled by caller AbortSignal.', opts.signal);
     if (texts.length === 0) return [];
     const cleanModel = normalizeGeminiEmbedModelId(modelId);
     if (!cleanModel) throw new Error('Model ID is required for Gemini embedTexts.');
 
     const ai = this.createClient();
     const taskType = opts?.isQuery ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT';
+    const embedConfig = { outputDimensionality: 768, taskType, ...(opts?.signal ? { abortSignal: opts.signal } : {}) };
     const vectors: number[][] = [];
     const embedSingle = async (text: string): Promise<number[]> => {
+      if (opts?.signal?.aborted) throw makeAbortError('Gemini embedTexts cancelled by caller AbortSignal.', opts.signal);
       const res = await ai.models.embedContent({
         model: cleanModel,
         contents: { parts: [{ text }] },
-        config: { outputDimensionality: 768, taskType },
+        config: embedConfig,
       });
       return normalizeEmbeddingTo768(res.embeddings?.[0]?.values ?? []);
     };
 
     if (this.config.kind === 'vertex_adc' && isVertexSingleItemEmbedModel(cleanModel)) {
-      for (const text of texts) vectors.push(await embedSingle(text));
+      for (const text of texts) {
+        if (opts?.signal?.aborted) throw makeAbortError('Gemini embedTexts cancelled by caller AbortSignal.', opts.signal);
+        vectors.push(await embedSingle(text));
+      }
       return vectors;
     }
 
     for (let i = 0; i < texts.length; i += EMBED_BATCH_LIMIT) {
+      if (opts?.signal?.aborted) throw makeAbortError('Gemini embedTexts cancelled by caller AbortSignal.', opts.signal);
       const batch = texts.slice(i, i + EMBED_BATCH_LIMIT);
       // Use explicit Content[] so multimodal embed models like gemini-embedding-2 emit 1 vector per item.
       const batchContents = batch.map((text) => ({ parts: [{ text }] }));
@@ -321,16 +328,17 @@ export class GeminiProviderAdapter {
         res = await ai.models.embedContent({
           model: cleanModel,
           contents: batchContents,
-          config: { outputDimensionality: 768, taskType },
+          config: embedConfig,
         });
       } catch (embErr) {
+        if (opts?.signal?.aborted) throw makeAbortError('Gemini embedTexts cancelled by caller AbortSignal.', opts.signal);
         const msg = embErr instanceof Error ? embErr.message : String(embErr);
         const isEmbed404 = (getHttpStatus(embErr) === 404 || /NOT_FOUND|not found/i.test(msg)) && cleanModel !== 'gemini-embedding-001' && !this.config.baseUrl?.trim();
         if (!isEmbed404) throw embErr;
         res = await ai.models.embedContent({
           model: 'gemini-embedding-001',
           contents: batchContents,
-          config: { outputDimensionality: 768, taskType },
+          config: embedConfig,
         });
       }
 
@@ -339,6 +347,7 @@ export class GeminiProviderAdapter {
         for (const emb of returned) vectors.push(normalizeEmbeddingTo768(emb.values ?? []));
       } else if (batch.length > 1) {
         for (let j = 0; j < batch.length; j += 4) {
+          if (opts?.signal?.aborted) throw makeAbortError('Gemini embedTexts cancelled by caller AbortSignal.', opts.signal);
           vectors.push(...(await Promise.all(batch.slice(j, j + 4).map(embedSingle))));
         }
       } else {

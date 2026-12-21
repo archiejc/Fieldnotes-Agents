@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, Loader2, Plus, RotateCcw, UploadCloud, X } from 'lucide-react';
+import { AlertCircle, Ban, Check, CheckCircle2, Copy, Loader2, Plus, RotateCcw, Square, UploadCloud, X } from 'lucide-react';
 import type { ProjectSource, SourceModality } from '../domain/data';
-import type { ModelOnboardingStatus, ParserServiceStatus, TaskModelSlot } from '../domain/apiTypes';
+import type { DuplicateSourceInfo, ModelOnboardingStatus, ParserServiceStatus, TaskModelSlot } from '../domain/apiTypes';
 import { case04TemplateId } from '../domain/case04Ids';
 import { getStagedPresetSourcesForLocale } from '../domain/case04En';
 import { getModalitySingularLabel, useLocale } from '../domain/i18n';
@@ -15,6 +15,7 @@ import {
   formatUploadFileSize,
   inferModalityFromFile,
   removeQueueItem,
+  resetCancelledItemsToPending,
   resetFailedItemsToPending,
   runBatchUploadQueue,
   suggestSourceTitleFromFilename,
@@ -23,6 +24,7 @@ import {
   type BatchQueueItem,
   type BatchQueueState,
   type BatchRunProgress,
+  type DuplicateConflictAction,
 } from '../lib/batchUploadQueue';
 import { ModalityVisualIcon } from './ModalityVisualIcon';
 import { GoogleDriveSourceTab } from './GoogleDriveSourceTab';
@@ -44,7 +46,11 @@ export interface AddSourceModalProps {
   autoStartUpload?: boolean;
   onInitialFilesConsumed?: () => void;
   onClose: () => void;
-  onUploadFile?: (file: File, customTitle?: string, options?: { keepModalOpen?: boolean }) => Promise<void>;
+  onUploadFile?: (
+    file: File,
+    customTitle?: string,
+    options?: { keepModalOpen?: boolean; signal?: AbortSignal; duplicatePolicy?: 'replace' | 'keep_both' },
+  ) => Promise<void>;
   onAddPreset: (presetId: string) => void | Promise<void>;
   onAddCustom: (title: string, modality: SourceModality, content: string) => (string | null) | Promise<string | null>;
   onRequireModelSetup?: (info: ModelSetupRedirectInfo) => void;
@@ -69,6 +75,8 @@ const REMOTE_BADGE_MAP: Record<string, readonly [string, string]> = {
 const C_INP = 'w-full h-10 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-3 text-[13.5px] text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]';
 const C_CANCEL = `min-h-[36px] px-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[13px] font-medium text-[var(--ink-secondary)] ${CLS_DISABLED} cursor-pointer`;
 const C_SEC_ACCENT = `min-h-[32px] px-3 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] hover:bg-[var(--accent-border)]/70 text-[12px] font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${CLS_DISABLED}`;
+const C_SEC_DANGER = `min-h-[30px] px-2.5 rounded-[6px] border border-[var(--danger-border)] bg-[var(--surface)] hover:bg-[var(--danger-tint)] text-[12px] font-semibold text-[var(--danger-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${CLS_DISABLED}`;
+const C_SEC_NEUTRAL = `min-h-[30px] px-2.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[12px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${CLS_DISABLED}`;
 const C_PRIM = `min-h-[36px] px-5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-ink)] disabled:border ${CLS_DISABLED} text-[13px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer`;
 const C_DLG = 'relative z-10 w-full sm:max-w-xl max-h-[90dvh] overflow-y-auto fn-scroll rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 shadow-[var(--shadow-modal)]';
 
@@ -161,6 +169,8 @@ export function AddSourceModal({
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(defaultUploading);
   const [runProgress, setRunProgress] = useState<BatchRunProgress | null>(null);
+  const [activeDuplicate, setActiveDuplicate] = useState<{ itemId: string; fileName: string; info: DuplicateSourceInfo } | null>(null);
+  const [cancelledSummary, setCancelledSummary] = useState<{ remaining: number; succeeded: number } | null>(null);
   const [driveImporting, setDriveImporting] = useState(false);
   const [submittingNote, setSubmittingNote] = useState(false);
   const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
@@ -176,13 +186,26 @@ export function AddSourceModal({
   const mountedRef = useRef(true);
   const preserveDraftOnCloseRef = useRef(false);
   const lastProjectIdRef = useRef<string | undefined>(projectId);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const pendingDuplicateResolverRef = useRef<((action: DuplicateConflictAction) => void) | null>(null);
   queueRef.current = queue;
   uploadTitleRef.current = uploadTitle;
+
+  const cancelActiveRun = () => {
+    if (pendingDuplicateResolverRef.current) {
+      const resolve = pendingDuplicateResolverRef.current;
+      pendingDuplicateResolverRef.current = null;
+      if (mountedRef.current) setActiveDuplicate(null);
+      resolve('cancel');
+    }
+    abortControllerRef.current?.abort();
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      cancelActiveRun();
     };
   }, []);
 
@@ -201,10 +224,13 @@ export function AddSourceModal({
   };
 
   const resetDraftState = () => {
+    cancelActiveRun();
     preserveDraftOnCloseRef.current = false;
     dragDepthRef.current = 0;
     setDragOver(false);
     setRunProgress(null);
+    setActiveDuplicate(null);
+    setCancelledSummary(null);
     setError(null);
     setPreservedDraftNotice(false);
     setUploadTitle('');
@@ -217,6 +243,7 @@ export function AddSourceModal({
   };
 
   const handleExplicitClose = () => {
+    cancelActiveRun();
     preserveDraftOnCloseRef.current = false;
     onClose();
   };
@@ -233,8 +260,10 @@ export function AddSourceModal({
       dragDepthRef.current = 0;
       setDragOver(false);
       setRunProgress(null);
+      setActiveDuplicate(null);
       setError(null);
       if (!runningRef.current && !preserveDraftOnCloseRef.current) {
+        setCancelledSummary(null);
         setPreservedDraftNotice(false);
         setUploadTitle('');
         uploadTitleRef.current = '';
@@ -266,9 +295,13 @@ export function AddSourceModal({
       return;
     }
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     runningRef.current = true;
     setUploading(true);
     setError(null);
+    setActiveDuplicate(null);
+    setCancelledSummary(null);
     const singleTitle = itemsSnapshot.length === 1 ? uploadTitleRef.current : undefined;
 
     try {
@@ -277,20 +310,44 @@ export function AddSourceModal({
         isEn,
         singleCustomTitle: singleTitle,
         targetItemIds: targetIds,
+        signal: controller.signal,
         getCurrentItems: () => queueRef.current.items,
-        uploadFile: (file, customTitle) => onUploadFile(file, customTitle, { keepModalOpen: true }),
+        uploadFile: (file, customTitle, opts) =>
+          onUploadFile(file, customTitle, {
+            keepModalOpen: true,
+            signal: opts?.signal,
+            duplicatePolicy: opts?.duplicatePolicy,
+          }),
         onItemStatusChange: (id, patch) => {
           if (!mountedRef.current) return;
           updateQueueState((prev) => updateQueueItem(prev, id, patch));
         },
+        onDuplicateConflict: (item, info) =>
+          new Promise<DuplicateConflictAction>((resolve) => {
+            if (!mountedRef.current || controller.signal.aborted) {
+              resolve('cancel');
+              return;
+            }
+            setActiveDuplicate({ itemId: item.id, fileName: item.name, info });
+            pendingDuplicateResolverRef.current = (choice) => {
+              pendingDuplicateResolverRef.current = null;
+              if (mountedRef.current) setActiveDuplicate(null);
+              resolve(choice);
+            };
+          }),
         onProgress: (prog) => {
           if (!mountedRef.current) return;
           setRunProgress(prog);
         },
-        isCancelled: () => !mountedRef.current,
+        isCancelled: () => !mountedRef.current || controller.signal.aborted,
       });
 
       if (!mountedRef.current) return;
+
+      if (result.cancelled) {
+        setCancelledSummary({ remaining: result.cancelledCount, succeeded: result.succeededCount });
+        return;
+      }
 
       if (result.stoppedByModelNotConfigured && result.modelNotConfiguredInfo) {
         const mnc = result.modelNotConfiguredInfo;
@@ -315,6 +372,7 @@ export function AddSourceModal({
       if (finalSummary.allSucceeded) {
         preserveDraftOnCloseRef.current = false;
         setPreservedDraftNotice(false);
+        setCancelledSummary(null);
         const empty = createEmptyBatchQueueState();
         queueRef.current = empty;
         setQueue(empty);
@@ -325,6 +383,11 @@ export function AddSourceModal({
       }
     } catch (err: unknown) {
       if (!mountedRef.current) return;
+      if ((err as { name?: string } | null)?.name === 'AbortError' || controller.signal.aborted) {
+        const sum = summarizeBatchQueue(queueRef.current);
+        setCancelledSummary({ remaining: sum.pendingCount + sum.cancelledCount, succeeded: sum.succeededCount });
+        return;
+      }
       const mnc = extractModelNotConfiguredInfo(err, isEn);
       if (mnc) {
         setUploading(false);
@@ -340,10 +403,13 @@ export function AddSourceModal({
       }
       setError(errMessage(err, t('上传并提取文件失败。', 'Failed to upload and extract file.')));
     } finally {
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      pendingDuplicateResolverRef.current = null;
       runningRef.current = false;
       if (mountedRef.current) {
         setUploading(false);
         setRunProgress(null);
+        setActiveDuplicate(null);
       }
     }
   };
@@ -395,9 +461,23 @@ export function AddSourceModal({
   };
 
   const handleRemoveQueueItem = (itemId: string) => {
+    const removedWasPending = queueRef.current.items.some((it) => it.id === itemId && it.status === 'pending');
+    if (activeDuplicate?.itemId === itemId && pendingDuplicateResolverRef.current) {
+      const resolve = pendingDuplicateResolverRef.current;
+      pendingDuplicateResolverRef.current = null;
+      setActiveDuplicate(null);
+      resolve('skip');
+    }
     const next = removeQueueItem(queueRef.current, itemId);
     queueRef.current = next;
     setQueue(next);
+    if (removedWasPending && runProgress && runProgress.totalInRun > runProgress.currentIndex) {
+      setRunProgress((prev) =>
+        prev && prev.totalInRun > prev.currentIndex
+          ? { ...prev, totalInRun: prev.totalInRun - 1 }
+          : prev,
+      );
+    }
     if (next.items.length === 1) {
       const restored = next.items[0]!.customTitle?.trim() ?? '';
       uploadTitleRef.current = restored;
@@ -406,7 +486,32 @@ export function AddSourceModal({
       uploadTitleRef.current = '';
       setUploadTitle('');
       setPreservedDraftNotice(false);
+      setCancelledSummary(null);
     }
+  };
+
+  const handleResolveDuplicate = (action: DuplicateConflictAction) => {
+    const resolve = pendingDuplicateResolverRef.current;
+    if (!resolve) return;
+    pendingDuplicateResolverRef.current = null;
+    setActiveDuplicate(null);
+    resolve(action);
+  };
+
+  const handleResumeCancelled = () => {
+    if (runningRef.current) return;
+    const resumeIds = new Set(
+      queueRef.current.items
+        .filter((it) => it.status === 'cancelled' || it.status === 'pending')
+        .map((it) => it.id),
+    );
+    if (resumeIds.size === 0) return;
+    setError(null);
+    setCancelledSummary(null);
+    const nextQueue = resetCancelledItemsToPending(queueRef.current);
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
+    void executeBatch(nextQueue.items, resumeIds);
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -503,6 +608,25 @@ export function AddSourceModal({
         <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--accent-text)] whitespace-nowrap">
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
           <span>{t('提取中', 'Extracting')}</span>
+        </span>
+      );
+    }
+    if (item.status === 'duplicate') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--tension-text)] whitespace-nowrap">
+          <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('存在重复', 'Duplicate')}</span>
+        </span>
+      );
+    }
+    if (item.status === 'skipped') {
+      return <span className="text-[11.5px] font-medium text-[var(--ink-secondary)] whitespace-nowrap">{t('已跳过', 'Skipped')}</span>;
+    }
+    if (item.status === 'cancelled') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--ink-secondary)] whitespace-nowrap">
+          <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('已取消', 'Cancelled')}</span>
         </span>
       );
     }
@@ -686,11 +810,14 @@ export function AddSourceModal({
               {t(`待提取队列（${queue.items.length} 份）`, `Upload queue (${queue.items.length})`)}
             </span>
             <span className="tabular-nums">
-              {summary.succeededCount > 0 && `${t('已完成', 'Done')} ${summary.succeededCount}`}
-              {summary.succeededCount > 0 && (summary.failedCount > 0 || summary.pendingCount > 0) && ' · '}
-              {summary.failedCount > 0 && `${t('失败', 'Failed')} ${summary.failedCount}`}
-              {summary.failedCount > 0 && summary.pendingCount > 0 && ' · '}
-              {summary.pendingCount > 0 && `${t('待上传', 'Pending')} ${summary.pendingCount}`}
+              {[
+                summary.succeededCount > 0 ? `${t('已完成', 'Done')} ${summary.succeededCount}` : '',
+                summary.duplicateCount > 0 ? `${t('重复', 'Duplicate')} ${summary.duplicateCount}` : '',
+                summary.skippedCount > 0 ? `${t('已跳过', 'Skipped')} ${summary.skippedCount}` : '',
+                summary.cancelledCount > 0 ? `${t('已取消', 'Cancelled')} ${summary.cancelledCount}` : '',
+                summary.failedCount > 0 ? `${t('失败', 'Failed')} ${summary.failedCount}` : '',
+                summary.pendingCount > 0 ? `${t('待上传', 'Pending')} ${summary.pendingCount}` : '',
+              ].filter(Boolean).join(' · ')}
             </span>
           </div>
           <ul className="max-h-[220px] overflow-y-auto fn-scroll divide-y divide-[var(--border-subtle)]">
@@ -752,6 +879,82 @@ export function AddSourceModal({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {activeDuplicate && (
+        <div
+          role="alertdialog"
+          aria-live="assertive"
+          data-testid="duplicate-source-conflict"
+          className="rounded-[8px] border border-[var(--tension)] bg-[var(--tension-tint)] p-3.5 space-y-2.5"
+        >
+          <div className="space-y-1">
+            <p className="text-[13px] font-semibold text-[var(--tension-text)]">
+              {t(
+                `已存在相同资料「${activeDuplicate.info.title}」（${activeDuplicate.info.sliceCount} 条摘录）`,
+                `Duplicate of "${activeDuplicate.info.title}" (${activeDuplicate.info.sliceCount} excerpts)`,
+              )}
+            </p>
+            <p className="text-[12px] text-[var(--ink-secondary)]">
+              {t(
+                `当前文件「${activeDuplicate.fileName}」与现有资料内容完全相同，请选择处理方式。`,
+                `"${activeDuplicate.fileName}" matches an existing source byte-for-byte. Choose how to proceed.`,
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="duplicate-action-skip"
+              onClick={() => handleResolveDuplicate('skip')}
+              className={C_SEC_NEUTRAL}
+            >
+              <span>{t('跳过', 'Skip')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="duplicate-action-replace"
+              onClick={() => handleResolveDuplicate('replace')}
+              className={C_SEC_ACCENT}
+            >
+              <span>{t('替换重切', 'Replace & re-extract')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="duplicate-action-keep-both"
+              onClick={() => handleResolveDuplicate('keep_both')}
+              className={C_SEC_NEUTRAL}
+            >
+              <span>{t('保留副本', 'Keep both')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!slicing && cancelledSummary && (
+        <div
+          role="status"
+          data-testid="batch-cancelled-summary"
+          className="rounded-[8px] border border-[var(--border-hover)] bg-[var(--subtle)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+        >
+          <p className="text-[12.5px] font-medium text-[var(--ink)] tabular-nums">
+            {t(
+              `已取消导入，剩余 ${cancelledSummary.remaining} 份未导入${cancelledSummary.succeeded > 0 ? `（前 ${cancelledSummary.succeeded} 份已导入）` : ''}`,
+              `Import cancelled — ${cancelledSummary.remaining} remaining${cancelledSummary.succeeded > 0 ? ` (${cancelledSummary.succeeded} already imported)` : ''}`,
+            )}
+          </p>
+          {(summary.hasCancelled || summary.hasPending) && (
+            <button
+              type="button"
+              data-testid="batch-resume-cancelled-btn"
+              onClick={handleResumeCancelled}
+              className={C_SEC_ACCENT}
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('继续导入', 'Resume')}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -830,17 +1033,30 @@ export function AddSourceModal({
       )}
 
       {slicing && (
-        <div role="status" aria-live="polite" data-testid="stage01-slicing-progress" className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] p-3.5 space-y-1">
-          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent-text)] tabular-nums">
-            <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-            <span className="truncate">
-              {runProgress
-                ? t(
-                  `正在解析第 ${runProgress.currentIndex} / ${runProgress.totalInRun} 份：${runProgress.currentFileName}`,
-                  `Extracting ${runProgress.currentIndex} of ${runProgress.totalInRun}: ${runProgress.currentFileName}`,
-                )
-                : t('阶段 01 · 正在提取锚点、主题聚类与证据边界…', 'Stage 01 · Extracting anchors, themes, and evidence boundaries…')}
-            </span>
+        <div role="status" aria-live="polite" data-testid="stage01-slicing-progress" className="rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-tint)] p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[var(--accent-text)] tabular-nums min-w-0 flex-1">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {runProgress
+                  ? t(
+                    `正在解析第 ${runProgress.currentIndex} / ${runProgress.totalInRun} 份：${runProgress.currentFileName}`,
+                    `Extracting ${runProgress.currentIndex} of ${runProgress.totalInRun}: ${runProgress.currentFileName}`,
+                  )
+                  : t('阶段 01 · 正在提取锚点、主题聚类与证据边界…', 'Stage 01 · Extracting anchors, themes, and evidence boundaries…')}
+              </span>
+            </div>
+            {(uploading || Boolean(activeDuplicate)) && (
+              <button
+                type="button"
+                data-testid="batch-stop-import-btn"
+                onClick={cancelActiveRun}
+                className={C_SEC_DANGER}
+              >
+                <Square className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{t('停止导入', 'Stop import')}</span>
+              </button>
+            )}
           </div>
           <p className="text-[11.5px] text-[var(--ink-secondary)] pl-6">
             {t('先整理后建构：当前仅提取阶段 01 摘录，不触发本体框架或知识图谱综合。', 'Curate first, structure second: only Stage 01 excerpts are extracted now; Ontology and Graph synthesis are not triggered.')}

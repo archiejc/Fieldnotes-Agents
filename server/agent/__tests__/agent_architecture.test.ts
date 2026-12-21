@@ -481,7 +481,7 @@ process.exit(2);
 
         assert.equal(turnRes.stopReason, 'end_turn');
         assert.equal(bridge.mcpCallCount(), 1);
-        assert.match(turnRes.replyText, /Antigravity ACP inspected 12 MCP skills/);
+        assert.match(turnRes.replyText, /Antigravity ACP inspected 15 MCP skills/);
         assert.equal(deltas.join(''), turnRes.replyText);
         assert.ok(planUpdates.length >= 1);
         assert.ok(toolUpdates.some((u) => u.startsWith('run_curation_scoper:')));
@@ -587,7 +587,7 @@ process.exit(2);
       const finalEvent = sse.events.find((e) => e.event === 'message_final');
       assert.ok(finalEvent);
       const msg = finalEvent.data.message as { text: string };
-      assert.match(msg.text, /Antigravity ACP inspected 12 MCP skills/);
+      assert.match(msg.text, /Antigravity ACP inspected 15 MCP skills/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await appInstance.close();

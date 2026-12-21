@@ -1,13 +1,20 @@
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import type {
   CurationPatchRequest,
+  DeleteSourceResponse,
+  DuplicateSourceHttpError,
+  DuplicateSourceInfo,
+  DuplicateUploadPolicy,
+  EmptyTrashResponse,
+  ListTrashedSourcesResponse,
   MissingBlobSourceInfo,
   ModelNotConfiguredHttpError,
   RebindSourceBlobResponse,
+  RestoreSourceResponse,
   SliceContentCategory,
   SourceModality,
   SourcesSubPageId,
@@ -26,6 +33,18 @@ import {
 } from '../../src/domain/workspace';
 import { schema, type AppDatabase } from '../db/client';
 import type { ProjectUiStateJson } from '../db/schema';
+import {
+  DuplicateSourceError,
+  SourceNotTrashedError,
+  computeBufferSha256,
+  emptyTrashInDb,
+  findActiveDuplicateBySha256,
+  isBlobReferencedAnywhere,
+  listTrashedSourcesInDb,
+  permanentlyDeleteSourceInDb,
+  restoreSourceInDb,
+  softDeleteSourceInDb,
+} from '../db/sourceLifecycle';
 import {
   classifySourceMediaFamily,
   classifyUploadedMediaFamily,
@@ -312,29 +331,99 @@ function assertSafeSourceId(sourceId: string): void {
   }
 }
 
+function sendDuplicateSource(
+  res: Response,
+  contentSha256: string,
+  existingSource: DuplicateSourceInfo,
+  message?: string,
+): void {
+  const finalMsg =
+    message ??
+    `Source "${existingSource.title}" (${existingSource.id}, ${existingSource.sliceCount} slice(s)) already contains the same file content.`;
+  res.status(409).json({
+    errorCode: 'DUPLICATE_SOURCE',
+    code: 'DUPLICATE_SOURCE',
+    message: finalMsg,
+    error: finalMsg,
+    contentSha256,
+    existingSource,
+    existingSourceId: existingSource.id,
+    existingTitle: existingSource.title,
+    existingSliceCount: existingSource.sliceCount,
+  } satisfies DuplicateSourceHttpError);
+}
+
+function parseDuplicatePolicy(req: Request): DuplicateUploadPolicy {
+  const rawBody = isPlainObject(req.body) ? req.body.duplicatePolicy : undefined;
+  const rawQuery = req.query?.duplicatePolicy;
+  const raw = rawBody !== undefined ? rawBody : rawQuery;
+  if (raw === undefined || raw === null || raw === '') return 'reject';
+  if (typeof raw === 'string' && (raw === 'reject' || raw === 'replace' || raw === 'keep_both')) {
+    return raw;
+  }
+  throw new HttpRequestError(
+    400,
+    'BAD_REQUEST',
+    `Invalid duplicatePolicy "${formatSafePrimitive(raw)}". Expected "reject", "replace", or "keep_both".`,
+  );
+}
+
+function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || (err instanceof Error && err.name === 'AbortError');
+}
+
+function sendUploadCancelledIfOpen(res: Response): void {
+  if (res.writableEnded || res.destroyed || res.headersSent) return;
+  res.status(499).json({
+    errorCode: 'UPLOAD_CANCELLED',
+    code: 'UPLOAD_CANCELLED',
+    error: 'Upload was cancelled before completion.',
+    message: 'Upload was cancelled before completion.',
+  });
+}
+
 async function runSlicerAndRespond(
   res: Response,
   registry: SkillRegistry,
   modelRouter: ManageableModelRouter,
   ctx: SkillExecutionContext,
   input: Record<string, unknown>,
+  onCommitted?: () => void,
 ): Promise<void> {
   try {
     const out = await registry.getSkill('multimodal-slicer').run(input as any, ctx);
+    onCommitted?.();
+    if (isAbortLikeError(undefined, ctx.signal) || res.writableEnded || res.destroyed) {
+      sendUploadCancelledIfOpen(res);
+      return;
+    }
     const enrichedWorkspace = await enrichWorkspaceNonSeedSlices(ctx.db, out.workspace);
+    if (res.writableEnded || res.destroyed) return;
     res.status(200).json({
       source: enrichedWorkspace.sources.find((s) => s.id === out.source.id) ?? out.source,
       slices: enrichedWorkspace.slices.filter((sl) => sl.sourceId === out.source.id),
       workspace: enrichedWorkspace,
     } satisfies UploadSourceResponse);
   } catch (err: unknown) {
+    if (err instanceof DuplicateSourceError) {
+      if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+        sendDuplicateSource(res, err.contentSha256, err.existingSource, err.message);
+      }
+      return;
+    }
+    if (isAbortLikeError(err, ctx.signal)) {
+      sendUploadCancelledIfOpen(res);
+      return;
+    }
     if (err instanceof ModelNotConfiguredError) {
-      res.status(428).json({
-        errorCode: 'MODEL_NOT_CONFIGURED',
-        requiredSlot: err.slot,
-        message: err.message,
-        modelStatus: await modelRouter.getOnboardingStatus(),
-      } satisfies ModelNotConfiguredHttpError);
+      if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+        res.status(428).json({
+          errorCode: 'MODEL_NOT_CONFIGURED',
+          requiredSlot: err.slot,
+          message: err.message,
+          modelStatus: await modelRouter.getOnboardingStatus(),
+        } satisfies ModelNotConfiguredHttpError);
+      }
       return;
     }
     throw err;
@@ -371,11 +460,23 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     });
   };
 
-  const makeSkillCtx = (projectId: string): SkillExecutionContext => ({ db, blobStorage, modelRouter, projectId });
+  const evictPdfPageCache = (projectId: string, sourceId?: string | null, blobKey?: string | null): void => {
+    const cachePrefixes: string[] = [];
+    if (sourceId) cachePrefixes.push(`${projectId}::${sourceId}::`);
+    if (blobKey) cachePrefixes.push(`${projectId}::${blobKey}::`);
+    if (!cachePrefixes.length) return;
+    for (const cacheKey of Array.from(pdfPagePngCache.keys())) {
+      if (cachePrefixes.some((p) => cacheKey.startsWith(p))) pdfPagePngCache.delete(cacheKey);
+    }
+  };
+
+  const makeSkillCtx = (projectId: string, signal?: AbortSignal): SkillExecutionContext => ({
+    db, blobStorage, modelRouter, projectId, ...(signal ? { signal } : {}),
+  });
 
   const loadSourceBlobOrThrow = async (projectId: string, sourceId: string, missingCode: 'MEDIA_NOT_FOUND' | 'SOURCE_NOT_FOUND') => {
     const [row] = await db.select().from(schema.sources)
-      .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId))).limit(1);
+      .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId), isNull(schema.sources.deletedAt))).limit(1);
     if (!row) {
       throw missingCode === 'MEDIA_NOT_FOUND'
         ? new HttpRequestError(404, 'MEDIA_NOT_FOUND', `No backing media blob exists for source "${sourceId}".`)
@@ -398,6 +499,108 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     });
   };
 
+  // Trash routes MUST be registered BEFORE `/projects/:projectId/sources/:sourceId` so Express never treats "trash" as `:sourceId`.
+  // GET /api/projects/:projectId/sources/trash
+  router.get('/projects/:projectId/sources/trash', asyncHandler(async (req, res) => {
+    const { projectId } = req.params;
+    assertSafeProjectId(projectId);
+    await assertProjectExists(db, projectId);
+    const sources = await listTrashedSourcesInDb(db, projectId);
+    res.status(200).json({ sources } satisfies ListTrashedSourcesResponse);
+  }));
+
+  // DELETE /api/projects/:projectId/sources/trash
+  router.delete('/projects/:projectId/sources/trash', asyncHandler(async (req, res) => {
+    const { projectId } = req.params;
+    assertSafeProjectId(projectId);
+    await assertProjectExists(db, projectId);
+    const result = await emptyTrashInDb(db, blobStorage, projectId, {
+      onBlobEvict: (pid, sid, blobKey) => evictPdfPageCache(pid, sid, blobKey),
+    });
+    for (const evicted of result.evictedBlobKeys) {
+      evictPdfPageCache(projectId, evicted.sourceId, evicted.blobKey);
+    }
+    const workspace = await enrichWorkspaceNonSeedSlices(db, result.workspace);
+    res.status(200).json({
+      ok: true,
+      deletedCount: result.deletedCount,
+      deletedSourceIds: result.deletedSourceIds,
+      blobsReclaimed: result.blobsReclaimed,
+      workspace,
+    } satisfies EmptyTrashResponse);
+  }));
+
+  // DELETE /api/projects/:projectId/sources/:sourceId (?permanent=true|1)
+  router.delete('/projects/:projectId/sources/:sourceId', asyncHandler(async (req, res) => {
+    const { projectId, sourceId } = req.params;
+    assertSafeProjectId(projectId);
+    assertSafeSourceId(sourceId);
+    await assertProjectExists(db, projectId);
+    const permanent = req.query.permanent === 'true' || req.query.permanent === '1';
+    if (permanent) {
+      const result = await permanentlyDeleteSourceInDb(db, blobStorage, projectId, sourceId, {
+        onBlobEvict: (pid, sid, blobKey) => evictPdfPageCache(pid, sid, blobKey),
+      });
+      evictPdfPageCache(projectId, result.sourceId, result.evictedBlobKey);
+      const workspace = await enrichWorkspaceNonSeedSlices(db, result.workspace);
+      res.status(200).json({
+        ok: true,
+        mode: 'permanent',
+        sourceId: result.sourceId,
+        title: result.title,
+        sliceCount: result.sliceCount,
+        orphanNodeCount: result.orphanNodeCount,
+        orphanEdgeCount: result.orphanEdgeCount,
+        blobReclaimed: result.blobReclaimed,
+        workspace,
+      } satisfies DeleteSourceResponse);
+      return;
+    }
+    // Soft delete: never delete backing blob or evict PDF page cache.
+    const result = await softDeleteSourceInDb(db, projectId, sourceId);
+    const workspace = await enrichWorkspaceNonSeedSlices(db, result.workspace);
+    res.status(200).json({
+      ok: true,
+      mode: 'soft',
+      sourceId: result.sourceId,
+      title: result.title,
+      sliceCount: result.sliceCount,
+      orphanNodeCount: result.orphanNodeCount,
+      orphanEdgeCount: result.orphanEdgeCount,
+      deletedAt: result.deletedAt,
+      workspace,
+    } satisfies DeleteSourceResponse);
+  }));
+
+  // POST /api/projects/:projectId/sources/:sourceId/restore
+  router.post('/projects/:projectId/sources/:sourceId/restore', asyncHandler(async (req, res) => {
+    const { projectId, sourceId } = req.params;
+    assertSafeProjectId(projectId);
+    assertSafeSourceId(sourceId);
+    await assertProjectExists(db, projectId);
+    try {
+      const result = await restoreSourceInDb(db, projectId, sourceId);
+      const workspace = await enrichWorkspaceNonSeedSlices(db, result.workspace);
+      res.status(200).json({
+        ok: true,
+        sourceId: result.sourceId,
+        title: result.title,
+        sliceCount: result.sliceCount,
+        restoredNodeCount: result.restoredNodeCount,
+        restoredEdgeCount: result.restoredEdgeCount,
+        workspace,
+      } satisfies RestoreSourceResponse);
+    } catch (err: unknown) {
+      if (err instanceof SourceNotTrashedError) {
+        throw new HttpRequestError(409, 'SOURCE_NOT_TRASHED', err.message);
+      }
+      if (err instanceof SourceNotFoundError) {
+        throw new HttpRequestError(404, 'SOURCE_NOT_FOUND', err.message);
+      }
+      throw err;
+    }
+  }));
+
   // POST /api/projects/:projectId/sources/upload
   router.post(
     '/projects/:projectId/sources/upload',
@@ -408,23 +611,87 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     handleMultipartFile,
     asyncHandler(async (req, res) => {
       const { projectId } = req.params;
-      const file = assertUploadedFilePresentAndClean(req);
-      const validated = validateAndNormalizeUploadedFile(file);
-      const filename = sanitizeWellFormedUtf16(validated.filename);
-      const mimeType = validated.mimeType;
-      if (!isBinaryMediaInput({ mimeType, filename, buffer: file.buffer }) && file.buffer.includes(0x00)) {
-        throw new HttpRequestError(400, 'INVALID_TEXT_ENCODING', 'Text upload contains invalid NUL (0x00) bytes.');
+      const uploadAbort = new AbortController();
+      const onAbort = () => {
+        if (!uploadAbort.signal.aborted) {
+          const err = new Error('Upload cancelled by client disconnect.');
+          err.name = 'AbortError';
+          uploadAbort.abort(err);
+        }
+      };
+      const onResClose = () => {
+        if (!res.writableEnded) onAbort();
+      };
+      // Attach to req 'aborted' + res 'close' (NEVER req 'close' or req.destroyed which fire when body finishes).
+      req.on('aborted', onAbort);
+      res.on('close', onResClose);
+      if (req.aborted || res.destroyed) onAbort();
+
+      try {
+        if (uploadAbort.signal.aborted) {
+          sendUploadCancelledIfOpen(res);
+          return;
+        }
+        const file = assertUploadedFilePresentAndClean(req);
+        const validated = validateAndNormalizeUploadedFile(file);
+        const filename = sanitizeWellFormedUtf16(validated.filename);
+        const mimeType = validated.mimeType;
+        if (!isBinaryMediaInput({ mimeType, filename, buffer: file.buffer }) && file.buffer.includes(0x00)) {
+          throw new HttpRequestError(400, 'INVALID_TEXT_ENCODING', 'Text upload contains invalid NUL (0x00) bytes.');
+        }
+        const rawTitle = isPlainObject(req.body) && typeof req.body.title === 'string'
+          ? sanitizeWellFormedUtf16(req.body.title.trim())
+          : undefined;
+        const duplicatePolicy = parseDuplicatePolicy(req);
+        const contentSha256 = computeBufferSha256(file.buffer);
+        const dup = await findActiveDuplicateBySha256(db, blobStorage, projectId, contentSha256, {
+          backfillLegacyBlobs: true,
+        });
+        if (uploadAbort.signal.aborted) {
+          sendUploadCancelledIfOpen(res);
+          return;
+        }
+        if (dup && duplicatePolicy === 'reject') {
+          sendDuplicateSource(res, contentSha256, {
+            id: dup.id,
+            title: dup.title,
+            filename: dup.filename,
+            modality: dup.modality,
+            sliceCount: dup.sliceCount,
+          });
+          return;
+        }
+
+        const slicerInput: Record<string, unknown> = {
+          title: rawTitle || undefined,
+          filename,
+          mimeType,
+          fileBase64: file.buffer.toString('base64'),
+          persistMessage: false,
+          contentSha256,
+          duplicatePolicy,
+          ...(dup && duplicatePolicy === 'replace' ? { sourceId: dup.id } : {}),
+        };
+        await runSlicerAndRespond(
+          res,
+          registry,
+          modelRouter,
+          makeSkillCtx(projectId, uploadAbort.signal),
+          slicerInput,
+          dup && duplicatePolicy === 'replace'
+            ? () => evictPdfPageCache(projectId, dup.id, dup.blobKey)
+            : undefined,
+        );
+      } catch (err: unknown) {
+        if (isAbortLikeError(err, uploadAbort.signal)) {
+          sendUploadCancelledIfOpen(res);
+          return;
+        }
+        throw err;
+      } finally {
+        req.off('aborted', onAbort);
+        res.off('close', onResClose);
       }
-      const rawTitle = isPlainObject(req.body) && typeof req.body.title === 'string'
-        ? sanitizeWellFormedUtf16(req.body.title.trim())
-        : undefined;
-      await runSlicerAndRespond(res, registry, modelRouter, makeSkillCtx(projectId), {
-        title: rawTitle || undefined,
-        filename,
-        mimeType,
-        fileBase64: file.buffer.toString('base64'),
-        persistMessage: false,
-      });
     }),
   );
 
@@ -508,12 +775,16 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         throw new HttpRequestError(400, 'INVALID_TEXT_ENCODING', 'Text upload contains invalid NUL (0x00) bytes.');
       }
 
+      const contentSha256 = computeBufferSha256(file.buffer);
       const stored = await blobStorage.putBlob({ projectId, filename, mimeType, buffer: file.buffer });
       let previousBlobKey: string | null = null;
       try {
         previousBlobKey = (await rebindSourceBlobInDb(db, {
           projectId, sourceId, filename, mimeType, blobKey: stored.blobKey, sizeBytes: stored.sizeBytes,
         })).previousBlobKey;
+        await db.update(schema.sources)
+          .set({ contentSha256 })
+          .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId)));
       } catch (err: unknown) {
         await blobStorage.deleteBlob?.(projectId, stored.blobKey).catch(() => undefined);
         if (err instanceof SourceNotFoundError) throw new HttpRequestError(404, 'SOURCE_NOT_FOUND', err.message);
@@ -525,20 +796,13 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       }
 
       if (previousBlobKey && previousBlobKey !== stored.blobKey) {
-        const remainingRefs = await db
-          .select({ id: schema.sources.id })
-          .from(schema.sources)
-          .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.blobKey, previousBlobKey)))
-          .limit(1);
-        if (remainingRefs.length === 0) {
+        const stillReferenced = await isBlobReferencedAnywhere(db, previousBlobKey);
+        if (!stillReferenced) {
           await blobStorage.deleteBlob?.(projectId, previousBlobKey).catch(() => undefined);
         }
       }
 
-      const cachePrefixes = [`${projectId}::${sourceId}::`, ...(previousBlobKey ? [`${projectId}::${previousBlobKey}::`] : [])];
-      for (const cacheKey of Array.from(pdfPagePngCache.keys())) {
-        if (cachePrefixes.some((p) => cacheKey.startsWith(p))) pdfPagePngCache.delete(cacheKey);
-      }
+      evictPdfPageCache(projectId, sourceId, previousBlobKey);
 
       const workspace = await hydrateEnrichedWorkspace(db, projectId);
       const updatedSource = workspace.sources.find((s) => s.id === sourceId);

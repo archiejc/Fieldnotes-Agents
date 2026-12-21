@@ -48,6 +48,7 @@ export const AgentActionChipSchema = z.object({
   actionType: z.enum([
     'focus_theme', 'apply_lens', 'goto_stage', 'inspect_slice', 'inspect_source',
     'approve_lead', 'generate_artifact', 'open_add_source', 'open_model_setup', 'induce_lenses',
+    'restore_source',
   ]),
   payload: z.string(),
 });

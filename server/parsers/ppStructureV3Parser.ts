@@ -3835,6 +3835,7 @@ export async function tryRemotePaddleXPStructureV3(
   env: EnvMap = process.env,
   opts?: RemotePPStructureCallOptions,
 ): Promise<RemotePPStructureResult | null> {
+  if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal.reason);
   const startedAt = Date.now();
   if (!input.buffer || input.buffer.byteLength === 0) return null;
   const urls = resolveConfiguredPPStructureUrls(env);
@@ -3871,8 +3872,15 @@ export async function tryRemotePaddleXPStructureV3(
   let lastFailure: string | null = null;
 
   const fetchBatch = async (startPage?: number, endPage?: number): Promise<RemoteLayoutParsingResponse | null> => {
+    if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 batch cancelled by caller AbortSignal.', ctx.signal.reason);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(Object.assign(new Error(`PP-StructureV3 batch timed out after ${timeoutMs}ms.`), { name: 'AbortError', code: 'ETIMEDOUT' })), timeoutMs);
+    const onCallerAbort = () => controller.abort(createHttpAbortError('PP-StructureV3 batch cancelled by caller AbortSignal.', ctx.signal?.reason));
+    ctx.signal?.addEventListener('abort', onCallerAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(Object.assign(new Error(`PP-StructureV3 batch timed out after ${timeoutMs}ms.`), { name: 'AbortError', code: 'ETIMEDOUT' }));
+    }, timeoutMs);
     const label = startPage !== undefined && endPage !== undefined ? `pages ${startPage}-${endPage}` : startPage !== undefined ? `page ${startPage}+` : 'full-document';
     try {
       const res = await postJsonWithNodeHttp({
@@ -3894,6 +3902,9 @@ export async function tryRemotePaddleXPStructureV3(
       }
       return JSON.parse(res.bodyText) as RemoteLayoutParsingResponse;
     } catch (err) {
+      if (ctx.signal?.aborted || (err instanceof Error && err.name === 'AbortError' && !timedOut)) {
+        throw createHttpAbortError('PP-StructureV3 batch cancelled by caller AbortSignal.', ctx.signal?.reason ?? err);
+      }
       const errMsg = redactParserSecrets(formatNetworkErrorDiagnostic(err), env);
       lastFailure = `PP-StructureV3 request failed on ${label}: ${errMsg}`;
       console.warn(`[PP-StructureV3] Request failed for ${targetUrl} on "${input.filename}" [${label}]: ${errMsg}`);
@@ -3901,6 +3912,7 @@ export async function tryRemotePaddleXPStructureV3(
       return null;
     } finally {
       clearTimeout(timer);
+      ctx.signal?.removeEventListener('abort', onCallerAbort);
     }
   };
 
@@ -4125,13 +4137,21 @@ async function runHybridVlmPdfCuration(
   const rawTimeout = Number(process.env.FIELDNOTES_VLM_PDF_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 10_000 ? Math.floor(rawTimeout) : extracted.numPages > 5 ? 180_000 : 120_000;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  if (ctx.signal?.aborted) throw createHttpAbortError('Hybrid VLM PDF curation cancelled by caller AbortSignal.', ctx.signal.reason);
   try {
     const generated = await Promise.race([
       ctx.modelRouter.generateStructured({
         slot: 'multimodal_ingest', schemaName: 'gemini_modality_parse', outputSchema: GeminiModalityParseSchema, systemInstruction, userPrompt,
+        signal: ctx.signal,
         attachments: [{ buffer: input.buffer, mimeType: input.mimeType || 'application/pdf', filename: input.filename, ...(input.localPath ? { localPath: input.localPath } : {}) }],
       }),
-      new Promise<never>((_r, reject) => { timer = setTimeout(() => reject(new Error('Hybrid VLM PDF curation timed out')), timeoutMs); }),
+      new Promise<never>((_r, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error('Hybrid VLM PDF curation timed out'));
+        }, timeoutMs);
+      }),
     ]);
     const payload: GeminiModalityParsePayload = generated.data;
     const allowed = new Set<SourceAnchorKind>(['paragraph', 'speaker_turn', 'table', 'formula', 'figure', 'footnote']);
@@ -4213,6 +4233,9 @@ async function runHybridVlmPdfCuration(
       || null };
   } catch (err) {
     if (err instanceof ModelNotConfiguredError) throw err;
+    if (ctx.signal?.aborted || (err instanceof Error && err.name === 'AbortError' && !timedOut)) {
+      throw createHttpAbortError('Hybrid VLM PDF curation cancelled by caller AbortSignal.', ctx.signal?.reason ?? err);
+    }
     onFailure?.(`Hybrid VLM PDF curation failed (${err instanceof Error ? err.message : String(err)}); fell back to built-in local parser.`);
     return null;
   } finally {
@@ -4340,6 +4363,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
   }
 
   async parse(input: ModalityParseInput, ctx: ModalityParserContext): Promise<ModalityParseResult> {
+    if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal.reason);
     if (!input.buffer || input.buffer.byteLength === 0) throw new Error(`Binary buffer is required to parse "${input.filename}".`);
     const startedAt = Date.now();
     const env = this.options?.env ?? process.env;
@@ -4371,6 +4395,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     });
 
     const tryPp = async (pre?: PPStructureProbeResult, hint?: 'pp_structure_gpu' | 'pp_structure_remote' | 'pp_structure_cpu') => {
+      if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal.reason);
       const health = pre ?? (await probePPStructureHealth(env));
       const urls = resolveConfiguredPPStructureUrls(env);
       const isRemote = health.isRemote || hint === 'pp_structure_remote';
@@ -4395,8 +4420,9 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     };
 
     const tryVlm = async () => {
+      if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal.reason);
       pushUnique(attemptedChain, 'local_vlm');
-      const res = await parsePdfWithLocalVlm(input, ctx, { ...this.options?.localVlmOptions, env });
+      const res = await parsePdfWithLocalVlm(input, ctx, { ...this.options?.localVlmOptions, env, signal: ctx.signal });
       if (!res.ok || res.blocks.length === 0) {
         recordFailure(res.ok ? 'Local VLM returned 0 extractable blocks.' : res.reason);
         return null;
@@ -4405,15 +4431,18 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     };
 
     const tryCli = async () => {
+      if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal.reason);
       pushUnique(attemptedChain, 'host_cli_vision');
       if (isHostVisionOff()) {
         recordFailure('Host CLI vision disabled via environment configuration.');
         return null;
       }
       const pref = await getSidekickPreferred();
+      if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal.reason);
       const res = await parsePdfWithHostCliVision(input, ctx, {
         ...this.options?.hostCliVisionOptions,
         env: buildEffectiveEnvForHostCliProbe(hostCliBaseEnv, this.options?.hostCliVisionOptions?.harnessOptions),
+        signal: ctx.signal,
         ...(pref !== null ? { preferredHarnessId: pref } : {}),
       });
       if (!res.ok || res.blocks.length === 0) {
@@ -4498,6 +4527,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const getFb = () => ({ fallbackUsed: telemetry.currentFallbackReason ? Boolean(telemetry.currentFallbackReason())
       || telemetry.fallbackUsed : telemetry.fallbackUsed, fallbackReason: telemetry.currentFallbackReason ? telemetry.currentFallbackReason() : telemetry.fallbackReason });
     const tryExternalVlm = async (): Promise<ModalityParseResult | null> => {
+      if (ctx.signal?.aborted) throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal.reason);
       try {
         const res = await this.fallbackMultimodalParser.parse(input, ctx);
         const elapsedMs = Math.max(1, Date.now() - telemetry.startedAt);
@@ -4519,6 +4549,9 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
           })),
         };
       } catch (err) {
+        if (ctx.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw createHttpAbortError('PP-StructureV3 parse cancelled by caller AbortSignal.', ctx.signal?.reason ?? err);
+        }
         pushUnique(telemetry.attemptedChain, 'hybrid_vlm');
         telemetry.recordFailure?.(`Multimodal VLM parse failed (${err instanceof Error ? err.message : String(err)}); fell back to built-in local parser.`);
         return null;

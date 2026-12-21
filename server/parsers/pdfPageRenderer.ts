@@ -17,9 +17,9 @@ export type PdfRenderBackend = 'pdftoppm' | 'pymupdf' | 'gs' | 'pure_js_fallback
 
 export interface PdfRendererAvailability { pdftoppm: string | null; pymupdf: boolean; gs: string | null; preferredBackend: PdfRenderBackend }
 export interface RenderedPdfPage { pageNo: number; pngPath: string; pngBuffer: Buffer }
-export interface RenderPdfPagesOptions { startPage?: number; endPage?: number; maxPages?: number; dpi?: number; env?: NodeJS.ProcessEnv | Record<string, string | undefined>; keepFiles?: boolean; forceBackend?: PdfRenderBackend; timeoutMs?: number }
+export interface RenderPdfPagesOptions { startPage?: number; endPage?: number; maxPages?: number; dpi?: number; env?: NodeJS.ProcessEnv | Record<string, string | undefined>; keepFiles?: boolean; forceBackend?: PdfRenderBackend; timeoutMs?: number; signal?: AbortSignal }
 export interface RenderedPdfPagesResult { pages: RenderedPdfPage[]; totalPages: number; backend: PdfRenderBackend; tempDir: string | null; cleanup: () => Promise<void> }
-export interface RenderSinglePdfPageOptions { dpi?: number; env?: NodeJS.ProcessEnv | Record<string, string | undefined>; allowPureJsFallback?: boolean; forceBackend?: PdfRenderBackend; timeoutMs?: number }
+export interface RenderSinglePdfPageOptions { dpi?: number; env?: NodeJS.ProcessEnv | Record<string, string | undefined>; allowPureJsFallback?: boolean; forceBackend?: PdfRenderBackend; timeoutMs?: number; signal?: AbortSignal }
 
 const PYMUPDF_RENDER_SCRIPT = [
   'import os, sys, fitz',
@@ -88,23 +88,93 @@ function buildSafeExecEnv(tempDir: string | null, env?: NodeJS.ProcessEnv | Reco
   return childEnv;
 }
 
-function execFileSafe(file: string, args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number }): Promise<{ ok: boolean; stderr: string; errorMessage?: string }> {
-  return new Promise((resolve) => {
-    execFile(file, args, { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs, maxBuffer: 4 * 1024 * 1024, shell: false }, (err, _stdout, stderr) => {
-      resolve({ ok: !err, stderr: String(stderr ?? ''), errorMessage: err?.message });
-    });
+function makeRenderAbortError(message: string, signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && signal.reason.name === 'AbortError') return signal.reason;
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function isRenderAbortError(err: unknown, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || (err instanceof Error && err.name === 'AbortError');
+}
+
+function execFileSafe(
+  file: string,
+  args: string[],
+  opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal },
+): Promise<{ ok: boolean; stderr: string; errorMessage?: string }> {
+  if (opts.signal?.aborted) {
+    return Promise.reject(makeRenderAbortError('PDF render subprocess cancelled by caller AbortSignal.', opts.signal));
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearEscalation = () => {
+      if (killEscalationTimer) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = null;
+      }
+    };
+    const cleanup = () => {
+      clearEscalation();
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+    let child: ReturnType<typeof execFile>;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      opts.signal?.removeEventListener('abort', onAbort);
+      try {
+        if (child && child.exitCode === null && !child.killed) {
+          child.kill('SIGTERM');
+          killEscalationTimer = setTimeout(() => {
+            try {
+              if (child.exitCode === null) child.kill('SIGKILL');
+            } catch {
+              // ignore already exited child
+            }
+          }, 1_500);
+          killEscalationTimer.unref?.();
+        }
+      } catch {
+        // ignore kill race
+      }
+      reject(makeRenderAbortError('PDF render subprocess cancelled by caller AbortSignal.', opts.signal));
+    };
+
+    child = execFile(
+      file,
+      args,
+      { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs, maxBuffer: 4 * 1024 * 1024, shell: false },
+      (err, _stdout, stderr) => {
+        cleanup();
+        if (settled) return;
+        settled = true;
+        if (opts.signal?.aborted) {
+          reject(makeRenderAbortError('PDF render subprocess cancelled by caller AbortSignal.', opts.signal));
+          return;
+        }
+        resolve({ ok: !err, stderr: String(stderr ?? ''), errorMessage: err?.message });
+      },
+    );
+    child.once('exit', () => clearEscalation());
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    if (opts.signal?.aborted) onAbort();
   });
 }
 
 /** Probes host PDF rasterizers in priority order: `pdftoppm` -> `pymupdf` -> `gs` -> `pure_js_fallback`. */
 export async function detectAvailablePdfRenderers(
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
+  signal?: AbortSignal,
 ): Promise<PdfRendererAvailability> {
+  if (signal?.aborted) throw makeRenderAbortError('PDF renderer detection cancelled by caller AbortSignal.', signal);
   const pdftoppm = resolveExecutableInEnv('pdftoppm', env);
   const gs = resolveExecutableInEnv('gs', env, ['/usr/bin/gs']);
   const pythonBin = resolveExecutableInEnv('python3', env);
   const pymupdf = pythonBin
-    ? (await execFileSafe(pythonBin, ['-c', 'import fitz'], { env: buildSafeExecEnv(null, env), timeoutMs: DEFAULT_PROBE_TIMEOUT_MS })).ok
+    ? (await execFileSafe(pythonBin, ['-c', 'import fitz'], { env: buildSafeExecEnv(null, env), timeoutMs: DEFAULT_PROBE_TIMEOUT_MS, signal })).ok
     : false;
   const preferredBackend: PdfRenderBackend = pdftoppm ? 'pdftoppm' : pymupdf ? 'pymupdf' : gs ? 'gs' : 'pure_js_fallback';
   return { pdftoppm, pymupdf, gs, preferredBackend };
@@ -200,6 +270,9 @@ export async function renderPdfPagesToPng(
   if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.byteLength === 0) {
     throw new Error('renderPdfPagesToPng requires a non-empty PDF Buffer.');
   }
+  if (opts?.signal?.aborted) {
+    throw makeRenderAbortError('PDF page rendering cancelled by caller AbortSignal.', opts.signal);
+  }
   const dpi = resolveVisionRenderDpi(opts?.dpi, opts?.env);
   const timeoutMs = Math.max(1_000, opts?.timeoutMs ?? DEFAULT_RENDER_SUBPROCESS_TIMEOUT_MS);
   const meta = await inspectPdfMetadataWithPdfjs(pdfBuffer);
@@ -230,7 +303,7 @@ export async function renderPdfPagesToPng(
       : ['pdftoppm', 'pymupdf', 'gs', 'pure_js_fallback'];
     const availability: PdfRendererAvailability = opts?.forceBackend === 'pure_js_fallback'
       ? { pdftoppm: null, pymupdf: false, gs: null, preferredBackend: 'pure_js_fallback' }
-      : await detectAvailablePdfRenderers(opts?.env);
+      : await detectAvailablePdfRenderers(opts?.env, opts?.signal);
 
     const subprocessSpecs: Record<
       Exclude<PdfRenderBackend, 'pure_js_fallback'>,
@@ -264,6 +337,9 @@ export async function renderPdfPagesToPng(
     const errors: string[] = [];
 
     for (const backend of backendsToTry) {
+      if (opts?.signal?.aborted) {
+        throw makeRenderAbortError('PDF page rendering cancelled by caller AbortSignal.', opts.signal);
+      }
       if (backend === 'pure_js_fallback') {
         for (let p = startPage; p <= endPage; p++) {
           const dim = meta.pageDimensions[p - 1] ?? { width: 612, height: 792 };
@@ -281,7 +357,13 @@ export async function renderPdfPagesToPng(
         errors.push(spec.missing);
         continue;
       }
-      const res = await execFileSafe(bin, spec.args(), { cwd: tempDir, env: safeEnv, timeoutMs });
+      let res: { ok: boolean; stderr: string; errorMessage?: string };
+      try {
+        res = await execFileSafe(bin, spec.args(), { cwd: tempDir, env: safeEnv, timeoutMs, signal: opts?.signal });
+      } catch (err) {
+        if (isRenderAbortError(err, opts?.signal)) throw err;
+        res = { ok: false, stderr: '', errorMessage: err instanceof Error ? err.message : String(err) };
+      }
       if (res.ok) {
         const collected = await collectRenderedPngs(tempDir, spec.pattern, spec.mapPage);
         if (collected.length > 0) {
@@ -324,6 +406,7 @@ export async function renderSinglePdfPagePng(
     keepFiles: false,
     forceBackend: opts?.forceBackend,
     timeoutMs: opts?.timeoutMs,
+    signal: opts?.signal,
   });
   if (result.backend === 'pure_js_fallback' && !opts?.allowPureJsFallback) return null;
   const first = result.pages[0];

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import {
   CASE_04_PROJECT_ID,
@@ -497,6 +497,7 @@ function hydrateSourceFromSnap(
       mimeType: row.mime_type ?? null,
       ...(row.blob_key ? { blobKey: row.blob_key } : {}),
     } : missingOriginalBlob && row.mime_type ? { mimeType: row.mime_type } : {}),
+    ...(row.content_sha256 ? { contentSha256: row.content_sha256 } : {}),
     ...(row.ingest_status && row.ingest_status !== 'ready' ? { ingestStatus: row.ingest_status } : {}),
   };
 }
@@ -593,6 +594,50 @@ function hydrateArtifactFromRow(
   };
 }
 
+function pruneSoftDeletedGraphOrphans(params: {
+  governed: ApplyUserGraphOverridesOutput;
+  activeSourceIds: ReadonlySet<string>;
+  activeSliceIds: ReadonlySet<string>;
+  deletedMentionNodeIds: ReadonlySet<string>;
+  tripleHadSupportIds: ReadonlySet<string>;
+}): { canonicalNodes: CanonicalNodeMeta[]; relations: RelationTriple[]; droppedNodeIds: Set<string>; droppedEdgeIds: Set<string> } {
+  const { governed, activeSourceIds, activeSliceIds, deletedMentionNodeIds, tripleHadSupportIds } = params;
+  const activeMentionNodeIds = new Set(governed.mentions.map((m) => m.canonicalNodeId));
+  const resolvedDeletedNodeIds = new Set<string>();
+  for (const nid of deletedMentionNodeIds) {
+    resolvedDeletedNodeIds.add(nid);
+    resolvedDeletedNodeIds.add(governed.resolveNodeId(nid));
+  }
+
+  const droppedNodeIds = new Set<string>();
+  const canonicalNodes = governed.canonicalNodes.filter((n) => {
+    const isOrphanFromTrash = !activeMentionNodeIds.has(n.id) && resolvedDeletedNodeIds.has(n.id);
+    if (isOrphanFromTrash) {
+      droppedNodeIds.add(n.id);
+      return false;
+    }
+    return true;
+  });
+  const survivingNodeIds = new Set(canonicalNodes.map((n) => n.id));
+
+  const droppedEdgeIds = new Set<string>();
+  const relations: RelationTriple[] = [];
+  for (const r of governed.relations) {
+    const nextSourceIds = r.sourceIds.filter((sid) => activeSourceIds.has(sid));
+    const nextSliceIds = r.sliceIds.filter((sid) => activeSliceIds.has(sid));
+    const hadSupport = tripleHadSupportIds.has(r.id) || r.sourceIds.length > 0 || r.sliceIds.length > 0;
+    const missingEndpoint = !survivingNodeIds.has(r.fromNodeId) || !survivingNodeIds.has(r.toNodeId);
+    const lostAllSupport = hadSupport && nextSourceIds.length === 0 && nextSliceIds.length === 0;
+    if (missingEndpoint || lostAllSupport) {
+      droppedEdgeIds.add(r.id);
+      continue;
+    }
+    relations.push({ ...r, sourceIds: nextSourceIds, sliceIds: nextSliceIds });
+  }
+
+  return { canonicalNodes, relations, droppedNodeIds, droppedEdgeIds };
+}
+
 function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<string, unknown>): StudioState {
   const rawProject = parseJsonValue<SnapProjectRow | null>(snap.project, null);
   if (!rawProject) throw new ProjectNotFoundError(projectId);
@@ -612,6 +657,13 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
   const sources = parseJsonValue<SnapSourceRow[]>(snap.sources, []).map((s) =>
     hydrateSourceFromSnap(projectId, s, anchorsBySource.get(s.id) ?? [], missingBlobIds),
   );
+  const activeSourceIds = new Set(sources.map((s) => s.id));
+  const deletedMentionNodeIds = new Set(
+    parseJsonValue<string[]>(snap.deletedMentionNodeIds, []).filter((id): id is string => typeof id === 'string' && id.length > 0),
+  );
+  const deletedTripleSliceIds = new Set(
+    parseJsonValue<string[]>(snap.deletedTripleSliceIds, []).filter((id): id is string => typeof id === 'string' && id.length > 0),
+  );
   const projectThemes: ProjectThemeItem[] = parseJsonValue<SnapThemeRow[]>(snap.themes, []).map((pt) => ({
     id: pt.id, slug: pt.slug, label: pt.label, takeaway: pt.takeaway ?? '', description: pt.description ?? '', origin: pt.origin ?? 'agent',
   }));
@@ -628,6 +680,7 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
     ...(ds.highlight_span !== null && ds.highlight_span !== undefined ? { highlightSpan: ds.highlight_span } : {}),
     boundary: ds.epistemic_boundary ?? '', focused: Boolean(ds.focused),
   }));
+  const activeSliceIds = new Set(slices.map((sl) => sl.id));
 
   const { entityPool, relationPool, lenses } = projectOntologyLenses(
     parseJsonValue<SnapEntityTypeRow[]>(snap.entityTypes, []).map((et) => ({
@@ -654,11 +707,41 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
 
   const tripleSlicesByTriple = new Map<string, Array<{ sliceId: string; sourceId: string }>>();
   for (const ts of parseJsonValue<SnapTripleSliceRow[]>(snap.tripleSlices, [])) {
+    if (!activeSourceIds.has(ts.source_id) || !activeSliceIds.has(ts.slice_id)) continue;
     const arr = tripleSlicesByTriple.get(ts.triple_id);
     if (arr) arr.push({ sliceId: ts.slice_id, sourceId: ts.source_id });
     else tripleSlicesByTriple.set(ts.triple_id, [{ sliceId: ts.slice_id, sourceId: ts.source_id }]);
   }
   const rawNodes = parseJsonValue<SnapNodeRow[]>(snap.nodes, []);
+  const rawTriples = parseJsonValue<SnapTripleRow[]>(snap.triples, []);
+  const rawOverrides = parseJsonValue<SnapOverrideRow[]>(snap.overrides, []);
+
+  const tripleHadSupportIds = new Set<string>(deletedTripleSliceIds);
+  const sanitizedTriples: RelationTriple[] = rawTriples.map((row) => {
+    const tsRows = tripleSlicesByTriple.get(row.id) ?? [];
+    const origSourceIds = row.source_ids?.length ? row.source_ids : tsRows.map((t) => t.sourceId);
+    if (origSourceIds.length > 0 || tsRows.length > 0) tripleHadSupportIds.add(row.id);
+    return {
+      id: row.id, relationTypeId: row.relation_type_id, fromNodeId: row.from_node_id, toNodeId: row.to_node_id,
+      sourceIds: Array.from(new Set([
+        ...origSourceIds.filter((sid) => activeSourceIds.has(sid)),
+        ...tsRows.map((t) => t.sourceId),
+      ])),
+      sliceIds: tsRows.map((t) => t.sliceId),
+      evidenceNote: row.evidence_note ?? '', confidence: Number(row.confidence),
+      status: row.status, trustTier: row.trust_tier, edgeNature: row.edge_nature,
+      ...(row.judgment_reason ? { judgmentReason: row.judgment_reason } : {}),
+    };
+  });
+  for (const ov of rawOverrides) {
+    if (ov.active !== false && ov.override_kind === 'add_edge') {
+      const ovId = ov.target_edge_id || `REL-OV-${ov.id}`;
+      if ((ov.payload_json?.sourceIds?.length ?? 0) > 0 || (ov.payload_json?.sliceIds?.length ?? 0) > 0) {
+        tripleHadSupportIds.add(ovId);
+      }
+    }
+  }
+
   const governed = applyUserGraphOverrides({
     canonicalNodes: rawNodes.map((row) => ({
       id: row.id, canonicalName: row.canonical_name, primaryTypeId: row.primary_type_id, layoutX: Number(row.layout_x), layoutY: Number(row.layout_y),
@@ -666,31 +749,31 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
       ...(row.description ? { description: row.description } : {}),
     })),
     nodeMergedIntoMap: new Map(rawNodes.map((row) => [row.id, row.merged_into_id ?? null])),
-    mentions: parseJsonValue<SnapMentionRow[]>(snap.mentions, []).map((em) => ({
-      id: em.id, canonicalNodeId: em.canonical_node_id, canonicalName: em.canonical_name, entityTypeId: em.entity_type_id, sourceId: em.source_id,
-      ...(em.slice_id ? { sliceId: em.slice_id } : {}),
-      ...(em.anchor_id ? { anchorId: em.anchor_id } : {}),
-      locator: em.locator,
-      ...(em.segment_id ? { segmentId: em.segment_id } : {}),
-      ...(em.region_id ? { regionId: em.region_id } : {}),
-      excerpt: em.excerpt, confidence: Number(em.confidence), rationale: em.rationale ?? '', status: em.status,
-    })),
-    relations: parseJsonValue<SnapTripleRow[]>(snap.triples, []).map((row) => {
-      const tsRows = tripleSlicesByTriple.get(row.id) ?? [];
-      return {
-        id: row.id, relationTypeId: row.relation_type_id, fromNodeId: row.from_node_id, toNodeId: row.to_node_id,
-        sourceIds: row.source_ids?.length ? [...row.source_ids] : Array.from(new Set(tsRows.map((t) => t.sourceId))),
-        sliceIds: tsRows.map((t) => t.sliceId),
-        evidenceNote: row.evidence_note ?? '', confidence: Number(row.confidence),
-        status: row.status, trustTier: row.trust_tier, edgeNature: row.edge_nature,
-        ...(row.judgment_reason ? { judgmentReason: row.judgment_reason } : {}),
-      };
-    }),
-    overrides: parseJsonValue<SnapOverrideRow[]>(snap.overrides, []).map((ov) => ({
+    mentions: parseJsonValue<SnapMentionRow[]>(snap.mentions, [])
+      .filter((em) => activeSourceIds.has(em.source_id))
+      .map((em) => ({
+        id: em.id, canonicalNodeId: em.canonical_node_id, canonicalName: em.canonical_name, entityTypeId: em.entity_type_id, sourceId: em.source_id,
+        ...(em.slice_id ? { sliceId: em.slice_id } : {}),
+        ...(em.anchor_id ? { anchorId: em.anchor_id } : {}),
+        locator: em.locator,
+        ...(em.segment_id ? { segmentId: em.segment_id } : {}),
+        ...(em.region_id ? { regionId: em.region_id } : {}),
+        excerpt: em.excerpt, confidence: Number(em.confidence), rationale: em.rationale ?? '', status: em.status,
+      })),
+    relations: sanitizedTriples,
+    overrides: rawOverrides.map((ov) => ({
       id: ov.id, overrideKind: ov.override_kind, targetNodeId: ov.target_node_id ?? null, mergedIntoNodeId: ov.merged_into_node_id ?? null,
       targetEdgeId: ov.target_edge_id ?? null, fromNodeId: ov.from_node_id ?? null, relationTypeId: ov.relation_type_id ?? null,
       toNodeId: ov.to_node_id ?? null, payload: ov.payload_json ?? {}, reason: ov.reason ?? '', active: ov.active !== false,
     })),
+  });
+
+  const pruned = pruneSoftDeletedGraphOrphans({
+    governed,
+    activeSourceIds,
+    activeSliceIds,
+    deletedMentionNodeIds,
+    tripleHadSupportIds,
   });
 
   const artifactHistory = parseJsonValue<SnapArtifactRow[]>(snap.artifacts, []).map(hydrateArtifactFromSnap);
@@ -714,23 +797,25 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
   const rawSel = ui.selectedGraphItemId ?? null;
   let selectedGraphItemId: string | null = null;
   if (rawSel) {
-    if (governed.relations.some((r) => r.id === rawSel)) selectedGraphItemId = rawSel;
+    if (pruned.relations.some((r) => r.id === rawSel)) selectedGraphItemId = rawSel;
     else {
       const rId = governed.resolveNodeId(rawSel);
-      const deleted = governed.deletedNodeIds.has(rawSel) || governed.deletedNodeIds.has(rId);
-      const exists = governed.canonicalNodes.some((n) => n.id === rId)
+      const deleted = governed.deletedNodeIds.has(rawSel) || governed.deletedNodeIds.has(rId) || pruned.droppedNodeIds.has(rId) || pruned.droppedEdgeIds.has(rawSel);
+      const exists = pruned.canonicalNodes.some((n) => n.id === rId)
         || governed.mentions.some((m) => m.canonicalNodeId === rId && m.status !== 'rejected');
       selectedGraphItemId = !deleted && exists ? rId : null;
     }
   }
+  const sourceFilterId = ui.sourceFilterId && activeSourceIds.has(ui.sourceFilterId) ? ui.sourceFilterId : null;
+  const highlightedSliceId = ui.highlightedSliceId && activeSliceIds.has(ui.highlightedSliceId) ? ui.highlightedSliceId : null;
 
   return {
     projectId: rawProject.id, projectTitle: rawProject.title, caseDossierTitle: rawProject.case_dossier_title,
     isCase04Seed: Boolean(rawProject.is_case04_seed),
     stage: normalizeWorkspaceStage(rawProject.active_stage, ui),
-    sourcesSubPage: ui.sourcesSubPage ?? 'curation', highlightedSliceId: ui.highlightedSliceId ?? null,
+    sourcesSubPage: ui.sourcesSubPage ?? 'curation', highlightedSliceId,
     sources, slices,
-    sourceFilterId: ui.sourceFilterId ?? null, curateModalityFilter: ui.curateModalityFilter ?? null,
+    sourceFilterId, curateModalityFilter: ui.curateModalityFilter ?? null,
     curateContentCategoryFilter: ui.curateContentCategoryFilter ?? null, curateSignalFilterId: ui.curateSignalFilterId ?? null,
     activeSliceTheme: isPresetSliceFocusThemeId(activeThemeSlug) ? activeThemeSlug : 'all',
     activeThemeSlug, projectThemes, sourcesSidebarCollapsed: Boolean(ui.sourcesSidebarCollapsed),
@@ -738,7 +823,7 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
     activeLens: isPresetOntologyLensId(resolvedLensSlug) ? resolvedLensSlug : resolvedLensSlug ? 'custom' : 'balanced',
     activeLensId: resolvedLensSlug, lenses, schemaVersion: Number(rawProject.schema_version ?? 0),
     entityTypes: activeEntityTypes, relationTypes: activeRelationTypes,
-    canonicalNodes: governed.canonicalNodes, mentions: governed.mentions, relations: governed.relations,
+    canonicalNodes: pruned.canonicalNodes, mentions: governed.mentions, relations: pruned.relations,
     selectedGraphItemId, graphCanvasFilter: ui.graphCanvasFilter ?? null, includeSuggestedInGraph: ui.includeSuggestedInGraph ?? true,
     activeArtifactKind: isLegacyArtifactKind(ui.activeArtifactKind)
       ? ui.activeArtifactKind
@@ -830,11 +915,17 @@ export async function ingestCase04Preset(
 }
 
 async function buildProjectSummary(db: AppDatabase, project: typeof schema.projects.$inferSelect): Promise<ProjectSummary> {
-  const [srcRows, slRows, nodeRows, edgeRows, ovRows] = await Promise.all([
+  const [srcRows, slRows, nodeRows, edgeRows, activeMentionRows, deletedMentionRows, activeTsRows, deletedTsRows, ovRows] = await Promise.all([
     db.select({ id: schema.sources.id }).from(schema.sources)
-      .where(and(eq(schema.sources.projectId, project.id), eq(schema.sources.isStagedPreset, false))),
+      .where(and(eq(schema.sources.projectId, project.id), eq(schema.sources.isStagedPreset, false), isNull(schema.sources.deletedAt))),
     db.select({ id: schema.dataSlices.id }).from(schema.dataSlices)
-      .where(and(eq(schema.dataSlices.projectId, project.id), eq(schema.dataSlices.isStagedPreset, false))),
+      .innerJoin(schema.sources, eq(schema.dataSlices.sourceId, schema.sources.id))
+      .where(and(
+        eq(schema.dataSlices.projectId, project.id),
+        eq(schema.dataSlices.isStagedPreset, false),
+        eq(schema.sources.isStagedPreset, false),
+        isNull(schema.sources.deletedAt),
+      )),
     db.select({
       id: schema.canonicalNodes.id, canonicalName: schema.canonicalNodes.canonicalName,
       primaryTypeId: schema.canonicalNodes.primaryTypeId, layoutX: schema.canonicalNodes.layoutX,
@@ -847,27 +938,100 @@ async function buildProjectSummary(db: AppDatabase, project: typeof schema.proje
       fromNodeId: schema.relationTriples.fromNodeId, toNodeId: schema.relationTriples.toNodeId,
       edgeNature: schema.relationTriples.edgeNature, status: schema.relationTriples.status,
       trustTier: schema.relationTriples.trustTier, confidence: schema.relationTriples.confidence,
+      sourceIds: schema.relationTriples.sourceIds,
     }).from(schema.relationTriples)
       .where(and(eq(schema.relationTriples.projectId, project.id), eq(schema.relationTriples.isStagedPreset, false), eq(schema.relationTriples.active, true)))
       .orderBy(asc(schema.relationTriples.createdAt), asc(schema.relationTriples.id)),
+    db.select({
+      id: schema.entityMentions.id, canonicalNodeId: schema.entityMentions.canonicalNodeId,
+      canonicalName: schema.entityMentions.canonicalName, entityTypeId: schema.entityMentions.entityTypeId,
+      sourceId: schema.entityMentions.sourceId,
+    }).from(schema.entityMentions)
+      .innerJoin(schema.sources, eq(schema.entityMentions.sourceId, schema.sources.id))
+      .where(and(
+        eq(schema.entityMentions.projectId, project.id),
+        eq(schema.entityMentions.isStagedPreset, false),
+        eq(schema.sources.isStagedPreset, false),
+        isNull(schema.sources.deletedAt),
+      )),
+    db.selectDistinct({ canonicalNodeId: schema.entityMentions.canonicalNodeId })
+      .from(schema.entityMentions)
+      .innerJoin(schema.sources, eq(schema.entityMentions.sourceId, schema.sources.id))
+      .where(and(
+        eq(schema.entityMentions.projectId, project.id),
+        eq(schema.entityMentions.isStagedPreset, false),
+        isNotNull(schema.sources.deletedAt),
+      )),
+    db.select({
+      tripleId: schema.tripleSlices.tripleId, sliceId: schema.tripleSlices.sliceId, sourceId: schema.tripleSlices.sourceId,
+    }).from(schema.tripleSlices)
+      .innerJoin(schema.sources, eq(schema.tripleSlices.sourceId, schema.sources.id))
+      .where(and(
+        eq(schema.tripleSlices.projectId, project.id),
+        eq(schema.sources.isStagedPreset, false),
+        isNull(schema.sources.deletedAt),
+      )),
+    db.selectDistinct({ tripleId: schema.tripleSlices.tripleId })
+      .from(schema.tripleSlices)
+      .innerJoin(schema.sources, eq(schema.tripleSlices.sourceId, schema.sources.id))
+      .where(and(eq(schema.tripleSlices.projectId, project.id), isNotNull(schema.sources.deletedAt))),
     db.select().from(schema.userGraphOverrides)
       .where(and(eq(schema.userGraphOverrides.projectId, project.id), eq(schema.userGraphOverrides.active, true)))
       .orderBy(asc(schema.userGraphOverrides.createdAt), asc(schema.userGraphOverrides.id)),
   ]);
+  const activeSourceIds = new Set(srcRows.map((s) => s.id));
+  const activeSliceIds = new Set(slRows.map((s) => s.id));
+  const deletedMentionNodeIds = new Set(deletedMentionRows.map((r) => r.canonicalNodeId));
+  const tripleHadSupportIds = new Set(deletedTsRows.map((r) => r.tripleId));
+  const activeTsByTriple = new Map<string, Array<{ sliceId: string; sourceId: string }>>();
+  for (const ts of activeTsRows) {
+    if (!activeSourceIds.has(ts.sourceId) || !activeSliceIds.has(ts.sliceId)) continue;
+    const arr = activeTsByTriple.get(ts.tripleId);
+    if (arr) arr.push({ sliceId: ts.sliceId, sourceId: ts.sourceId });
+    else activeTsByTriple.set(ts.tripleId, [{ sliceId: ts.sliceId, sourceId: ts.sourceId }]);
+  }
+  const hasSoftDeleteImpact = deletedMentionNodeIds.size > 0 || tripleHadSupportIds.size > 0 || edgeRows.some((r) => r.sourceIds.some((sid) => !activeSourceIds.has(sid)));
   let nodeCount = nodeRows.length;
   let edgeCount = edgeRows.length;
-  if (ovRows.length > 0 || nodeRows.some((n) => Boolean(n.mergedIntoId))) {
+  if (ovRows.length > 0 || nodeRows.some((n) => Boolean(n.mergedIntoId)) || hasSoftDeleteImpact) {
+    const sanitizedRelations: RelationTriple[] = edgeRows.map((r) => {
+      const tsRows = activeTsByTriple.get(r.id) ?? [];
+      const origSourceIds = r.sourceIds.length > 0 ? r.sourceIds : tsRows.map((t) => t.sourceId);
+      if (origSourceIds.length > 0 || tsRows.length > 0) tripleHadSupportIds.add(r.id);
+      return {
+        ...r,
+        sourceIds: Array.from(new Set([...origSourceIds.filter((sid) => activeSourceIds.has(sid)), ...tsRows.map((t) => t.sourceId)])),
+        sliceIds: tsRows.map((t) => t.sliceId),
+        evidenceNote: '',
+      };
+    });
+    for (const ov of ovRows) {
+      if (ov.active && ov.overrideKind === 'add_edge') {
+        const ovId = ov.targetEdgeId || `REL-OV-${ov.id}`;
+        if ((ov.payloadJson?.sourceIds?.length ?? 0) > 0 || (ov.payloadJson?.sliceIds?.length ?? 0) > 0) tripleHadSupportIds.add(ovId);
+      }
+    }
     const governed = applyUserGraphOverrides({
       canonicalNodes: nodeRows.map((n) => ({
         id: n.id, canonicalName: n.canonicalName, primaryTypeId: n.primaryTypeId, layoutX: n.layoutX, layoutY: n.layoutY,
       })),
-      mentions: [],
-      relations: edgeRows.map((r) => ({ ...r, sourceIds: [], sliceIds: [], evidenceNote: '' })),
+      mentions: activeMentionRows.map((m) => ({
+        id: m.id, canonicalNodeId: m.canonicalNodeId, canonicalName: m.canonicalName, entityTypeId: m.entityTypeId,
+        sourceId: m.sourceId, locator: '', excerpt: '', confidence: 1, rationale: '', status: 'verified' as const,
+      })),
+      relations: sanitizedRelations,
       nodeMergedIntoMap: new Map(nodeRows.map((n) => [n.id, n.mergedIntoId ?? null])),
       overrides: ovRows.map((ov) => ({ ...ov, payload: ov.payloadJson ?? {} })),
     });
-    nodeCount = governed.canonicalNodes.length;
-    edgeCount = governed.relations.length;
+    const pruned = pruneSoftDeletedGraphOrphans({
+      governed,
+      activeSourceIds,
+      activeSliceIds,
+      deletedMentionNodeIds,
+      tripleHadSupportIds,
+    });
+    nodeCount = pruned.canonicalNodes.length;
+    edgeCount = pruned.relations.length;
   }
   return {
     id: project.id, title: project.title, description: project.description, caseDossierTitle: project.caseDossierTitle,
@@ -1014,7 +1178,7 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
   ] = await Promise.all([
     hydrateWorkspaceState(db, projectId),
     db.select().from(schema.sources)
-      .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.isStagedPreset, false)))
+      .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.isStagedPreset, false), isNull(schema.sources.deletedAt)))
       .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
     db.select().from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, projectId))
       .orderBy(asc(schema.sourceAnchors.sortOrder), asc(schema.sourceAnchors.id)),
@@ -1038,6 +1202,27 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
   const activeSrc = new Set(sourceRows.map((s) => s.id));
   const activeSl = new Set(ws.slices.map((s) => s.id));
   const activeTr = new Set(ws.relations.map((r) => r.id));
+  const survivingNodeIds = new Set<string>([
+    ...(ws.canonicalNodes ?? []).map((n) => n.id),
+    ...ws.mentions.map((m) => m.canonicalNodeId),
+    ...ws.relations.flatMap((r) => [r.fromNodeId, r.toNodeId]),
+  ]);
+  // Preserve merged-into nodes whose redirect chain leads to a surviving node.
+  const mergedMap = new Map(nodeRows.map((n) => [n.id, n.mergedIntoId ?? null]));
+  const exportNodeIds = new Set(survivingNodeIds);
+  for (const n of nodeRows) {
+    if (!n.mergedIntoId) continue;
+    let curr: string | null = n.mergedIntoId;
+    const seen = new Set<string>([n.id]);
+    while (curr && !seen.has(curr)) {
+      if (survivingNodeIds.has(curr)) {
+        exportNodeIds.add(n.id);
+        break;
+      }
+      seen.add(curr);
+      curr = mergedMap.get(curr) ?? null;
+    }
+  }
   const blobKeyBySrc = new Map(sourceRows.map((s) => [s.id, s.blobKey]));
   const { entityPool, relationPool, lenses } = projectOntologyLenses(
     entityTypeRows, relationTypeRows, lensRows, membershipRows,
@@ -1073,12 +1258,13 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
       })),
     },
     knowledgeGraph: {
-      canonicalNodes: nodeRows.map((n) => ({
+      canonicalNodes: nodeRows.filter((n) => exportNodeIds.has(n.id)).map((n) => ({
         id: n.id, canonicalName: n.canonicalName, aliases: [...(n.aliases ?? [])], primaryTypeId: n.primaryTypeId,
-        description: n.description, layoutX: n.layoutX, layoutY: n.layoutY, mergedIntoId: n.mergedIntoId ?? null,
+        description: n.description, layoutX: n.layoutX, layoutY: n.layoutY,
+        mergedIntoId: n.mergedIntoId && exportNodeIds.has(n.mergedIntoId) ? n.mergedIntoId : null,
       })),
       mentions: ws.mentions, relations: ws.relations,
-      tripleSlices: tripleSliceRows.filter((ts) => activeTr.has(ts.tripleId) && activeSl.has(ts.sliceId)).map((ts) => ({
+      tripleSlices: tripleSliceRows.filter((ts) => activeTr.has(ts.tripleId) && activeSl.has(ts.sliceId) && activeSrc.has(ts.sourceId)).map((ts) => ({
         id: ts.id, tripleId: ts.tripleId, sliceId: ts.sliceId, sourceId: ts.sourceId, sortOrder: ts.sortOrder,
       })),
       overrides: overrideRows.map((ov) => ({
@@ -1744,17 +1930,18 @@ export interface RebindSourceBlobInDbParams {
   mimeType: string;
   blobKey: string;
   sizeBytes: number;
+  contentSha256?: string | null;
 }
 
 export async function rebindSourceBlobInDb(db: AppDatabase, params: RebindSourceBlobInDbParams): Promise<{ previousBlobKey: string | null }> {
-  const { projectId, sourceId, filename, mimeType, blobKey, sizeBytes } = params;
+  const { projectId, sourceId, filename, mimeType, blobKey, sizeBytes, contentSha256 } = params;
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:curation'), hashtext(${projectId}))`);
     const [projectRow] = await tx.select().from(schema.projects).where(eq(schema.projects.id, projectId)).limit(1);
     if (!projectRow) throw new ProjectNotFoundError(projectId);
     const [existingSource] = await tx.select().from(schema.sources)
       .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId))).limit(1);
-    if (!existingSource) throw new SourceNotFoundError(projectId, sourceId);
+    if (!existingSource || existingSource.deletedAt !== null) throw new SourceNotFoundError(projectId, sourceId);
 
     const expectedMediaFamily = classifySourceMediaFamily(existingSource);
     const actualMediaFamily = classifyUploadedMediaFamily({ mimeType, filename });
@@ -1770,6 +1957,7 @@ export async function rebindSourceBlobInDb(db: AppDatabase, params: RebindSource
     const mediaUrl = `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/media`;
     await tx.update(schema.sources).set({
       filename, mimeType, blobKey, hasBlob: true, sizeBytes, mediaUrl,
+      ...(contentSha256 !== undefined ? { contentSha256 } : {}),
       imageUrl: existingSource.modality === 'image' ? mediaUrl : existingSource.imageUrl,
       ingestStatus: 'ready', ingestError: null, updatedAt: now,
     }).where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.id, sourceId)));

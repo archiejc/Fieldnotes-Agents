@@ -9,12 +9,15 @@ import type {
   BuildKnowledgeGraphResponse, CliHarnessId, CliHarnessStatus,
   CloudAuthConfigResponse, CodexCliStatus, CreateProjectRequest,
   CreateProjectResponse, CreateUserMcpTokenResponse, CurationPatchRequest,
-  DeleteProjectResponse, DeleteProviderResponse, HealthResponse,
+  DeleteProjectResponse, DeleteProviderResponse, DeleteSourceResponse,
+  DuplicateSourceHttpError, DuplicateSourceInfo, DuplicateUploadPolicy,
+  EmptyTrashResponse, HealthResponse,
   ImportProjectRequest, ImportProjectResponse, ListArtifactsResponse,
-  ListProjectsResponse, ListUserMcpTokensResponse, ModelNotConfiguredHttpError,
+  ListProjectsResponse, ListTrashedSourcesResponse, ListUserMcpTokensResponse,
+  ModelNotConfiguredHttpError,
   ModelOnboardingStatus, ParserServiceStatus, ProjectExportBundle,
   ProjectVisibility, RebindSourceBlobResponse, ResetModelsRequest,
-  ResetModelsResponse, SeedCase04Response, SidekickErrorPayload,
+  ResetModelsResponse, RestoreSourceResponse, SeedCase04Response, SidekickErrorPayload,
   SidekickMessageFinalPayload, SidekickPageUpdatePayload, SidekickSseEvent,
   SidekickSseEventMap, SidekickSseEventName, SidekickStatePatchPayload,
   SidekickStepPlanPayload, SidekickStepProgressPayload, SidekickStreamRequest,
@@ -45,6 +48,11 @@ export interface UploadSourceFileInput {
   file: File | Blob;
   filename?: string;
   title?: string;
+  duplicatePolicy?: DuplicateUploadPolicy;
+}
+
+export interface UploadSourceRequestOptions extends ApiRequestOptions {
+  duplicatePolicy?: DuplicateUploadPolicy;
 }
 
 export interface ModelNotConfiguredErrorPayload {
@@ -229,6 +237,91 @@ export function isModelNotConfiguredError(err: unknown): err is ModelNotConfigur
   );
 }
 
+export class DuplicateSourceApiError extends ApiHttpError {
+  override readonly errorCode = 'DUPLICATE_SOURCE' as const;
+  readonly existingSource: DuplicateSourceInfo;
+  readonly contentSha256: string;
+
+  constructor(payload: DuplicateSourceHttpError, status = 409) {
+    super(
+      status,
+      payload.message || `Duplicate source "${payload.existingSource.title}" already exists.`,
+      { errorCode: 'DUPLICATE_SOURCE', body: payload },
+    );
+    this.name = 'DuplicateSourceApiError';
+    this.existingSource = payload.existingSource;
+    this.contentSha256 = payload.contentSha256;
+  }
+}
+
+export function isDuplicateSourceError(err: unknown): err is DuplicateSourceApiError {
+  if (err instanceof DuplicateSourceApiError) return true;
+  if (!isRecord(err)) return false;
+  if (err.errorCode === 'DUPLICATE_SOURCE') return true;
+  if (isRecord(err.body) && (err.body.errorCode === 'DUPLICATE_SOURCE' || err.body.code === 'DUPLICATE_SOURCE')) return true;
+  return false;
+}
+
+export function extractDuplicateSourceInfo(err: unknown): DuplicateSourceInfo | null {
+  if (err instanceof DuplicateSourceApiError) return err.existingSource;
+  if (!isRecord(err)) return null;
+  const parseInfo = (src: Record<string, unknown>): DuplicateSourceInfo | null => {
+    const nested = isRecord(src.existingSource) ? src.existingSource : null;
+    const id = nonEmptyStr(nested?.id) ?? nonEmptyStr(src.existingSourceId);
+    if (!id) return null;
+    const title = nonEmptyStr(nested?.title) ?? nonEmptyStr(src.existingTitle) ?? id;
+    const filename = nonEmptyStr(nested?.filename) ?? title;
+    const rawMod = nested?.modality;
+    const modality =
+      rawMod === 'document' || rawMod === 'audio' || rawMod === 'image' || rawMod === 'video'
+        ? rawMod
+        : 'document';
+    const rawCount = nested?.sliceCount ?? src.existingSliceCount;
+    const sliceCount = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+      ? Math.floor(rawCount)
+      : 0;
+    return { id, title, filename, modality, sliceCount };
+  };
+  if (err.errorCode === 'DUPLICATE_SOURCE') {
+    const fromTop = parseInfo(err);
+    if (fromTop) return fromTop;
+  }
+  if (isRecord(err.body) && (err.body.errorCode === 'DUPLICATE_SOURCE' || err.body.code === 'DUPLICATE_SOURCE')) {
+    return parseInfo(err.body);
+  }
+  return null;
+}
+
+function buildDuplicateSourcePayload(parsed: unknown, rawText: string): DuplicateSourceHttpError {
+  const rec = isRecord(parsed) ? parsed : {};
+  const nested = isRecord(rec.existingSource) ? rec.existingSource : {};
+  const id = nonEmptyStr(nested.id) ?? nonEmptyStr(rec.existingSourceId) ?? 'unknown';
+  const title = nonEmptyStr(nested.title) ?? nonEmptyStr(rec.existingTitle) ?? id;
+  const filename = nonEmptyStr(nested.filename) ?? title;
+  const rawMod = nested.modality;
+  const modality =
+    rawMod === 'document' || rawMod === 'audio' || rawMod === 'image' || rawMod === 'video'
+      ? rawMod
+      : 'document';
+  const rawCount = nested.sliceCount ?? rec.existingSliceCount;
+  const sliceCount = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+    ? Math.floor(rawCount)
+    : 0;
+  const contentSha256 = nonEmptyStr(rec.contentSha256) ?? '';
+  const message = nonEmptyStr(rec.message) ?? nonEmptyStr(rec.error) ?? (rawText.trim() || `Duplicate source "${title}" already exists.`);
+  return {
+    errorCode: 'DUPLICATE_SOURCE',
+    code: 'DUPLICATE_SOURCE',
+    message,
+    error: message,
+    contentSha256,
+    existingSource: { id, title, filename, modality, sliceCount },
+    existingSourceId: id,
+    existingTitle: title,
+    existingSliceCount: sliceCount,
+  };
+}
+
 function createAbortError(reason?: unknown): Error {
   const msg = reason instanceof Error ? reason.message || 'The operation was aborted.' : typeof reason === 'string' && reason ? reason : 'The operation was aborted.';
   if (reason instanceof Error && reason.name === 'AbortError') return reason;
@@ -371,6 +464,9 @@ async function throwForNonOkResponse(res: Response, path?: string): Promise<neve
     throw new ApiHttpError(res.status, message, { errorCode, body: parsed !== undefined ? parsed : rawText });
   }
 
+  if (res.status === 409 && parseErrorCode(parsed) === 'DUPLICATE_SOURCE') {
+    throw new DuplicateSourceApiError(buildDuplicateSourcePayload(parsed, rawText), res.status);
+  }
   if (res.status === 428) {
     throw new ModelNotConfiguredApiError(buildModelNotConfiguredPayload(parsed, isHtml ? extractHtmlSummary(rawText) : rawText, 'multimodal_ingest'), res.status);
   }
@@ -573,7 +669,7 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
           });
         }
       } catch (err) {
-        if (sig?.aborted || isAbortError(err) || err instanceof ModelNotConfiguredApiError) throw err;
+        if (sig?.aborted || isAbortError(err) || err instanceof ModelNotConfiguredApiError || err instanceof DuplicateSourceApiError) throw err;
         const transient =
           (err instanceof ApiHttpError && (err.errorCode === 'GATEWAY_HTML_ERROR' || err.errorCode === 'UNEXPECTED_HTML_RESPONSE' || TRANSIENT_GATEWAY_STATUSES.has(err.status))) ||
           (retryNet && !(err instanceof ApiHttpError));
@@ -595,13 +691,25 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       opts,
     );
 
-  const uploadMultipart = <T>(path: string, file: File | Blob, filename: string, title: string | undefined, opts?: ApiRequestOptions) =>
+  const uploadMultipart = <T>(
+    path: string,
+    file: File | Blob,
+    filename: string,
+    title: string | undefined,
+    opts?: ApiRequestOptions,
+    extraFields?: Record<string, string | undefined>,
+  ) =>
     requestJson<T>(
       path,
       () => {
         const formData = new FormData();
         formData.append('file', file, filename);
         if (title?.trim()) formData.append('title', title.trim());
+        if (extraFields) {
+          for (const [k, v] of Object.entries(extraFields)) {
+            if (typeof v === 'string' && v.trim()) formData.append(k, v.trim());
+          }
+        }
         return { method: 'POST', body: formData };
       },
       opts,
@@ -631,15 +739,23 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
   const uploadSourceFile = (
     projectId: string,
     fileOrInput: File | Blob | UploadSourceFileInput,
-    titleOrOpts?: string | ApiRequestOptions,
-    maybeOpts?: ApiRequestOptions,
+    titleOrOpts?: string | UploadSourceRequestOptions,
+    maybeOpts?: UploadSourceRequestOptions,
   ): Promise<UploadSourceResponse> => {
     const isInput = typeof fileOrInput === 'object' && fileOrInput !== null && !(fileOrInput instanceof Blob) && 'file' in fileOrInput;
     const file = isInput ? fileOrInput.file : fileOrInput;
     const title = isInput ? fileOrInput.title : typeof titleOrOpts === 'string' ? titleOrOpts : undefined;
     const opts = isInput ? (typeof titleOrOpts === 'object' && titleOrOpts !== null ? titleOrOpts : maybeOpts) : typeof titleOrOpts === 'string' ? maybeOpts : titleOrOpts;
+    const duplicatePolicy = (isInput ? fileOrInput.duplicatePolicy : undefined) ?? opts?.duplicatePolicy;
     const name = (isInput && fileOrInput.filename) || (typeof File !== 'undefined' && file instanceof File && file.name ? file.name : 'upload.bin');
-    return uploadMultipart<UploadSourceResponse>(`/api/projects/${enc(projectId)}/sources/upload`, file, name, title, opts);
+    return uploadMultipart<UploadSourceResponse>(
+      `/api/projects/${enc(projectId)}/sources/upload`,
+      file,
+      name,
+      title,
+      opts,
+      duplicatePolicy ? { duplicatePolicy } : undefined,
+    );
   };
 
   const rebindSourceBlob = (projectId: string, sourceId: string, file: File | Blob, opts?: ApiRequestOptions) => {
@@ -764,6 +880,20 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     uploadSourceFile, rebindSourceBlob,
     resliceSource: (projectId: string, sourceId: string, opts?: ApiRequestOptions) =>
       sendJson<UploadSourceResponse>('POST', `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/reslice`, undefined, opts, { Accept: 'application/json' }),
+    deleteSource: (projectId: string, sourceId: string, opts?: { permanent?: boolean } & ApiRequestOptions) =>
+      sendJson<DeleteSourceResponse>(
+        'DELETE',
+        `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}${opts?.permanent ? '?permanent=true' : ''}`,
+        undefined,
+        opts,
+        { Accept: 'application/json' },
+      ),
+    restoreSource: (projectId: string, sourceId: string, opts?: ApiRequestOptions) =>
+      sendJson<RestoreSourceResponse>('POST', `/api/projects/${enc(projectId)}/sources/${enc(sourceId)}/restore`, undefined, opts, { Accept: 'application/json' }),
+    listTrashedSources: (projectId: string, opts?: ApiRequestOptions) =>
+      getJson<ListTrashedSourcesResponse>(`/api/projects/${enc(projectId)}/sources/trash`, opts, { Accept: 'application/json' }),
+    emptySourceTrash: (projectId: string, opts?: ApiRequestOptions) =>
+      sendJson<EmptyTrashResponse>('DELETE', `/api/projects/${enc(projectId)}/sources/trash`, undefined, opts, { Accept: 'application/json' }),
     createSourceNote: (projectId: string, req: AddNoteSourceRequest, opts?: ApiRequestOptions) =>
       sendJson<UploadSourceResponse>('POST', `/api/projects/${enc(projectId)}/sources/note`, req, opts),
     ingestSourcePreset: (projectId: string, req: AddPresetSourceRequest | string, opts?: ApiRequestOptions) =>
@@ -818,7 +948,8 @@ export const {
   getHealth, getBootstrap, listProjects, createProject, seedCase04Project,
   activateProject, deleteProject, getWorkspace, getProjectExportUrl, fetchProjectExport,
   downloadProjectExport, importProjectBackup, uploadSourceFile, rebindSourceBlob,
-  resliceSource, createSourceNote, ingestSourcePreset, patchCuration, getSourceMediaUrl,
+  resliceSource, deleteSource, restoreSource, listTrashedSources, emptySourceTrash,
+  createSourceNote, ingestSourcePreset, patchCuration, getSourceMediaUrl,
   getBlobUrl, switchOntologyLens, buildKnowledgeGraph, getModelStatus, getCodexStatus,
   getAntigravityAcpStatus, getCliHarnessesStatus, getParserServiceStatus,
   getProvidersStatus, getMcpInstallGuide, upsertModelProvider,

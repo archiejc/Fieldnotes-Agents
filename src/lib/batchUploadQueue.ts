@@ -1,6 +1,6 @@
 import type { SourceModality } from '../domain/data';
-import type { ModelOnboardingStatus, TaskModelSlot } from '../domain/apiTypes';
-import { isModelNotConfiguredError } from '../api/client';
+import type { DuplicateSourceInfo, ModelOnboardingStatus, TaskModelSlot } from '../domain/apiTypes';
+import { extractDuplicateSourceInfo, isModelNotConfiguredError } from '../api/client';
 
 export const MAX_BATCH_UPLOAD_BYTES = 50 * 1024 * 1024;
 export const SUPPORTED_UPLOAD_ACCEPT =
@@ -19,7 +19,8 @@ export const MODALITY_MATCHERS: ReadonlyArray<{
 ];
 
 export type UploadFileValidationCode = 'unsupported_format' | 'empty_file' | 'file_too_large';
-export type BatchQueueItemStatus = 'pending' | 'uploading' | 'succeeded' | 'failed';
+export type BatchQueueItemStatus = 'pending' | 'uploading' | 'duplicate' | 'succeeded' | 'skipped' | 'cancelled' | 'failed';
+export type DuplicateConflictAction = 'skip' | 'replace' | 'keep_both' | 'cancel';
 
 export interface BatchQueueItem {
   id: string;
@@ -30,6 +31,7 @@ export interface BatchQueueItem {
   status: BatchQueueItemStatus;
   error?: string | null;
   customTitle?: string | null;
+  duplicateInfo?: DuplicateSourceInfo | null;
 }
 
 export interface BatchValidationError {
@@ -49,11 +51,15 @@ export interface BatchQueueSummary {
   total: number;
   pendingCount: number;
   uploadingCount: number;
+  duplicateCount: number;
   succeededCount: number;
+  skippedCount: number;
+  cancelledCount: number;
   failedCount: number;
   rejectedCount: number;
   hasPending: boolean;
   hasFailed: boolean;
+  hasCancelled: boolean;
   isUploading: boolean;
   allSucceeded: boolean;
 }
@@ -75,6 +81,9 @@ export interface BatchRunResult {
   succeededCount: number;
   failedCount: number;
   skippedCount: number;
+  duplicateCount: number;
+  cancelledCount: number;
+  cancelled: boolean;
   stoppedByModelNotConfigured: boolean;
   modelNotConfiguredInfo?: ModelNotConfiguredInfo;
   items: BatchQueueItem[];
@@ -158,12 +167,12 @@ export function enqueueFiles(
   if (!files.length) return state;
   const nextItems = [...state.items];
   const nextRejected = [...state.rejected];
-  const activeKey = (f: Pick<File, 'name' | 'size' | 'lastModified'>) =>
-    `${f.name}::${f.size}::${typeof f.lastModified === 'number' ? f.lastModified : 0}`;
-  const seenActive = new Set(
+  // Only dedupe exact same File object reference in active queue so distinct File instances
+  // that share name/size/lastModified (different contents) are NEVER silently swallowed.
+  const seenFileRefs = new Set<File>(
     nextItems
-      .filter((it) => it.status === 'pending' || it.status === 'uploading')
-      .map((it) => activeKey(it.file)),
+      .filter((it) => it.status === 'pending' || it.status === 'uploading' || it.status === 'duplicate')
+      .map((it) => it.file),
   );
   const seenRejected = new Set(nextRejected.map((r) => `${r.name}::${r.size}::${r.code}`));
 
@@ -183,9 +192,8 @@ export function enqueueFiles(
       }
       continue;
     }
-    const key = activeKey(file);
-    if (seenActive.has(key)) continue;
-    seenActive.add(key);
+    if (seenFileRefs.has(file)) continue;
+    seenFileRefs.add(file);
     nextItems.push({
       id: makeId(),
       file,
@@ -194,6 +202,7 @@ export function enqueueFiles(
       modality: check.modality,
       status: 'pending',
       error: null,
+      duplicateInfo: null,
     });
   }
   return { items: nextItems, rejected: nextRejected };
@@ -202,7 +211,7 @@ export function enqueueFiles(
 export function updateQueueItem(
   state: BatchQueueState,
   id: string,
-  patch: Partial<Pick<BatchQueueItem, 'status' | 'error' | 'customTitle'>>,
+  patch: Partial<Pick<BatchQueueItem, 'status' | 'error' | 'customTitle' | 'duplicateInfo'>>,
 ): BatchQueueState {
   return {
     ...state,
@@ -231,7 +240,18 @@ export function resetFailedItemsToPending(state: BatchQueueState, itemId?: strin
     items: state.items.map((it) => {
       if (it.status !== 'failed') return it;
       if (itemId && it.id !== itemId) return it;
-      return { ...it, status: 'pending', error: null };
+      return { ...it, status: 'pending', error: null, duplicateInfo: null };
+    }),
+  };
+}
+
+export function resetCancelledItemsToPending(state: BatchQueueState, itemId?: string): BatchQueueState {
+  return {
+    ...state,
+    items: state.items.map((it) => {
+      if (it.status !== 'cancelled') return it;
+      if (itemId && it.id !== itemId) return it;
+      return { ...it, status: 'pending', error: null, duplicateInfo: null };
     }),
   };
 }
@@ -239,12 +259,18 @@ export function resetFailedItemsToPending(state: BatchQueueState, itemId?: strin
 export function summarizeBatchQueue(state: BatchQueueState): BatchQueueSummary {
   let pendingCount = 0;
   let uploadingCount = 0;
+  let duplicateCount = 0;
   let succeededCount = 0;
+  let skippedCount = 0;
+  let cancelledCount = 0;
   let failedCount = 0;
   for (const it of state.items) {
     if (it.status === 'pending') pendingCount += 1;
     else if (it.status === 'uploading') uploadingCount += 1;
+    else if (it.status === 'duplicate') duplicateCount += 1;
     else if (it.status === 'succeeded') succeededCount += 1;
+    else if (it.status === 'skipped') skippedCount += 1;
+    else if (it.status === 'cancelled') cancelledCount += 1;
     else if (it.status === 'failed') failedCount += 1;
   }
   const total = state.items.length;
@@ -253,13 +279,26 @@ export function summarizeBatchQueue(state: BatchQueueState): BatchQueueSummary {
     total,
     pendingCount,
     uploadingCount,
+    duplicateCount,
     succeededCount,
+    skippedCount,
+    cancelledCount,
     failedCount,
     rejectedCount,
     hasPending: pendingCount > 0,
     hasFailed: failedCount > 0,
+    hasCancelled: cancelledCount > 0,
     isUploading: uploadingCount > 0,
-    allSucceeded: total > 0 && succeededCount === total && pendingCount === 0 && uploadingCount === 0 && failedCount === 0 && rejectedCount === 0,
+    allSucceeded:
+      total > 0 &&
+      succeededCount === total &&
+      pendingCount === 0 &&
+      uploadingCount === 0 &&
+      duplicateCount === 0 &&
+      skippedCount === 0 &&
+      cancelledCount === 0 &&
+      failedCount === 0 &&
+      rejectedCount === 0,
   };
 }
 
@@ -299,26 +338,44 @@ export interface RunBatchUploadQueueOptions {
   items: ReadonlyArray<BatchQueueItem>;
   isEn: boolean;
   singleCustomTitle?: string;
-  uploadFile: (file: File, customTitle?: string) => Promise<void>;
-  onItemStatusChange?: (id: string, patch: Partial<Pick<BatchQueueItem, 'status' | 'error'>>) => void;
+  signal?: AbortSignal;
+  uploadFile: (
+    file: File,
+    customTitle?: string,
+    opts?: { signal?: AbortSignal; duplicatePolicy?: 'replace' | 'keep_both' },
+  ) => Promise<void>;
+  onItemStatusChange?: (
+    id: string,
+    patch: Partial<Pick<BatchQueueItem, 'status' | 'error' | 'duplicateInfo'>>,
+  ) => void;
+  onDuplicateConflict?: (
+    item: BatchQueueItem,
+    info: DuplicateSourceInfo,
+  ) => Promise<DuplicateConflictAction>;
   onProgress?: (progress: BatchRunProgress | null) => void;
   isCancelled?: () => boolean;
   getCurrentItems?: () => ReadonlyArray<BatchQueueItem>;
   targetItemIds?: ReadonlySet<string> | ReadonlyArray<string>;
 }
 
+const isAbortLikeError = (err: unknown, signal?: AbortSignal): boolean =>
+  Boolean(signal?.aborted) || (typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError');
+
 /**
  * Executes pending items sequentially (`concurrency = 1`) to serialize PGlite writes
  * and report deterministic per-file progress (1 / N, 2 / N, ...).
- * Continues past individual file failures; halts cleanly on 428 MODEL_NOT_CONFIGURED.
+ * Supports cooperative/abort cancellation, 409 DUPLICATE_SOURCE resolution callbacks,
+ * continues past individual file failures, and halts cleanly on 428 MODEL_NOT_CONFIGURED.
  */
 export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): Promise<BatchRunResult> {
   const {
     items,
     isEn,
     singleCustomTitle,
+    signal,
     uploadFile,
     onItemStatusChange,
+    onDuplicateConflict,
     onProgress,
     isCancelled,
     getCurrentItems,
@@ -332,18 +389,38 @@ export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): 
     .map((it, idx) => (it.status === 'pending' && (!targetIdSet || targetIdSet.has(it.id)) ? idx : -1))
     .filter((idx) => idx >= 0);
 
-  const totalInRun = pendingIndices.length;
+  const totalInitial = pendingIndices.length;
   const useSingleTitle = working.length === 1 && typeof singleCustomTitle === 'string' && singleCustomTitle.trim().length > 0;
 
   let succeededCount = 0;
   let failedCount = 0;
   let skippedCount = 0;
+  let duplicateCount = 0;
+  let cancelledCount = 0;
+  let cancelled = false;
   let stoppedByModelNotConfigured = false;
   let modelNotConfiguredInfo: ModelNotConfiguredInfo | undefined;
+  let attemptedInRun = 0;
 
-  for (let runPos = 0; runPos < totalInRun; runPos += 1) {
-    if (isCancelled?.()) {
-      skippedCount += totalInRun - runPos;
+  const countLiveRemainingPending = (fromRunPos: number): number => {
+    let count = 0;
+    for (let pos = fromRunPos; pos < totalInitial; pos += 1) {
+      const candidate = working[pendingIndices[pos]!];
+      if (!candidate) continue;
+      if (getCurrentItems) {
+        const live = getCurrentItems().find((it) => it.id === candidate.id);
+        if (live && live.status === 'pending') count += 1;
+      } else if (candidate.status === 'pending') {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  for (let runPos = 0; runPos < totalInitial; runPos += 1) {
+    if (signal?.aborted || isCancelled?.()) {
+      cancelled = true;
+      cancelledCount = countLiveRemainingPending(runPos);
       break;
     }
     const idx = pendingIndices[runPos]!;
@@ -364,39 +441,115 @@ export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): 
         ? singleCustomTitle!.trim()
         : (suggestSourceTitleFromFilename(item.name) || undefined));
 
+    const remainingAfter = countLiveRemainingPending(runPos + 1);
+    attemptedInRun += 1;
+
     item.status = 'uploading';
     item.error = null;
-    onItemStatusChange?.(item.id, { status: 'uploading', error: null });
+    item.duplicateInfo = null;
+    onItemStatusChange?.(item.id, { status: 'uploading', error: null, duplicateInfo: null });
     onProgress?.({
-      currentIndex: runPos + 1,
-      totalInRun,
+      currentIndex: attemptedInRun,
+      totalInRun: attemptedInRun + remainingAfter,
       currentItemId: item.id,
       currentFileName: item.name,
     });
 
-    try {
-      await uploadFile(item.file, customTitle);
-      item.status = 'succeeded';
-      item.error = null;
-      succeededCount += 1;
-      onItemStatusChange?.(item.id, { status: 'succeeded', error: null });
-    } catch (err: unknown) {
-      const mnc = extractModelNotConfiguredInfo(err, isEn);
-      if (mnc) {
-        // Restore interrupted item to pending so it can be resumed after engine setup
-        item.status = 'pending';
+    let duplicatePolicy: 'replace' | 'keep_both' | undefined;
+    let doneWithItem = false;
+
+    while (!doneWithItem) {
+      try {
+        await uploadFile(item.file, customTitle, { signal, duplicatePolicy });
+        item.status = 'succeeded';
         item.error = null;
-        onItemStatusChange?.(item.id, { status: 'pending', error: null });
-        stoppedByModelNotConfigured = true;
-        modelNotConfiguredInfo = mnc;
-        skippedCount += totalInRun - runPos;
-        break;
+        item.duplicateInfo = null;
+        succeededCount += 1;
+        onItemStatusChange?.(item.id, { status: 'succeeded', error: null, duplicateInfo: null });
+        doneWithItem = true;
+      } catch (err: unknown) {
+        if (isAbortLikeError(err, signal)) {
+          item.status = 'cancelled';
+          item.error = null;
+          onItemStatusChange?.(item.id, { status: 'cancelled', error: null });
+          cancelled = true;
+          cancelledCount = 1 + countLiveRemainingPending(runPos + 1);
+          doneWithItem = true;
+          break;
+        }
+        const mnc = extractModelNotConfiguredInfo(err, isEn);
+        if (mnc) {
+          // Restore interrupted item to pending so it can be resumed after engine setup
+          item.status = 'pending';
+          item.error = null;
+          onItemStatusChange?.(item.id, { status: 'pending', error: null });
+          stoppedByModelNotConfigured = true;
+          modelNotConfiguredInfo = mnc;
+          skippedCount += 1 + countLiveRemainingPending(runPos + 1);
+          doneWithItem = true;
+          break;
+        }
+        const dupInfo = extractDuplicateSourceInfo(err);
+        if (dupInfo) {
+          item.duplicateInfo = dupInfo;
+          if (!onDuplicateConflict) {
+            const message = defaultFormatError(err, isEn);
+            item.status = 'duplicate';
+            item.error = message;
+            duplicateCount += 1;
+            onItemStatusChange?.(item.id, { status: 'duplicate', error: message, duplicateInfo: dupInfo });
+            doneWithItem = true;
+            break;
+          }
+          item.status = 'duplicate';
+          item.error = null;
+          onItemStatusChange?.(item.id, { status: 'duplicate', error: null, duplicateInfo: dupInfo });
+          const action = await onDuplicateConflict({ ...item }, dupInfo);
+          if (action === 'cancel' || signal?.aborted || isCancelled?.()) {
+            item.status = 'cancelled';
+            item.error = null;
+            onItemStatusChange?.(item.id, { status: 'cancelled', error: null, duplicateInfo: dupInfo });
+            cancelled = true;
+            cancelledCount = 1 + countLiveRemainingPending(runPos + 1);
+            doneWithItem = true;
+            break;
+          }
+          if (action === 'skip') {
+            item.status = 'skipped';
+            item.error = null;
+            duplicateCount += 1;
+            skippedCount += 1;
+            onItemStatusChange?.(item.id, { status: 'skipped', error: null, duplicateInfo: dupInfo });
+            doneWithItem = true;
+            break;
+          }
+          // User chose 'replace' or 'keep_both' -> re-attempt upload with policy
+          if (getCurrentItems) {
+            const live = getCurrentItems().find((it) => it.id === item.id);
+            if (!live) {
+              skippedCount += 1;
+              doneWithItem = true;
+              break;
+            }
+          }
+          duplicatePolicy = action;
+          item.status = 'uploading';
+          item.error = null;
+          item.duplicateInfo = null;
+          onItemStatusChange?.(item.id, { status: 'uploading', error: null, duplicateInfo: null });
+          continue;
+        }
+        const message = defaultFormatError(err, isEn);
+        item.status = 'failed';
+        item.error = message;
+        failedCount += 1;
+        onItemStatusChange?.(item.id, { status: 'failed', error: message });
+        doneWithItem = true;
       }
-      const message = defaultFormatError(err, isEn);
-      item.status = 'failed';
-      item.error = message;
-      failedCount += 1;
-      onItemStatusChange?.(item.id, { status: 'failed', error: message });
+    }
+
+    if (cancelled || stoppedByModelNotConfigured) {
+      break;
     }
   }
 
@@ -406,6 +559,9 @@ export async function runBatchUploadQueue(options: RunBatchUploadQueueOptions): 
     succeededCount,
     failedCount,
     skippedCount,
+    duplicateCount,
+    cancelledCount,
+    cancelled,
     stoppedByModelNotConfigured,
     modelNotConfiguredInfo,
     items: working,

@@ -26,10 +26,12 @@ export function buildInvariantContractPrompt(
     '### INV — Execution & Tool Invariants',
     '- Grounded Evidence Only: Cite ONLY existing node, edge, and slice IDs (`[SLC-*]`) present in the active workspace payload. Never emit placeholders (`TODO`, `TBD`), empty sections, or dangling references.',
     '- Anti-Laundering Rule: Combining or merging edits never validates unsupported modifications; every retained change must independently provide verified workspace evidence.',
+    '- Capability Honesty: If an action is unsupported or lacks a matching tool, state the limitation directly; never pretend it succeeded.',
+    '- No False Completion: Never claim a change was completed unless a write tool executed and committed in this turn.',
     '- Persistence Guards: Respect Curate-First (no ontology/KG writes with 0 focused slices) and immutable `user_graph_overrides` locks (never revive deleted edges or split merged nodes).',
     ...(options.includeMcpBoundary
       ? [
-          '- Closed-World Tool Boundary: Use ONLY the attached `fieldnotes` MCP tools (`run_curation_scoper`, `run_ontology_architect`, `run_kg_extractor_resolver`, `run_epistemic_auditor`, `run_graph_curator`, `run_grounded_synthesizer`, `switch_research_lens`, `inspect_workspace`). Never invoke external connectors, shell actions, or interactive approval prompts.',
+          '- Closed-World Tool Boundary: Use ONLY the attached `fieldnotes` MCP tools (`run_curation_scoper`, `run_ontology_architect`, `run_kg_extractor_resolver`, `run_epistemic_auditor`, `run_graph_curator`, `run_grounded_synthesizer`, `switch_research_lens`, `inspect_workspace`, `find_duplicate_sources`, `delete_source`, `restore_source`). Never invoke external connectors, shell actions, or interactive approval prompts.',
         ]
       : []),
     `- Bounded Retry & Safe Fallback: Cap stage retries at ${maxAttempts} attempt(s). If a candidate draft fails integrity checks (empty output, placeholder text, or dangling slice references), automatically retain KEEP_BASE without corrupting existing workspace deliverables.`,

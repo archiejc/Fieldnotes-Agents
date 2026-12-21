@@ -160,18 +160,29 @@ const IMAGE_PATH_TURN_RUNNERS = {
   dsh: runDshVisionTurn,
 } as const;
 
+function throwIfHostCliAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error && signal.reason.name === 'AbortError') throw signal.reason;
+  const err = new Error('Host CLI vision parsing cancelled by caller AbortSignal.');
+  err.name = 'AbortError';
+  throw err;
+}
+
 /** Rasterizes PDF pages to temp PNGs, dispatches to the selected host CLI harness, and always cleans up temp files. */
 export async function parsePdfWithHostCliVision(
   input: Pick<ModalityParseInput, 'buffer' | 'filename' | 'title' | 'localPath'>,
   ctx?: Partial<ModalityParserContext>,
   opts?: HostCliVisionParseOptions,
 ): Promise<HostCliVisionParseResult> {
+  const signal = opts?.signal ?? ctx?.signal;
+  throwIfHostCliAborted(signal);
   const startedAt = Date.now();
   const sourceEnv = opts?.env ?? opts?.harnessOptions?.env ?? process.env;
   const timeoutMs = clampInt(opts?.timeoutMs ?? sourceEnv.FIELDNOTES_VISION_TIMEOUT_MS, DEFAULT_HOST_CLI_VISION_TIMEOUT_MS, 100, 600_000);
   const cliOpts: CliHarnessOptions = { ...opts?.harnessOptions, execTimeoutMs: timeoutMs, env: sourceEnv };
 
   const harnesses = await detectVisionCliHarnesses(cliOpts);
+  throwIfHostCliAborted(signal);
   const selection = selectVisionHarness(harnesses, sourceEnv, opts?.harnessId, opts?.preferredHarnessId);
   if (!selection.selected) {
     return {
@@ -186,7 +197,8 @@ export async function parsePdfWithHostCliVision(
   const batchPages = clampInt(opts?.batchPages ?? sourceEnv.FIELDNOTES_VISION_BATCH_PAGES, defaultBatchSizeForHarness(chosen.id), 1, MAX_HOST_CLI_VISION_BATCH_PAGES);
 
   const dispatchBatch = async (batch: RenderedPdfPage[], userPrompt: string): Promise<string> => {
-    const turnBase = { systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION, userPrompt, modelId: opts?.modelId, signal: opts?.signal };
+    throwIfHostCliAborted(signal);
+    const turnBase = { systemInstruction: VISION_EXTRACTION_SYSTEM_INSTRUCTION, userPrompt, modelId: opts?.modelId, signal };
     if (chosen.id === 'agy') {
       const adapter = new AntigravityAcpProviderAdapter({ agyPath: cliOpts.agyPath, scratchDir: cliOpts.scratchDir, execTimeoutMs: timeoutMs, env: sourceEnv as NodeJS.ProcessEnv });
       return (await adapter.runVisionPrompt({ ...turnBase, images: batch.map((p) => ({ data: p.pngBuffer.toString('base64'), mimeType: 'image/png' })), preferFastVision: true })).replyText;
@@ -211,6 +223,7 @@ export async function parsePdfWithHostCliVision(
     defaultFailureReason: `Host CLI vision (${chosen.id}) returned no extractable document blocks.`,
     dispatchBatch: (batch, prompt) => dispatchBatch(batch, prompt),
   });
+  throwIfHostCliAborted(signal);
   return res.ok
     ? { ...res, harnessId: chosen.id, protocol: chosen.protocol, provenance: 'host_cli_vision' }
     : { ...res, harnessId: chosen.id };

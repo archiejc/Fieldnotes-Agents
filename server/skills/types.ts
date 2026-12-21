@@ -33,6 +33,7 @@ export interface StructuredGenerateInput<T> {
   systemInstruction: string;
   userPrompt: string;
   attachments?: Array<{ buffer: Buffer; mimeType: string; filename?: string; localPath?: string }>;
+  signal?: AbortSignal;
 }
 
 export interface ParserStatusProbeOptions {
@@ -62,7 +63,7 @@ export interface ModelRouterInterface {
   ): Promise<{ data: T; providerId: string; modelId: string }>;
   embedTexts(
     texts: string[],
-    opts?: { isQuery?: boolean },
+    opts?: { isQuery?: boolean; signal?: AbortSignal },
   ): Promise<{ vectors: number[][]; modelId: string; embeddingSpaceId?: string }>;
 }
 
@@ -73,6 +74,7 @@ export interface SkillExecutionContext {
   modalityParser?: ModalityParserAdapter;
   projectId: string;
   stage?: StageId;
+  signal?: AbortSignal;
   emitStep?: (stepLabel: string) => void;
   emitTokenDelta?: (delta: string) => void;
 }

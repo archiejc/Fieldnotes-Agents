@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentActionChip, EntityColorKey } from '../../../src/domain/data';
 import * as schema from '../../db/schema';
 import { hydrateWorkspaceState, ProjectNotFoundError } from '../../db/workspaceHydrator';
@@ -331,10 +331,28 @@ export async function runOntologyArchitect(rawInput: OntologyArchitectInput, ctx
       existingEntityTypes, existingRelationTypes, existingLenses, existingMemberships,
       existingNodes, existingMentions, existingTriples, existingOverrides,
     ] = await Promise.all([
-      ctx.db.select().from(schema.sources).where(eq(schema.sources.projectId, pid)).orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
+      ctx.db.select().from(schema.sources)
+        .where(and(eq(schema.sources.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.id)),
       ctx.db.select({ id: schema.sourceAnchors.id, anchorKind: schema.sourceAnchors.anchorKind, structuredPayloadJson: schema.sourceAnchors.structuredPayloadJson })
-        .from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, pid)),
-      ctx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, pid)).orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
+        .from(schema.sourceAnchors)
+        .innerJoin(schema.sources, eq(schema.sourceAnchors.sourceId, schema.sources.id))
+        .where(and(eq(schema.sourceAnchors.projectId, pid), isNull(schema.sources.deletedAt))),
+      ctx.db.select({
+        id: schema.dataSlices.id, projectId: schema.dataSlices.projectId, sourceId: schema.dataSlices.sourceId,
+        anchorId: schema.dataSlices.anchorId, method: schema.dataSlices.method, locator: schema.dataSlices.locator,
+        headline: schema.dataSlices.headline, summary: schema.dataSlices.summary, fieldsJson: schema.dataSlices.fieldsJson,
+        signals: schema.dataSlices.signals, themeIds: schema.dataSlices.themeIds, epistemicBoundary: schema.dataSlices.epistemicBoundary,
+        rawQuote: schema.dataSlices.rawQuote, highlightSpan: schema.dataSlices.highlightSpan,
+        audioRangeJson: schema.dataSlices.audioRangeJson, videoRangeJson: schema.dataSlices.videoRangeJson,
+        regionId: schema.dataSlices.regionId, keyframeId: schema.dataSlices.keyframeId,
+        focused: schema.dataSlices.focused, isStagedPreset: schema.dataSlices.isStagedPreset, presetId: schema.dataSlices.presetId,
+        embedding: schema.dataSlices.embedding, embeddingSpaceId: schema.dataSlices.embeddingSpaceId,
+        sortOrder: schema.dataSlices.sortOrder, createdAt: schema.dataSlices.createdAt, updatedAt: schema.dataSlices.updatedAt,
+      }).from(schema.dataSlices)
+        .innerJoin(schema.sources, eq(schema.dataSlices.sourceId, schema.sources.id))
+        .where(and(eq(schema.dataSlices.projectId, pid), isNull(schema.sources.deletedAt)))
+        .orderBy(asc(schema.dataSlices.sortOrder), asc(schema.dataSlices.id)),
       ctx.db.select().from(schema.projectThemes).where(eq(schema.projectThemes.projectId, pid)).orderBy(asc(schema.projectThemes.sortOrder), asc(schema.projectThemes.id)),
       ctx.db.select().from(schema.ontologyEntityTypes).where(eq(schema.ontologyEntityTypes.projectId, pid)).orderBy(asc(schema.ontologyEntityTypes.sortOrder), asc(schema.ontologyEntityTypes.id)),
       ctx.db.select().from(schema.ontologyRelationTypes).where(eq(schema.ontologyRelationTypes.projectId, pid))

@@ -3,7 +3,14 @@ import { z } from 'zod';
 import type { AgentActionChip, DeliverableKind, GeneratedArtifact, GraphCanvasFilter, PageUpdateNotice, StageId, StudioState } from '../../src/domain/apiTypes';
 import { deriveKnowledgeGraph } from '../../src/domain/workspace';
 import { schema, type AppDatabase } from '../db/client';
-import { ingestCase04Preset, switchProjectLens } from '../db/workspaceHydrator';
+import { ingestCase04Preset, SourceNotFoundError, switchProjectLens } from '../db/workspaceHydrator';
+import {
+  findDuplicateSourceGroupsInProject,
+  restoreSourceInDb,
+  softDeleteSourceInDb,
+  SourceNotTrashedError,
+  TrashEmptyError,
+} from '../db/sourceLifecycle';
 import { enrichWorkspaceNonSeedSlices, hydrateEnrichedWorkspace } from '../routes/projects';
 import type { SkillRegistry } from '../skills/registry';
 import { zodToStrictJsonSchema, type ModelRouterInterface, type SkillExecutionContext } from '../skills/types';
@@ -65,6 +72,8 @@ const RunGroundedSynthesizerArgsSchema = z.object({
   instruction: z.string(), targetSectionIndex: z.number().int().min(0).nullable().optional(),
 });
 const IngestPresetSourceArgsSchema = z.object({ presetId: z.enum(['PRESET-IMG-RELAY', 'PRESET-PDF-SENSOR']), stayOnStage: optBool() });
+const DeleteSourceArgsSchema = z.object({ sourceId: optStr(), query: optStr() });
+const RestoreSourceArgsSchema = z.object({ sourceId: optStr() });
 const NavigateStageArgsSchema = z.object({
   stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   graphFilter: z.enum(['all', 'tension_hypothesis', 'confirmed']).nullable().optional(),
@@ -115,6 +124,12 @@ const TOOL_SPECS: ReadonlyArray<ToolSpec> = [
     + 'grounded strictly in workspace nodes/edges.'],
   ['ingest_preset_source', 'multimodal-slicer', true, false, true, IngestPresetSourceArgsSchema,
     'Stage 01 Skill (multimodal-slicer preset): Ingest a staged Case #04 field preset (PRESET-IMG-RELAY or PRESET-PDF-SENSOR) into the workspace.'],
+  ['find_duplicate_sources', 'multimodal-slicer', false, false, true, EmptyObjSchema,
+    'Stage 01 read-only check for duplicate active sources in the project.'],
+  ['delete_source', 'multimodal-slicer', true, true, false, DeleteSourceArgsSchema,
+    'Soft-delete one active Stage 01 source (recoverable with undo chip). Pass exact sourceId or unique title/filename query.'],
+  ['restore_source', 'multimodal-slicer', true, false, true, RestoreSourceArgsSchema,
+    'Restore a soft-deleted Stage 01 source by sourceId, or the most recently deleted source if omitted.'],
   ['navigate_stage', 'workspace-projector', true, false, true, NavigateStageArgsSchema,
     'Navigate frontend display stage ("sources", "ontology", "studio", or "synthesis") and optionally filter the Stage 03 Graph canvas ("all", "tension_hypothesis", "confirmed").'],
 ];
@@ -128,7 +143,7 @@ export const FIELDNOTES_AGENT_TOOLS: ReadonlyArray<FieldNotesToolDefinition> = T
   }),
 );
 
-export const READ_ONLY_TOOL_WHITELIST = new Set(['inspect_workspace', 'list_curated_slices', 'inspect_ontology_and_graph', 'run_epistemic_auditor']);
+export const READ_ONLY_TOOL_WHITELIST = new Set(['inspect_workspace', 'list_curated_slices', 'inspect_ontology_and_graph', 'run_epistemic_auditor', 'find_duplicate_sources']);
 
 type ToolOutcome = { ok: boolean; result: Record<string, unknown>; error?: string };
 
@@ -412,6 +427,110 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       return recordOutcome(def, key, pageUpdate.summary, !res.alreadyIngested, {
         presetId: args.presetId, alreadyIngested: res.alreadyIngested,
         sourceCount: res.workspace.sources.length, sliceCount: res.workspace.slices.length,
+      });
+    },
+    async find_duplicate_sources(def, _raw, key) {
+      callbacks?.onStepProgress?.('Scanning active Stage 01 sources for duplicates…', def.skillName);
+      const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
+      const summary = scan.duplicateGroups.length === 0
+        ? `Scanned ${scan.totalActiveSources} active source(s): no duplicates found.`
+        : `Found ${scan.duplicateGroups.length} duplicate group(s) (${scan.duplicateSourceCount} redundant copy/copies) across ${scan.totalActiveSources} active source(s).`;
+      return recordOutcome(def, key, summary, false, {
+        totalActiveSources: scan.totalActiveSources,
+        duplicateSourceCount: scan.duplicateSourceCount,
+        duplicateGroups: scan.duplicateGroups,
+        summary,
+      });
+    },
+    async delete_source(def, raw, key) {
+      const args = DeleteSourceArgsSchema.parse(raw);
+      const reqId = args.sourceId?.trim() || '';
+      const reqQuery = args.query?.trim() || '';
+      if (!reqId && !reqQuery) {
+        const error = 'Specify sourceId or title.';
+        state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+        return { ok: false, result: { ok: false, ambiguous: true, error }, error };
+      }
+      const ws = await hydrateEnrichedWorkspace(db, projectId);
+      const active = ws.sources;
+      let target: (typeof active)[number] | null = null;
+      if (reqId) {
+        target = active.find((s) => s.id === reqId) ?? active.find((s) => s.id.toLowerCase() === reqId.toLowerCase()) ?? null;
+        if (!target) {
+          const error = `Active source "${reqId}" was not found.`;
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, notFound: true, error }, error };
+        }
+      } else {
+        const ql = reqQuery.toLowerCase();
+        const exactId = active.filter((s) => s.id.toLowerCase() === ql);
+        const exactName = exactId.length ? exactId : active.filter((s) => s.title.toLowerCase() === ql || s.filename.toLowerCase() === ql);
+        const matches = exactName.length ? exactName : active.filter((s) => s.title.toLowerCase().includes(ql) || s.filename.toLowerCase().includes(ql));
+        if (matches.length === 0) {
+          const error = `No active source matched "${reqQuery}".`;
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, notFound: true, error }, error };
+        }
+        if (matches.length > 1) {
+          const candidates = matches.map((m) => ({ id: m.id, title: m.title, filename: m.filename }));
+          const error = `Query "${reqQuery}" matched ${matches.length} active sources. Specify an exact sourceId or full title.`;
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+          return { ok: false, result: { ok: false, ambiguous: true, candidates, error }, error };
+        }
+        target = matches[0]!;
+      }
+      callbacks?.onStepProgress?.(`Moving source "${target.title}" to trash…`, def.skillName);
+      const res = await softDeleteSourceInDb(db, projectId, target.id);
+      const isZh = /[\u4e00-\u9fff]/.test(res.title);
+      const summary = isZh
+        ? `已将「${res.title}」（${res.sourceId}）移至回收站：隐藏 ${res.sliceCount} 条摘录，${res.orphanNodeCount} 个关联实体节点和 ${res.orphanEdgeCount} 条关系已同步隐藏。`
+        : `Moved "${res.title}" (${res.sourceId}) to trash: hid ${res.sliceCount} excerpt(s), ${res.orphanNodeCount} orphan node(s), and ${res.orphanEdgeCount} orphan edge(s).`;
+      const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
+      await publishWorkspace(res.workspace, pageUpdate, 'sources');
+      state.collectedActions.push({
+        id: `act-restore-source-${res.sourceId}`,
+        label: isZh ? `撤销删除「${res.title}」` : `Undo delete "${res.title}"`,
+        actionType: 'restore_source',
+        payload: res.sourceId,
+      });
+      return recordOutcome(def, key, summary, true, {
+        sourceId: res.sourceId, title: res.title, sliceCount: res.sliceCount,
+        orphanNodeCount: res.orphanNodeCount, orphanEdgeCount: res.orphanEdgeCount,
+        deletedAt: res.deletedAt, summary, replyText: summary,
+      });
+    },
+    async restore_source(def, raw, key) {
+      const args = RestoreSourceArgsSchema.parse(raw);
+      const targetId = args.sourceId?.trim() || null;
+      callbacks?.onStepProgress?.(targetId ? `Restoring source "${targetId}" from trash…` : 'Restoring most recently deleted source from trash…', def.skillName);
+      let res;
+      try {
+        res = await restoreSourceInDb(db, projectId, targetId);
+      } catch (err) {
+        if (err instanceof SourceNotFoundError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, notFound: true, error: err.message }, error: err.message };
+        }
+        if (err instanceof SourceNotTrashedError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, alreadyActive: true, sourceId: err.sourceId, error: err.message }, error: err.message };
+        }
+        if (err instanceof TrashEmptyError) {
+          state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: err.message, error: err.message });
+          return { ok: false, result: { ok: false, trashEmpty: true, error: err.message }, error: err.message };
+        }
+        throw err;
+      }
+      const isZh = /[\u4e00-\u9fff]/.test(res.title);
+      const summary = isZh
+        ? `已恢复「${res.title}」（${res.sourceId}）：恢复 ${res.sliceCount} 条摘录、${res.restoredNodeCount} 个关联实体节点和 ${res.restoredEdgeCount} 条关系。`
+        : `Restored "${res.title}" (${res.sourceId}): restored ${res.sliceCount} excerpt(s), ${res.restoredNodeCount} node(s), and ${res.restoredEdgeCount} edge(s).`;
+      const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
+      await publishWorkspace(res.workspace, pageUpdate, 'sources');
+      return recordOutcome(def, key, summary, true, {
+        sourceId: res.sourceId, title: res.title, sliceCount: res.sliceCount,
+        restoredNodeCount: res.restoredNodeCount, restoredEdgeCount: res.restoredEdgeCount,
+        summary, replyText: summary,
       });
     },
     async navigate_stage(def, raw, key) {

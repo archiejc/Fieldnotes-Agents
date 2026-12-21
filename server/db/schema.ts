@@ -159,10 +159,16 @@ export const sources = pgTable(
     waveformJson: jsonb('waveform_json').$type<number[] | null>(),
     ingestStatus: text('ingest_status').$type<'ready' | 'processing' | 'failed'>().default('ready').notNull(),
     ingestError: text('ingest_error'),
+    contentSha256: text('content_sha256'),
+    deletedAt: tsCol('deleted_at'),
     sortOrder: integer('sort_order').default(0).notNull(),
     ...createdUpdated(),
   },
-  (t) => [index('idx_sources_project_sort').on(t.projectId, t.sortOrder)],
+  (t) => [
+    index('idx_sources_project_sort').on(t.projectId, t.sortOrder),
+    index('idx_sources_project_deleted').on(t.projectId, t.deletedAt),
+    index('idx_sources_project_sha256').on(t.projectId, t.contentSha256),
+  ],
 );
 
 // 5. source_anchors (10 PP-Structure-compatible granular kinds)

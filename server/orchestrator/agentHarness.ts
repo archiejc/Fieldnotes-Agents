@@ -17,6 +17,7 @@ import { retrieveDomainExperiencesForTurn } from '../harness/experienceStore';
 import { createStreamingSurfaceSanitizer, sanitizeResearcherSurfaceText } from '../harness/surfaceSanitizer';
 import {
   classifyTurnWritePolicy,
+  detectStage01SourceLifecycleIntent,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
   hasConditionalOrDeferredQualifier,
@@ -142,6 +143,7 @@ export function buildAgentSystemPrompt(
   const focusedCount = initialWorkspace.slices.filter((sl) => sl.focused).length;
   const lensNames = (initialWorkspace.lenses ?? []).map((l) => `${l.name} (${l.slug ?? l.id})`).join(', ');
   const turnPolicy = classifyTurnWritePolicy(currentPrompt ?? '', stage, false);
+  const srcLifecycle = currentPrompt ? detectStage01SourceLifecycleIntent(currentPrompt, stage) : null;
   const isKgBuild = !turnPolicy.readOnly && currentPrompt ? detectStage03KgBuildIntent(currentPrompt, stage, initialWorkspace) : false;
   const stage04 = !turnPolicy.readOnly && currentPrompt ? detectStage04SynthesisIntent(currentPrompt, stage, initialWorkspace.latestArtifact) : null;
   const isAdj = !turnPolicy.readOnly && currentPrompt ? detectStage03GovernanceAdjudicationIntent(currentPrompt, stage) : false;
@@ -150,33 +152,49 @@ export function buildAgentSystemPrompt(
     initialWorkspace.entityTypes.length === 0 ||
     initialWorkspace.relationTypes.length === 0;
 
-  const overrideBlock = turnPolicy.readOnly
+  const overrideBlock = srcLifecycle?.kind === 'find_duplicates'
     ? [
         '',
-        `### Active Turn Read-Only Guard (${turnPolicy.reason ?? 'read_only_inquiry'})`,
-        '- This turn is a read-only, diagnostic, conditional, or negated request. Call ONLY read-only tools (`inspect_workspace`, `list_curated_slices`, `inspect_ontology_and_graph`, `run_epistemic_auditor` with `readOnly=true`). Do NOT invoke any workspace mutation tool.',
+        '### Active Turn Routing Override (Duplicate Check)',
+        '- Call `find_duplicate_sources` directly (read-only) and summarize any duplicate groups. Do NOT invoke write tools.',
       ]
-    : isKgBuild
+    : turnPolicy.readOnly
       ? [
           '',
-          '### Active Turn Routing Override (KG Build Intent Detected)',
-          needsColdStart
-            ? '- Cold-start KG build requested: execute `run_ontology_architect` (`mode="induce_lenses"`) -> `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`).'
-            : '- KG build requested: execute `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`). Do NOT stop at read-only `run_epistemic_auditor`.',
+          `### Active Turn Read-Only Guard (${turnPolicy.reason ?? 'read_only_inquiry'})`,
+          '- This turn is a read-only, diagnostic, conditional, or negated request. Call ONLY read-only tools (`inspect_workspace`, `list_curated_slices`, `inspect_ontology_and_graph`, `find_duplicate_sources`, `run_epistemic_auditor` with `readOnly=true`). Do NOT invoke any workspace mutation tool.',
         ]
-      : stage04
+      : srcLifecycle
         ? [
             '',
-            '### Active Turn Routing Override (Deliverable Synthesis)',
-            `- Deliverable synthesis detected: invoke \`run_grounded_synthesizer\` (\`artifactKind="${stage04.kind}"\`) directly via local \`fieldnotes\` studio tools. NEVER invoke external connectors or stop after read-only audit tools.`,
+            `### Active Turn Routing Override (Stage 01 Source Lifecycle: ${srcLifecycle.kind})`,
+            srcLifecycle.kind === 'delete_duplicates'
+              ? '- Call `find_duplicate_sources`, keep the earliest source per group, and call `delete_source` for duplicate copies only. Never route to `run_curation_scoper`.'
+              : srcLifecycle.kind === 'delete_source'
+                ? '- Call `delete_source` (soft-delete only; ask to clarify if missing/ambiguous). Never route to `run_curation_scoper`.'
+                : '- Call `restore_source` (pass exact `sourceId` if given, or omit for most recent). Never route to `run_curation_scoper`.',
           ]
-        : isAdj
+        : isKgBuild
           ? [
               '',
-              '### Active Turn Routing Override (Edge Governance)',
-              '- Edge confirmation/adjudication detected: invoke `run_graph_curator` directly to record researcher adjudication. NEVER misroute to `run_epistemic_auditor`.',
+              '### Active Turn Routing Override (KG Build Intent Detected)',
+              needsColdStart
+                ? '- Cold-start KG build requested: execute `run_ontology_architect` (`mode="induce_lenses"`) -> `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`).'
+                : '- KG build requested: execute `run_kg_extractor_resolver` (`mode="full"`) -> `run_epistemic_auditor` (`readOnly=false`). Do NOT stop at read-only `run_epistemic_auditor`.',
             ]
-          : [];
+          : stage04
+            ? [
+                '',
+                '### Active Turn Routing Override (Deliverable Synthesis)',
+                `- Deliverable synthesis detected: invoke \`run_grounded_synthesizer\` (\`artifactKind="${stage04.kind}"\`) directly via local \`fieldnotes\` studio tools. NEVER invoke external connectors or stop after read-only audit tools.`,
+              ]
+            : isAdj
+              ? [
+                  '',
+                  '### Active Turn Routing Override (Edge Governance)',
+                  '- Edge confirmation/adjudication detected: invoke `run_graph_curator` directly to record researcher adjudication. NEVER misroute to `run_epistemic_auditor`.',
+                ]
+              : [];
 
   return [
     'You are **FieldNotes Sidekick**, an autonomous multimodal research agent.',
@@ -193,7 +211,7 @@ export function buildAgentSystemPrompt(
     ...(selectedGraphItemId ? [`- Selected Graph Item: ${selectedGraphItemId}`] : []),
     '',
     '### Stage-Aware Skill Routing',
-    `- Stage 01 (\`sources\`${stage === 'sources' ? ' — CURRENT' : ''}): Use \`run_curation_scoper\` for filtering clues; run \`run_ontology_architect\` -> \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\` when asked to build ontology or KG.`,
+    `- Stage 01 (\`sources\`${stage === 'sources' ? ' — CURRENT' : ''}): Use \`run_curation_scoper\` for filtering clues; use \`find_duplicate_sources\` (read-only), \`delete_source\` (soft-delete + undo), and \`restore_source\` (by ID or latest) for source lifecycle — NEVER misroute dedup/delete/restore to \`run_curation_scoper\`.`,
     `- Stage 02 (\`ontology\`${stage === 'ontology' ? ' — CURRENT' : ''}): Use \`run_ontology_architect\` then chain \`run_kg_extractor_resolver\` -> \`run_epistemic_auditor\`.`,
     `- Stage 03 (\`studio\`${stage === 'studio' ? ' — CURRENT' : ''}): Use \`run_kg_extractor_resolver\` (preceded by \`run_ontology_architect\` if cold-start) for KG builds, \`run_graph_curator\` for entity/edge edits & confirmations, \`run_epistemic_auditor\` for gap/contradiction queries, and \`run_grounded_synthesizer\` for deliverables — NEVER misroute KG build requests to \`run_curation_scoper\`.`,
     `- Stage 04 (\`synthesis\`${stage === 'synthesis' ? ' — CURRENT' : ''}): Use \`run_grounded_synthesizer\` directly for drafting/rewriting grounded reports, briefs, and deliverables; read-only \`run_epistemic_auditor\` only for audit questions.`,
@@ -266,6 +284,7 @@ export async function runAutonomousAgentTurn(
     runtimeLabel,
   );
 
+  const srcLifecycle = detectStage01SourceLifecycleIntent(prompt, stage);
   const stage04 = turnWritePolicy.readOnly ? null : detectStage04SynthesisIntent(prompt, stage, initialWorkspace.latestArtifact);
   const isAdj = turnWritePolicy.readOnly ? false : detectStage03GovernanceAdjudicationIntent(prompt, stage);
 
@@ -282,9 +301,53 @@ export async function runAutonomousAgentTurn(
   });
 
   const runDirectFallback = async (): Promise<AutonomousAgentOutcome | null> => {
-    if (turnWritePolicy.readOnly || (!stage04 && !isAdj)) return null;
+    if (srcLifecycle?.kind === 'find_duplicates') {
+      const toolRes = await dispatcher.executeTool('find_duplicate_sources', {});
+      if (!toolRes.ok) return null;
+      const summary = typeof toolRes.result.summary === 'string' ? toolRes.result.summary : '';
+      return buildOutcome(summary || 'Checked active sources for duplicates.', activeKind, dispatcher.state.executedTools.length);
+    }
+    if (turnWritePolicy.readOnly) return null;
+    if (srcLifecycle?.kind === 'delete_duplicates') {
+      const scanRes = await dispatcher.executeTool('find_duplicate_sources', {});
+      if (!scanRes.ok) return null;
+      const groups = Array.isArray(scanRes.result.duplicateGroups) ? scanRes.result.duplicateGroups as Array<{ sources?: Array<{ id: string; title: string }> }> : [];
+      if (groups.length === 0) {
+        const msg = isZh ? '未发现重复资料，未执行删除。' : 'No duplicate active sources were found. No changes were made.';
+        return buildOutcome(msg, activeKind, dispatcher.state.executedTools.length);
+      }
+      const deletedLines: string[] = [];
+      for (const g of groups) {
+        const copies = (g.sources ?? []).slice(1);
+        for (const c of copies) {
+          const dRes = await dispatcher.executeTool('delete_source', { sourceId: c.id });
+          if (dRes.ok && typeof dRes.result.summary === 'string') deletedLines.push(`- ${dRes.result.summary}`);
+          else deletedLines.push(`- ${dRes.error ?? `Failed to delete ${c.id}`}`);
+        }
+      }
+      return buildOutcome(deletedLines.join('\n'), activeKind, dispatcher.state.executedTools.length);
+    }
+    if (srcLifecycle?.kind === 'delete_source') {
+      const hint = srcLifecycle.targetHint;
+      const isId = Boolean(hint && /^SRC-/i.test(hint));
+      const toolRes = await dispatcher.executeTool('delete_source', {
+        sourceId: isId ? hint : null,
+        query: !isId && hint ? hint : null,
+      });
+      const text = toolRes.ok
+        ? (typeof toolRes.result.replyText === 'string' ? toolRes.result.replyText : String(toolRes.result.summary ?? ''))
+        : (typeof toolRes.error === 'string' ? toolRes.error : String(toolRes.result.error ?? 'Could not delete source.'));
+      return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
+    }
+    if (srcLifecycle?.kind === 'restore_source') {
+      const toolRes = await dispatcher.executeTool('restore_source', { sourceId: srcLifecycle.sourceIdHint });
+      const text = toolRes.ok
+        ? (typeof toolRes.result.replyText === 'string' ? toolRes.result.replyText : String(toolRes.result.summary ?? ''))
+        : (typeof toolRes.error === 'string' ? toolRes.error : String(toolRes.result.error ?? 'Could not restore source.'));
+      return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
+    }
+    if (!stage04 && !isAdj) return null;
     const toolName = stage04 ? 'run_grounded_synthesizer' : 'run_graph_curator';
-    const fallbackMsg = stage04 ? 'Completed grounded deliverable synthesis.' : 'Completed graph governance update.';
     const args = stage04
       ? { artifactKind: stage04.kind, instruction: prompt, targetSectionIndex: stage04.inferredSectionIndex ?? null }
       : { instruction: prompt, selectedGraphItemId };
@@ -303,7 +366,9 @@ export async function runAutonomousAgentTurn(
     const text =
       (typeof resObj.replyText === 'string' && resObj.replyText.trim()) ||
       dispatcher.state.executedTools.map((t) => `- ${t.summary}`).join('\n') ||
-      fallbackMsg;
+      (isZh
+        ? '本轮未生成有效答复，请检查工作区状态后重试。'
+        : 'No summary reply was produced; please verify workspace state before retrying.');
     return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
   };
 
@@ -364,15 +429,38 @@ export async function runAutonomousAgentTurn(
         toolCallCount: 0,
       };
     }
-    if (!turnWritePolicy.readOnly && !dispatcher.hasCommittedWrite() && dispatcher.state.executedSkills.length === 0) {
+    const isClarifiableEmptyDelete =
+      srcLifecycle?.kind === 'delete_source' && !srcLifecycle.targetHint && Boolean(dispatchRes.replyText.trim());
+    if (
+      (!turnWritePolicy.readOnly && !isClarifiableEmptyDelete && !dispatcher.hasCommittedWrite() && dispatcher.state.executedSkills.length === 0) ||
+      (srcLifecycle?.kind === 'find_duplicates' && dispatcher.state.executedTools.length === 0 && !dispatchRes.replyText.trim())
+    ) {
       const fb = await runDirectFallback();
       if (fb) return fb;
     }
 
     const totalToolCalls = dispatchRes.toolCallCount + (mcpBridge ? mcpBridge.mcpCallCount() : dispatcher.state.executedTools.length);
-    const rawReply =
-      dispatchRes.replyText.trim() ||
-      (dispatcher.state.executedTools.length > 0 ? dispatcher.state.executedTools.map((t) => `- ${t.summary}`).join('\n') : 'Completed.');
+    let rawReply = dispatchRes.replyText.trim();
+    if (!rawReply) {
+      const okTools = dispatcher.state.executedTools.filter((t) => t.ok);
+      const failTools = dispatcher.state.executedTools.filter((t) => !t.ok);
+      if (okTools.length > 0 && failTools.length === 0) {
+        rawReply = okTools.map((t) => `- ${t.summary}`).join('\n');
+      } else if (okTools.length > 0 && failTools.length > 0) {
+        rawReply = [
+          ...okTools.map((t) => `- ${t.summary}`),
+          ...failTools.map((t) => `- ${isZh ? '未完成' : 'Failed'}: ${t.error || t.summary}`),
+        ].join('\n');
+      } else if (failTools.length > 0) {
+        rawReply = isZh
+          ? `本轮操作未能完成，未提交有效改动：\n${failTools.map((t) => `- ${t.error || t.summary}`).join('\n')}`
+          : `No workspace changes were committed because all attempted tool calls failed:\n${failTools.map((t) => `- ${t.error || t.summary}`).join('\n')}`;
+      } else {
+        rawReply = isZh
+          ? '本轮未生成有效答复，也未对工作区执行任何改动。请换一种更明确的表述，或直接指定要处理的资料、本体或图谱对象。'
+          : 'No reply was generated and no workspace changes were made in this turn. Please rephrase or specify the exact source, ontology item, or graph element to act on.';
+      }
+    }
     return buildOutcome(rawReply, dispatchRes.providerKind, totalToolCalls);
   } finally {
     streamSanitizer.flush();

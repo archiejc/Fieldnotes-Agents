@@ -23,7 +23,14 @@ import type {
 import { deriveKnowledgeGraph } from '../../src/domain/workspace';
 import { schema, type AppDatabase } from '../db/client';
 import type { ProjectUiStateJson } from '../db/schema';
-import { ingestCase04Preset, LensNotFoundError, ProjectNotFoundError, switchProjectLens } from '../db/workspaceHydrator';
+import { ingestCase04Preset, LensNotFoundError, ProjectNotFoundError, SourceNotFoundError, switchProjectLens } from '../db/workspaceHydrator';
+import {
+  findDuplicateSourceGroupsInProject,
+  restoreSourceInDb,
+  softDeleteSourceInDb,
+  SourceNotTrashedError,
+  TrashEmptyError,
+} from '../db/sourceLifecycle';
 import { enrichWorkspaceNonSeedSlices, HttpRequestError, hydrateEnrichedWorkspace } from '../routes/projects';
 import type { ExplicitGovernanceOperation } from '../skills/graph-curator/schema';
 import { isModelOnboardingIntent } from '../skills/model-onboarding/schema';
@@ -42,6 +49,7 @@ import { detectStage03KgBuildIntent, runAutonomousAgentTurn } from './agentHarne
 import { EDGE_NATURES, ENTITY_COLORS, isPlainObject, runKgBuildChain, updateProjectStageAndUi } from './orchShared';
 import {
   classifyTurnWritePolicy,
+  detectStage01SourceLifecycleIntent,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
   hasConditionalOrDeferredQualifier,
@@ -1312,7 +1320,7 @@ function isDeicticGraphGovernancePrompt(prompt: string, selectedId: string | nul
 
 function isExplicitCurateScoperPrompt(prompt: string): boolean {
   const h = sliceClassifierHead(prompt);
-  if (!h) return false;
+  if (!h || detectStage01SourceLifecycleIntent(h, 'sources') !== null) return false;
   if (isPureRestoreAllPrompt(h)) return true;
   const readOnly = /(?:有(?:哪些|多少)|看看|查看|了解|总结|讨论)[^\n]{0,20}(?:聚焦|当前)?[^\n]{0,6}切片/.test(h);
   if (/\b(?:in\s+curate|curate\s+to|filter\s+(?:curate|slices|sources)|focus\s+(?:only\s+|the\s+|on\s+)?[^\n]{0,30}\bslices?|scope\s+slices?|narrow\s+slices?|only\s+show\s+[^\n]{0,30}\bslices?|(?:show|keep|include)\s+only\s+[^\n]{0,40}\bslices?|(?:unfocus|hide)\s+[^\n]{0,30}\bslices?|(?:which|what)\s+slices\b)\b/i.test(h)
@@ -1325,7 +1333,7 @@ function isExplicitCurateScoperPrompt(prompt: string): boolean {
 
 const isCurationScoperPrompt = (p: string): boolean => {
   const h = sliceClassifierHead(p);
-  return Boolean(h && (isExplicitCurateScoperPrompt(h) || /\b(?:filter|focus|scope|narrow|only\s+show|exclude|include|restore|slice|slices|curate)\b/i.test(h)
+  return Boolean(h && detectStage01SourceLifecycleIntent(h, 'sources') === null && (isExplicitCurateScoperPrompt(h) || /\b(?:filter|focus|scope|narrow|only\s+show|exclude|include|restore|slice|slices|curate)\b/i.test(h)
     || /(?:筛选|聚焦|过滤|切片|只看|排除|恢复|只保留|去掉)/i.test(h)));
 };
 
@@ -1851,6 +1859,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       const isAutoCli = activeFastKind === 'antigravity_acp' || activeFastKind === 'claude_cli' || activeFastKind === 'dsh_cli' || activeFastKind === 'pi_cli';
       const turnPolicy = classifyTurnWritePolicy(request.prompt, request.stage, Boolean(request.explicitAction));
       const allowNlWrites = !turnPolicy.readOnly;
+      const sourceLifecycle = !request.explicitAction ? detectStage01SourceLifecycleIntent(request.prompt, request.stage) : null;
       const isDirectKgBuild = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt)
         && (isKnowledgeGraphBuildPrompt(promptHead) || detectStage03KgBuildIntent(request.prompt, request.stage, ws0))
         && !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
@@ -1897,6 +1906,178 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
 
       if (!request.explicitAction && !isDirectKgBuild && !isDirectSynth && !isDirectGov && (isAutoCli || isCompoundMultiStagePrompt(request.prompt))) {
         if (await tryAutonomous()) return;
+      }
+
+      // 1b. Stage 01 source lifecycle (dedup check, delete duplicates, soft-delete, restore)
+      if (sourceLifecycle && (sourceLifecycle.kind === 'find_duplicates' || allowNlWrites)) {
+        if (sourceLifecycle.kind === 'find_duplicates') {
+          safeEmit('step_plan', {
+            steps: [isZh ? '正在扫描当前课题中的重复资料…' : 'Scanning active sources for duplicate content…'],
+            skillChain: ['multimodal-slicer'],
+          });
+          emitStepProgress(isZh ? '正在比对活跃资料内容指纹…' : 'Comparing active source fingerprints…', 'multimodal-slicer');
+          const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
+          if (scan.duplicateGroups.length === 0) {
+            const text = isZh
+              ? `已检查当前 **${scan.totalActiveSources}** 份资料，未发现重复内容（未执行任何改动）。`
+              : `Scanned **${scan.totalActiveSources}** active source(s) and found no duplicates (no workspace changes made).`;
+            await finalize({ stage: request.stage, text });
+            return;
+          }
+          const lines = [
+            isZh
+              ? `在 **${scan.totalActiveSources}** 份活跃资料中发现 **${scan.duplicateGroups.length}** 组重复资料（共 **${scan.duplicateSourceCount}** 份多余副本，未执行任何改动）：`
+              : `Found **${scan.duplicateGroups.length}** duplicate group(s) (**${scan.duplicateSourceCount}** redundant copy/copies) across **${scan.totalActiveSources}** active source(s) (no workspace changes made):`,
+            '',
+          ];
+          scan.duplicateGroups.forEach((g, idx) => {
+            const items = g.sources.map((s) => `\`${s.id}\` 「${s.title}」（${s.filename}，${s.sliceCount} ${isZh ? '条摘录' : 'excerpt(s)'}）`).join(' / ');
+            lines.push(`- ${isZh ? `第 ${idx + 1} 组` : `Group ${idx + 1}`} (${g.matchKind}): ${items}`);
+          });
+          lines.push('', isZh ? '如需清理多余副本，请明确指令「删除重复资料」（将保留每组最早导入的一份，并移至回收站）。' : 'To clean up redundant copies, explicitly ask to "delete duplicate sources" (the earliest source per group is kept and duplicates move to trash).');
+          await finalize({ stage: request.stage, text: lines.join('\n') });
+          return;
+        }
+
+        if (sourceLifecycle.kind === 'delete_duplicates') {
+          safeEmit('step_plan', {
+            steps: [
+              isZh ? '扫描重复资料并保留每组最早记录…' : 'Scanning duplicate groups (keeping earliest per group)…',
+              isZh ? '将多余副本移至回收站并同步图谱投影…' : 'Moving redundant copies to trash & updating workspace…',
+            ],
+            skillChain: ['multimodal-slicer'],
+          });
+          const scan = await findDuplicateSourceGroupsInProject(db, blobStorage, projectId);
+          if (scan.duplicateGroups.length === 0) {
+            const text = isZh
+              ? `已检查 **${scan.totalActiveSources}** 份活跃资料，未发现重复资料，未执行任何删除。`
+              : `Scanned **${scan.totalActiveSources}** active source(s); no duplicates were found and no deletions were performed.`;
+            await finalize({ stage: request.stage, text });
+            return;
+          }
+          const actions: AgentActionChip[] = [];
+          const lines: string[] = [];
+          let latestWs: StudioState | null = null;
+          let totalDeleted = 0;
+          let totalSlices = 0;
+          let totalNodes = 0;
+          let totalEdges = 0;
+          for (const g of scan.duplicateGroups) {
+            const kept = g.sources[0];
+            for (const dup of g.sources.slice(1)) {
+              const delRes = await softDeleteSourceInDb(db, projectId, dup.id);
+              latestWs = delRes.workspace;
+              totalDeleted += 1;
+              totalSlices += delRes.sliceCount;
+              totalNodes += delRes.orphanNodeCount;
+              totalEdges += delRes.orphanEdgeCount;
+              actions.push({
+                id: `act-restore-source-${delRes.sourceId}`,
+                label: isZh ? `撤销删除「${delRes.title}」` : `Undo delete "${delRes.title}"`,
+                actionType: 'restore_source',
+                payload: delRes.sourceId,
+              });
+              lines.push(
+                isZh
+                  ? `- 已移除副本「${delRes.title}」（\`${delRes.sourceId}\`，保留「${kept?.title ?? kept?.id}」）：隐藏 ${delRes.sliceCount} 条摘录、${delRes.orphanNodeCount} 个孤立节点、${delRes.orphanEdgeCount} 条孤立关系`
+                  : `- Trashed duplicate "${delRes.title}" (\`${delRes.sourceId}\`, kept "${kept?.title ?? kept?.id}"): hid ${delRes.sliceCount} excerpt(s), ${delRes.orphanNodeCount} orphan node(s), ${delRes.orphanEdgeCount} orphan edge(s)`,
+              );
+            }
+          }
+          const summary = isZh
+            ? `已清理 ${totalDeleted} 份重复资料（移至回收站，可随时撤销），隐藏 ${totalSlices} 条摘录、${totalNodes} 个节点和 ${totalEdges} 条关系。`
+            : `Moved ${totalDeleted} duplicate source(s) to trash (recoverable); hid ${totalSlices} excerpt(s), ${totalNodes} node(s), and ${totalEdges} edge(s).`;
+          const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
+          if (latestWs) await emitEnrichedPatch(latestWs);
+          safeEmit('page_update', pageUpdate);
+          await finalize({ stage: 'sources', activeStageOverride: 'sources', text: [summary, '', ...lines].join('\n'), actions, pageUpdate });
+          return;
+        }
+
+        if (sourceLifecycle.kind === 'delete_source') {
+          const active = ws0.sources;
+          const hint = sourceLifecycle.targetHint?.trim() || '';
+          if (!hint) {
+            const list = active.slice(0, 8).map((s) => `- \`${s.id}\` 「${s.title}」（${s.filename}）`).join('\n');
+            const text = active.length === 0
+              ? (isZh ? '当前课题暂无可删除的活跃资料。' : 'There are no active sources to delete in this project.')
+              : (isZh
+                ? `请明确指定要移至回收站的资料 ID 或完整标题（未执行任何删除）：\n${list}`
+                : `Please specify the exact source ID or title to move to trash (no changes made):\n${list}`);
+            await finalize({ stage: request.stage, text });
+            return;
+          }
+          const hl = hint.toLowerCase();
+          const exactId = active.filter((s) => s.id.toLowerCase() === hl);
+          const exactName = exactId.length ? exactId : active.filter((s) => s.title.toLowerCase() === hl || s.filename.toLowerCase() === hl);
+          const matches = exactName.length ? exactName : active.filter((s) => s.title.toLowerCase().includes(hl) || s.filename.toLowerCase().includes(hl));
+          if (matches.length === 0) {
+            const text = isZh
+              ? `未找到匹配「${hint}」的活跃资料，未执行任何删除。`
+              : `No active source matched "${hint}". No changes were made.`;
+            await finalize({ stage: request.stage, text });
+            return;
+          }
+          if (matches.length > 1) {
+            const list = matches.slice(0, 8).map((m) => `- \`${m.id}\` 「${m.title}」（${m.filename}）`).join('\n');
+            const text = isZh
+              ? `「${hint}」匹配到 **${matches.length}** 份资料，请指定更明确的资料 ID 或完整标题（未执行任何删除）：\n${list}`
+              : `"${hint}" matched **${matches.length}** active sources. Please specify an exact source ID or full title (no changes made):\n${list}`;
+            await finalize({ stage: request.stage, text });
+            return;
+          }
+          const target = matches[0]!;
+          safeEmit('step_plan', {
+            steps: [isZh ? `正在将「${target.title}」移至回收站…` : `Moving "${target.title}" to trash…`],
+            skillChain: ['multimodal-slicer'],
+          });
+          emitStepProgress(isZh ? '执行软删除并同步摘录与图谱投影…' : 'Soft-deleting source & updating projection…', 'multimodal-slicer');
+          const delRes = await softDeleteSourceInDb(db, projectId, target.id);
+          const summary = isZh
+            ? `已将「${delRes.title}」（\`${delRes.sourceId}\`）移至回收站：隐藏 **${delRes.sliceCount}** 条摘录、**${delRes.orphanNodeCount}** 个关联实体节点和 **${delRes.orphanEdgeCount}** 条关系。可点击下方按钮撤销删除。`
+            : `Moved "${delRes.title}" (\`${delRes.sourceId}\`) to trash: hid **${delRes.sliceCount}** excerpt(s), **${delRes.orphanNodeCount}** orphan node(s), and **${delRes.orphanEdgeCount}** orphan edge(s). Use the chip below to undo.`;
+          const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
+          const actions: AgentActionChip[] = [{
+            id: `act-restore-source-${delRes.sourceId}`,
+            label: isZh ? `撤销删除「${delRes.title}」` : `Undo delete "${delRes.title}"`,
+            actionType: 'restore_source',
+            payload: delRes.sourceId,
+          }];
+          await emitEnrichedPatch(delRes.workspace);
+          safeEmit('page_update', pageUpdate);
+          await finalize({ stage: 'sources', activeStageOverride: 'sources', text: summary, actions, pageUpdate });
+          return;
+        }
+
+        if (sourceLifecycle.kind === 'restore_source') {
+          safeEmit('step_plan', {
+            steps: [isZh ? '正在从回收站恢复资料…' : 'Restoring source from trash…'],
+            skillChain: ['multimodal-slicer'],
+          });
+          emitStepProgress(isZh ? '恢复资料及关联摘录、实体与关系…' : 'Restoring source, excerpts, nodes & edges…', 'multimodal-slicer');
+          try {
+            const res = await restoreSourceInDb(db, projectId, sourceLifecycle.sourceIdHint);
+            const summary = isZh
+              ? `已恢复「${res.title}」（\`${res.sourceId}\`）：恢复 **${res.sliceCount}** 条摘录、**${res.restoredNodeCount}** 个关联实体节点和 **${res.restoredEdgeCount}** 条关系。`
+              : `Restored "${res.title}" (\`${res.sourceId}\`): restored **${res.sliceCount}** excerpt(s), **${res.restoredNodeCount}** node(s), and **${res.restoredEdgeCount}** edge(s).`;
+            const pageUpdate: PageUpdateNotice = { stage: 'sources', summary };
+            await emitEnrichedPatch(res.workspace);
+            safeEmit('page_update', pageUpdate);
+            await finalize({ stage: 'sources', activeStageOverride: 'sources', text: summary, pageUpdate });
+            return;
+          } catch (err) {
+            if (err instanceof SourceNotFoundError || err instanceof SourceNotTrashedError || err instanceof TrashEmptyError) {
+              const text = err instanceof TrashEmptyError
+                ? (isZh ? '回收站为空，没有可恢复的已删除资料。' : 'Trash is empty; there are no deleted sources to restore.')
+                : err instanceof SourceNotTrashedError
+                  ? (isZh ? `资料「${err.title}」（\`${err.sourceId}\`）当前处于活跃状态，不在回收站中。` : `Source "${err.title}" (\`${err.sourceId}\`) is already active and not in trash.`)
+                  : (isZh ? `未在回收站中找到资料 \`${sourceLifecycle.sourceIdHint}\`，未恢复其他资料。` : `Source \`${sourceLifecycle.sourceIdHint}\` was not found in trash. No other source was restored.`);
+              await finalize({ stage: request.stage, text });
+              return;
+            }
+            throw err;
+          }
+        }
       }
 
       // 2. Preset ingestion

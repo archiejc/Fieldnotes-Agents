@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp, Check, CheckCircle2, ChevronDown, ChevronUp, Copy, Download,
-  Edit3, FileJson, FileText, Loader2, PanelRightClose, PanelRightOpen, Pause, Play, ShieldCheck,
+  Edit3, FileJson, FileText, Loader2, PanelRightClose, PanelRightOpen, Pause, Play, RotateCcw, ShieldCheck,
 } from 'lucide-react';
 import type {
   AgentActionChip, AgentMessage, EvidenceGapAction, GeneratedArtifact, PageUpdateNotice, StageId,
@@ -149,6 +149,7 @@ const CLS_PAUSE_BTN = 'w-[16px] h-[16px] rounded-[4px] bg-[var(--subtle)] hover:
 const CLS_REWRITE_BTN = 'min-h-[22px] px-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--subtle)] text-[10.5px] font-medium text-[var(--ink-secondary)] inline-flex items-center gap-1 shrink-0 cursor-pointer';
 
 const isSuppressedAction = (act: AgentActionChip) => {
+  if (act.actionType === 'restore_source') return false;
   const label = (act.label ?? '').trim();
   return act.actionType === 'open_model_setup' || !label || /✨/.test(label) || /^draft\s+(contradictions|design)\s+(memo|brief)$/i.test(label);
 };
@@ -785,13 +786,30 @@ export function AgentRail({
                   </div>
                 )}
                 {visibleActions.length > 0 && (
-                  <NextStepsList
-                    isEn={isEn}
-                    items={visibleActions.map((act) => ({
-                      key: act.id, label: sanitizeAgentUiText(act.label.replace(/\s*→\s*$/, ''), isEn),
-                      truncate: true, onClick: () => onTriggerAction(act),
-                    }))}
-                  />
+                  <div className="pt-1 space-y-0.5">
+                    <span className="block text-[11.5px] font-semibold text-[var(--ink-secondary)] pb-1 border-b border-[var(--border-subtle)]">
+                      {isEn ? 'Next Steps' : '下一步建议'}
+                    </span>
+                    {visibleActions.map((act) => {
+                      const isRestore = act.actionType === 'restore_source';
+                      return (
+                        <button
+                          key={act.id}
+                          type="button"
+                          data-testid={isRestore ? 'agent-action-restore-source' : undefined}
+                          onClick={() => onTriggerAction(act)}
+                          className={CLS_STEP_ROW}
+                        >
+                          {isRestore
+                            ? <RotateCcw className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+                            : <span aria-hidden="true" className="text-[var(--ink-secondary)] shrink-0">→</span>}
+                          <span className={`truncate ${isRestore ? 'text-[var(--accent-text)]' : ''}`}>
+                            {sanitizeAgentUiText(act.label.replace(/\s*→\s*$/, ''), isEn)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             );

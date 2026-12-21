@@ -22,7 +22,7 @@ export interface ModalityParseResult {
   parserMode?: string; accelerator?: string; elapsedMs?: number; fallbackUsed?: boolean;
   fallbackOccurred?: boolean; fallbackReason?: string | null; attemptedChain?: string[]; actualParserSource?: string;
 }
-export interface ModalityParserContext { modelRouter: ModelRouterInterface; emitStep?: (stepLabel: string) => void }
+export interface ModalityParserContext { modelRouter: ModelRouterInterface; emitStep?: (stepLabel: string) => void; signal?: AbortSignal }
 export interface ModalityParserDescriptor { modality: SourceModality; mimeType: string; filename: string; hasBinaryBuffer: boolean }
 export interface ModalityParserAdapter {
   readonly id: string;
@@ -281,6 +281,17 @@ function buildCanonicalLocator(
   return anchorKind === 'paragraph' ? `Section ${padded}` : `${ANCHOR_LABELS[anchorKind] ?? 'Section'} ${indexOneBased}`;
 }
 
+function makeParserAbortError(message: string, signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && signal.reason.name === 'AbortError') return signal.reason;
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfParserAborted(signal?: AbortSignal, message = 'Source parsing cancelled by caller AbortSignal.'): void {
+  if (signal?.aborted) throw makeParserAbortError(message, signal);
+}
+
 export class GeminiNativeModalityParser implements ModalityParserAdapter {
   public readonly id = 'gemini-native-multimodal';
 
@@ -289,6 +300,7 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
   }
 
   async parse(input: ModalityParseInput, ctx: ModalityParserContext): Promise<ModalityParseResult> {
+    throwIfParserAborted(ctx.signal);
     const modality = inferSourceModality(input.mimeType, input.filename, input.modality);
     if (!input.buffer || input.buffer.byteLength === 0) throw new Error(`Binary buffer is required to parse "${input.filename}".`);
 
@@ -321,7 +333,9 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       });
 
       if (modality === 'image') {
+        throwIfParserAborted(ctx.signal);
         const remoteImg = await tryRemotePaddleXPStructureV3({ ...input, modality: 'image' }, ctx);
+        throwIfParserAborted(ctx.signal);
         if (remoteImg && remoteImg.blocks.length > 0) {
           const anchors = remoteImg.blocks.map((blk, idx) => makeDraft(idx + 1, 'image_region',
             `Box #${idx + 1} · ${blk.locator || `Region ${idx + 1}`}`, blk.rawText || input.title, {
@@ -385,14 +399,17 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       'Extract summary, metadata line (`meta`), recorded date if visible, duration if temporal, and ordered granular anchors.',
     ].filter(Boolean).join('\n');
 
+    throwIfParserAborted(ctx.signal);
     const generated = await ctx.modelRouter.generateStructured({
       slot: 'multimodal_ingest',
       schemaName: 'gemini_modality_parse',
       outputSchema: GeminiModalityParseSchema,
       systemInstruction,
       userPrompt,
+      signal: ctx.signal,
       attachments: [{ buffer: input.buffer, mimeType: input.mimeType || 'application/octet-stream', filename: input.filename, ...(input.localPath ? { localPath: input.localPath } : {}) }],
     });
+    throwIfParserAborted(ctx.signal);
 
     const payload = generated.data;
     const anchors: ParsedAnchorDraft[] = [];
@@ -467,7 +484,8 @@ export class DeterministicTextParser implements ModalityParserAdapter {
     return !desc.hasBinaryBuffer;
   }
 
-  async parse(input: ModalityParseInput): Promise<ModalityParseResult> {
+  async parse(input: ModalityParseInput, ctx?: ModalityParserContext): Promise<ModalityParseResult> {
+    throwIfParserAborted(ctx?.signal);
     const modality = inferSourceModality(input.mimeType, input.filename, input.modality);
     const normalized = (input.textContent !== undefined ? input.textContent : input.buffer ? input.buffer.toString('utf8') : '').replace(/\r\n/g, '\n').trim();
     const lines = normalized.split('\n');
@@ -623,6 +641,7 @@ export class ModalityParserRegistry implements ModalityParserAdapter {
   }
 
   async parse(input: ModalityParseInput, ctx: ModalityParserContext): Promise<ModalityParseResult> {
+    throwIfParserAborted(ctx.signal);
     const modality = inferSourceModality(input.mimeType, input.filename, input.modality);
     const hasBinaryBuffer = isBinaryMediaInput({ mimeType: input.mimeType, filename: input.filename, buffer: input.buffer, textContent: input.textContent });
     return this.resolveAdapter({ modality, mimeType: input.mimeType, filename: input.filename, hasBinaryBuffer }).parse({ ...input, modality }, ctx);
