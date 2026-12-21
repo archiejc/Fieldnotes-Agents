@@ -689,6 +689,8 @@ test('4. Zero-API-key multimodalSlicerSkill.run() ingests binary PDF & PNG clean
     {
       title: 'CLI Harness Fallback PNG',
       filename: 'cli_fallback.png',
+      // Reuse the same image to compare parser paths while preserving the zero-key result.
+      duplicatePolicy: 'keep_both',
       mimeType: 'image/png',
       modality: 'image',
       fileBase64: TINY_PNG_BUF.toString('base64'),
@@ -703,6 +705,7 @@ test('4. Zero-API-key multimodalSlicerSkill.run() ingests binary PDF & PNG clean
   );
   assert.equal(fastExtractCalled, 1, 'Expected claude_cli fast_extract to be attempted for binary image');
   assert.equal(cliFallbackOut.slices.length, 1, 'Expected clean deterministic fallback after batch failure');
+  assert.notEqual(cliFallbackOut.source.id, pngOut.source.id);
 });
 
 test('5. Defaults FIELDNOTES_PP_STRUCTURE_BATCH_SIZE to 2, honors explicit batch size 4, and handles abort/timeout cleanly over node:http', async (t) => {
