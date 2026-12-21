@@ -44,6 +44,8 @@ import { AddSourceModal, type ModelSetupRedirectInfo } from './components/AddSou
 import { GoogleDriveModal } from './components/GoogleDriveModal';
 import { PluginConnectModal, type UnifiedConnectMode } from './components/PluginConnectModal';
 import { SidekickModelSetupCard, type SetupChannelTab } from './components/SidekickModelSetupCard';
+import { DesktopUpdateModal } from './components/DesktopUpdateModal';
+import { DesktopUpdaterProvider } from './domain/desktopUpdater';
 import { getDriveAuthSnapshot, initDriveAuth } from './lib/googleDriveAuth';
 import { LOCALE_STORAGE_KEY, LocaleProvider, formatCurationNotice, getPresetLensShortLabel, resolveInitialLocale, type AppLocale } from './domain/i18n';
 import { formatArtifactMarkdownForLocale, localizeProjectsForLocale, localizeStudioStateForLocale, toCanonicalCase04SignalId } from './domain/case04En';
@@ -1639,6 +1641,7 @@ export default function App() {
 
   return (
     <LocaleProvider locale={locale} setLocale={setLocale}>
+      <DesktopUpdaterProvider>
       {backendConnected === null && (
         <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-[var(--bg)] text-[var(--ink-secondary)]">
           {L('Loading workspace…', '正在加载工作台…')}
@@ -1719,6 +1722,8 @@ export default function App() {
           if (!projectBusy) setPendingDeleteProject(null);
         }}
         onConfirm={() => void handleConfirmDeleteProject()} />
+      <DesktopUpdateModal locale={locale} />
       {showCover && <KineticReliefCover onEnterWorkbench={handleEnterFromCover} />}
+      </DesktopUpdaterProvider>
     </LocaleProvider>);
 }

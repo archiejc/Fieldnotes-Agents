@@ -4,6 +4,7 @@ import type { ModelOnboardingStatus } from '../domain/apiTypes';
 import { resolveActiveConversationEngine } from '../domain/aiReadiness';
 import type { AppLocale } from '../domain/i18n';
 import { useTheme, type ThemeMode } from '../domain/theme';
+import { clampPercent, formatVersionTag, shouldShowTopBarUpdateButton, useDesktopUpdater } from '../domain/desktopUpdater';
 import { useCloudAuth } from '../auth/CloudAuthContext';
 import { CloudAccountModal } from './CloudAccountModal';
 
@@ -33,8 +34,18 @@ export function TopBarControls({
   const t = (zh: string, en: string) => (isEn ? en : zh);
   const labelOf = (opt: (typeof THEME_OPTIONS)[number]) => opt.label[isEn ? 1 : 0];
   const { mode, setMode } = useTheme();
+  const updater = useDesktopUpdater();
   const cloudAuth = useCloudAuth();
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+
+  const showUpdateBtn = Boolean(updater.isAvailable && updater.state && shouldShowTopBarUpdateButton(updater.state));
+  const updateLabel = showUpdateBtn && updater.state
+    ? updater.state.status === 'available'
+      ? t(`更新 ${formatVersionTag(updater.state.availableVersion)}`, `Update ${formatVersionTag(updater.state.availableVersion)}`)
+      : updater.state.status === 'downloading'
+        ? t(`下载中 ${clampPercent(updater.state.progress?.percent ?? 0)}%`, `Downloading ${clampPercent(updater.state.progress?.percent ?? 0)}%`)
+        : t('重启更新', 'Restart to update')
+    : '';
 
   const activeEngine = resolveActiveConversationEngine(offline ? null : modelStatus, offline ? false : modelConfigured, locale);
   const readiness = offline
@@ -50,6 +61,19 @@ export function TopBarControls({
 
   return (
     <div className="inline-flex items-center gap-1 lg:gap-1.5 shrink-0">
+      {showUpdateBtn && updater.state && (
+        <button
+          type="button"
+          data-testid="topbar-update-btn"
+          data-update-status={updater.state.status}
+          onClick={updater.openModal}
+          aria-label={updateLabel}
+          title={updateLabel}
+          className="h-7 lg:h-8 px-1.5 sm:px-2 lg:px-2.5 rounded-[6px] border border-[var(--accent-border)] bg-[var(--accent-tint)] text-[var(--accent-text)] hover:border-[var(--accent)] text-[10.5px] sm:text-[11.5px] lg:text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums max-w-[116px] sm:max-w-none truncate inline-flex items-center"
+        >
+          {updateLabel}
+        </button>
+      )}
       <button type="button" data-testid={langTestId} onClick={onToggleLocale} className="fn-hub-ctrl-btn"
         aria-label={t('切换界面语言为英文', 'Switch language to Chinese')} title={t('切换为 English', 'Switch to 中文')}>
         <span className="lg:hidden">{t('EN', '中')}</span>

@@ -3,6 +3,11 @@
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
 
+const RELEASE_PAGE_BASE_URL = 'https://github.com/archiejc/Fieldnotes-Agents/releases';
+const RELEASE_PAGE_HOST = 'github.com';
+const RELEASE_PAGE_PATH_PREFIX = '/archiejc/Fieldnotes-Agents/releases';
+const RAW_HTTPS_AUTHORITY_RE = /^https:\/\/([^/?#]+)/i;
+
 function isStrictLoopbackHost(hostname) {
   if (typeof hostname !== 'string') return false;
   const h = hostname.trim().toLowerCase();
@@ -83,6 +88,144 @@ function evaluateDesktopNavigation(targetUrl, allowedOrigin) {
   };
 }
 
+/**
+ * Strictly validates an external GitHub Releases URL for FieldNotes Desktop:
+ * - Only `https:` scheme
+ * - Hostname must be `github.com` (case-insensitive) with empty username, password, and port
+ * - No control characters, backslashes, or `..` path traversal segments (raw or decoded)
+ * - Pathname must equal `/archiejc/Fieldnotes-Agents/releases` or start with
+ *   `/archiejc/Fieldnotes-Agents/releases/`
+ */
+function validateReleasePageUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    return { ok: false, normalizedUrl: null, reason: 'Invalid release URL argument type.' };
+  }
+  if (CONTROL_CHAR_RE.test(rawUrl)) {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Control characters are forbidden in release URLs.',
+    };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { ok: false, normalizedUrl: null, reason: 'Empty release URL.' };
+  }
+  if (trimmed.includes('\\')) {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Backslashes are forbidden in release URLs.',
+    };
+  }
+
+  const authorityMatch = RAW_HTTPS_AUTHORITY_RE.exec(trimmed);
+  if (!authorityMatch) {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Release URL must use https://github.com.',
+    };
+  }
+  const rawAuthority = authorityMatch[1];
+  if (rawAuthority.toLowerCase() !== RELEASE_PAGE_HOST) {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Release URL authority must be exactly github.com with no credentials or port.',
+    };
+  }
+
+  const afterAuthority = trimmed.slice(authorityMatch[0].length);
+  const pathEndIndex = afterAuthority.search(/[?#]/);
+  const rawPath = pathEndIndex === -1 ? afterAuthority : afterAuthority.slice(0, pathEndIndex);
+  if (!rawPath) {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Release URL path is missing.',
+    };
+  }
+
+  const rawSegments = rawPath.split('/');
+  for (const segment of rawSegments) {
+    if (segment === '..' || segment === '.') {
+      return {
+        ok: false,
+        normalizedUrl: null,
+        reason: 'Path traversal segments are forbidden in release URLs.',
+      };
+    }
+    let decoded;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return {
+        ok: false,
+        normalizedUrl: null,
+        reason: 'Malformed percent-encoding in release URL path.',
+      };
+    }
+    if (
+      decoded === '..' ||
+      decoded === '.' ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      CONTROL_CHAR_RE.test(decoded)
+    ) {
+      return {
+        ok: false,
+        normalizedUrl: null,
+        reason: 'Forbidden traversal or separator sequence in release URL path.',
+      };
+    }
+  }
+
+  if (
+    rawPath !== RELEASE_PAGE_PATH_PREFIX &&
+    !rawPath.startsWith(`${RELEASE_PAGE_PATH_PREFIX}/`)
+  ) {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Release URL must stay under /archiejc/Fieldnotes-Agents/releases.',
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, normalizedUrl: null, reason: 'Malformed release URL.' };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, normalizedUrl: null, reason: 'Release URL must use https: scheme.' };
+  }
+  if (parsed.hostname.toLowerCase() !== RELEASE_PAGE_HOST) {
+    return { ok: false, normalizedUrl: null, reason: 'Release URL host must be github.com.' };
+  }
+  if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Release URL must not contain credentials or a port.',
+    };
+  }
+  if (
+    parsed.pathname !== RELEASE_PAGE_PATH_PREFIX &&
+    !parsed.pathname.startsWith(`${RELEASE_PAGE_PATH_PREFIX}/`)
+  ) {
+    return {
+      ok: false,
+      normalizedUrl: null,
+      reason: 'Release URL pathname must stay under /archiejc/Fieldnotes-Agents/releases.',
+    };
+  }
+
+  return { ok: true, normalizedUrl: parsed.href, reason: null };
+}
+
 function buildSecureWebPreferences(preloadPath) {
   return {
     preload: preloadPath,
@@ -98,7 +241,9 @@ function buildSecureWebPreferences(preloadPath) {
 }
 
 module.exports = {
+  RELEASE_PAGE_BASE_URL,
   buildSecureWebPreferences,
   evaluateDesktopNavigation,
   isStrictLoopbackHost,
+  validateReleasePageUrl,
 };
