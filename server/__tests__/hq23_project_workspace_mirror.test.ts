@@ -628,6 +628,25 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
     }
   });
 
+  it('preserves existing snapshot and manifest files when binding a folder', async () => {
+    const h = await createLocalHarness();
+    try {
+      for (const name of ['fieldnotes-project.json', '.fieldnotes-mirror.json']) {
+        const workspaceDir = makeTempDir('reserved');
+        const file = path.join(workspaceDir, name);
+        fs.writeFileSync(file, 'user content');
+        const response = await fetch(h.baseUrl + '/api/projects', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Collision', workspaceDir }),
+        });
+        assert.equal(response.status, 409);
+        assert.equal(fs.readFileSync(file, 'utf8'), 'user content');
+      }
+    } finally {
+      await h.close();
+    }
+  });
+
   it('5. anti-forgery & user file protection: pre-existing files/dirs, edits, forged manifest, unbind, rebind, delete project', async () => {
     const h = await createLocalHarness();
     const wsDirA = makeTempDir('ws-protect-a');

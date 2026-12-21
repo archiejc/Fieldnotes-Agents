@@ -353,7 +353,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     if (!existing) throw new ProjectNotFoundError(projectId);
 
     const trimmed = typeof rawDir === 'string' ? rawDir.trim() : '';
-    const nextDir = trimmed.length > 0 ? mirror.validateWorkspaceDirPath(trimmed) : null;
+    const nextDir = trimmed.length > 0 ? mirror.validateWorkspaceDirPath(trimmed, projectId) : null;
     await db
       .update(schema.projects)
       .set({ workspaceDir: nextDir, updatedAt: new Date() })

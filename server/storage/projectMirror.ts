@@ -123,6 +123,7 @@ interface MirrorManifestFile {
   formatVersion: 1;
   projectId: string;
   lastSyncedAt: string;
+  metadataSha256: string;
   entries: MirrorManifestEntry[];
   signature: string;
 }
@@ -162,7 +163,7 @@ export interface CreateProjectMirrorServiceOptions {
 export interface ProjectMirrorService {
   readonly enabled: boolean;
   assertEnabled(): void;
-  validateWorkspaceDirPath(rawPath: string): string;
+  validateWorkspaceDirPath(rawPath: string, projectId?: string): string;
   inspectWorkspaceDirStatus(
     workspaceDir: string | null | undefined,
     fallbackLastSyncedAt?: string | null,
@@ -602,6 +603,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
         formatVersion: MIRROR_MANIFEST_VERSION,
         projectId: parsed.projectId,
         lastSyncedAt: parsed.lastSyncedAt,
+        metadataSha256: parsed.metadataSha256 ?? "",
         entries: cleanEntries,
       };
       const expectedSig = Buffer.from(computeManifestSignature(payload), 'hex');
@@ -640,7 +642,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
     }
   }
 
-  function validateWorkspaceDirPath(rawPath: string): string {
+  function validateWorkspaceDirPath(rawPath: string, projectId?: string): string {
     if (typeof rawPath !== 'string') {
       throw new WorkspaceDirError(400, 'INVALID_WORKSPACE_DIR', 'Project folder path must be a string.');
     }
@@ -701,7 +703,22 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
       }
       throw new WorkspaceDirError(400, 'INVALID_WORKSPACE_DIR', 'The selected folder is not writable.');
     }
+    ensureMirrorOwnership(realTarget, projectId);
     return realTarget;
+  }
+
+  function ensureMirrorOwnership(dir: string, projectId?: string) {
+    const manifest = projectId ? readVerifiedManifest(dir, projectId) : null;
+    const metadata = path.join(dir, MIRROR_METADATA_FILENAME);
+    const exists = (file: string) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
+    if ((!manifest && exists(path.join(dir, MIRROR_MANIFEST_FILENAME))) ||
+        (exists(metadata) && (!manifest || computeBufferSha256(
+          readSafeRegularFileIfInside(metadata, dir)?.buffer ?? Buffer.alloc(0)
+        ) !== manifest.metadataSha256))) {
+      throw new WorkspaceDirError(409, 'WORKSPACE_DIR_CONFLICT',
+        'This folder contains an existing or modified FieldNotes snapshot. Choose another folder to keep those files safe.');
+    }
+    return manifest;
   }
 
   function inspectWorkspaceDirStatus(
@@ -803,6 +820,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
       ? (readVerifiedManifest(realTarget, expectedProjectId)?.lastSyncedAt ?? readMetadataLastSyncedAt(realTarget, expectedProjectId) ?? lastSyncFallback)
       : (readMetadataLastSyncedAt(realTarget) ?? lastSyncFallback);
     try {
+      if (expectedProjectId) ensureMirrorOwnership(realTarget, expectedProjectId);
       checkDirectoryWritability(realTarget, false);
     } catch {
       return {
@@ -888,7 +906,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
     }
     let realWorkspaceDir: string;
     try {
-      realWorkspaceDir = validateWorkspaceDirPath(rawWorkspaceDir);
+      realWorkspaceDir = validateWorkspaceDirPath(rawWorkspaceDir, projectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'The linked project folder is unavailable.';
       throw new WorkspaceDirError(409, 'WORKSPACE_DIR_DISCONNECTED', msg);
@@ -926,7 +944,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
       else anchorsBySource.set(anc.sourceId, [anc]);
     }
 
-    const verifiedManifest = readVerifiedManifest(realWorkspaceDir, projectId);
+    const verifiedManifest = ensureMirrorOwnership(realWorkspaceDir, projectId);
     const existingEntryByEntity = new Map<string, MirrorManifestEntry>();
     const existingEntryByRelPath = new Map<string, MirrorManifestEntry>();
     if (verifiedManifest) {
@@ -1204,16 +1222,19 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
       artifacts: metadataArtifacts,
       lastSyncedAt: nowIso,
     };
+    ensureMirrorOwnership(realWorkspaceDir, projectId);
+    const metadataBytes = Buffer.from(JSON.stringify(metadataPayload, null, 2) + '\n', 'utf8');
     writeFileAtomicNoSymlink(
       path.join(realWorkspaceDir, MIRROR_METADATA_FILENAME),
       realWorkspaceDir,
-      Buffer.from(JSON.stringify(metadataPayload, null, 2) + '\n', 'utf8'),
+      metadataBytes,
     );
 
     const manifestPayload: Omit<MirrorManifestFile, 'signature'> = {
       formatVersion: MIRROR_MANIFEST_VERSION,
       projectId: project.id,
       lastSyncedAt: nowIso,
+      metadataSha256: computeBufferSha256(metadataBytes),
       entries: nextManifestEntries,
     };
     const signedManifest: MirrorManifestFile = {
@@ -1324,7 +1345,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
 
     let realWorkspaceDir: string;
     try {
-      realWorkspaceDir = validateWorkspaceDirPath(rawWorkspaceDir);
+      realWorkspaceDir = validateWorkspaceDirPath(rawWorkspaceDir, projectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'The linked project folder is unavailable.';
       throw new WorkspaceDirError(409, 'WORKSPACE_DIR_DISCONNECTED', msg);
