@@ -8,6 +8,7 @@ import type {
 } from '../../src/domain/apiTypes';
 import { harnessIdForProviderKind, isCliProviderKind, type CliHarnessOptions } from '../providers/cliHarnessRegistry';
 import { ModelNotConfiguredError } from '../skills/types';
+import { bboxesOverlapSignificantly, deduplicatePageFigureBlocks } from './figureDedup';
 import {
   deriveHostCliVisionStatus, parsePdfWithHostCliVision, probeHostCliVisionRaw,
   type HostCliVisionParseOptions, type HostCliVisionRawProbe, type HostCliVisionStatus,
@@ -669,6 +670,7 @@ export function extractPPStructureBlocksFromPages(
 ): PPStructureLayoutBlock[] {
   const bodyFontMedian = computeCleanBodyFontMedian(pagesLines, pagesImageBoxes, pagesVectorBoxes);
   const structuralBlocks: PPStructureLayoutBlock[] = [];
+  const visualBoxByStructuralIndex = new Map<number, Box>();
   const proseBlocks: PPStructureLayoutBlock[] = [];
   let activeSection: string | null = 'Overview & Abstract';
   let reachedReferences = false;
@@ -807,6 +809,7 @@ export function extractPPStructureBlocksFromPages(
         figureSeq += 1;
         const shortTitle = joinPdfProseStrings(rawPageLines.map((l) => l.text.trim()).filter(Boolean)).slice(0, 600);
         const caption = shortTitle ? `Page ${pageNo}: ${shortTitle}` : `Scanned Visual Page #${pageNo}`;
+        visualBoxByStructuralIndex.set(structuralBlocks.length, rawFullImgBoxes[0]!);
         structuralBlocks.push(makeFigureBlock(pageNo, activeSection, `#${figureSeq}`, rawFullImgBoxes[0]!, caption));
       }
       continue;
@@ -985,6 +988,7 @@ export function extractPPStructureBlocksFromPages(
                 }
               }
             }
+            visualBoxByStructuralIndex.set(structuralBlocks.length, paired ?? box);
             structuralBlocks.push(makeFigureBlock(pageNo, activeSection, figHit.num || figureSeq, box, caption));
           }
           continue;
@@ -1077,36 +1081,53 @@ export function extractPPStructureBlocksFromPages(
     }
 
     const isTextlessPage = rawPageLines.reduce((acc, l) => acc + l.text.trim().length, 0) < 90;
+    const claimedVisualBoxes: Box[] = [];
+    for (let si = 0; si < structuralBlocks.length; si++) {
+      const sb = structuralBlocks[si]!;
+      if (sb.pageNo !== pageNo || sb.kind !== 'figure') continue;
+      const vb = visualBoxByStructuralIndex.get(si) ?? sb.bbox;
+      if (vb) claimedVisualBoxes.push(vb);
+    }
     if (!reachedReferences && rawImgBoxes.length > 0) {
       for (let i = 0; i < rawImgBoxes.length; i++) {
         if (claimedImgIndices.has(i)) continue;
         const ib = rawImgBoxes[i]!;
+        if (claimedVisualBoxes.some((cf) => bboxesOverlapSignificantly(ib, cf))) continue;
         if (ib.w < 12 || ib.h < 7 || (!(isTextlessPage && isHeroPhotoOnTextlessPage(ib)) && isPage1CoverOrLogoFigure(pageNo, ib, '', false))) continue;
         figureSeq += 1;
         const cap = `Embedded Visual Figure #${figureSeq} on Page ${pageNo}${activeSection ? ` (${activeSection})` : ''}`;
+        visualBoxByStructuralIndex.set(structuralBlocks.length, ib);
         structuralBlocks.push(makeFigureBlock(pageNo, activeSection, `#${figureSeq}`, ib, cap));
+        claimedVisualBoxes.push(ib);
       }
     }
     if (!reachedReferences && isTextlessPage && emittedFullPageFigures < MAX_SCANNED_PAGE_FIGURES) {
-      const unclaimedVecs = getSignificantUncaptionedVectorBoxes(rawVecBoxes, claimedVecIndices);
+      const unclaimedVecs = getSignificantUncaptionedVectorBoxes(rawVecBoxes, claimedVecIndices)
+        .filter((vb) => !claimedVisualBoxes.some((cf) => bboxesOverlapSignificantly(vb, cf)));
       if (unclaimedVecs.length > 0) {
         emittedFullPageFigures += 1;
         figureSeq += 1;
         const shortTitle = joinPdfProseStrings(rawPageLines.map((l) => l.text.trim()).filter(Boolean)).slice(0, 180);
         const cap = shortTitle ? `Page ${pageNo}: ${shortTitle}` : `Vector Diagram Page #${pageNo}`;
-        structuralBlocks.push(makeFigureBlock(pageNo, activeSection, `#${figureSeq}`, unionBBox(unclaimedVecs) ?? unclaimedVecs[0]!, cap));
+        const vecBox = unionBBox(unclaimedVecs) ?? unclaimedVecs[0]!;
+        visualBoxByStructuralIndex.set(structuralBlocks.length, vecBox);
+        structuralBlocks.push(makeFigureBlock(pageNo, activeSection, `#${figureSeq}`, vecBox, cap));
       }
     }
   }
 
+  const dedupedStructural = deduplicatePageFigureBlocks(structuralBlocks, {
+    visualBoxByIndex: visualBoxByStructuralIndex,
+  });
+  const demotedFromStructural = dedupedStructural.filter((b) => b.kind === 'paragraph');
   const keptStructural = [
-    ...structuralBlocks.filter((b) => b.kind === 'table'),
-    ...structuralBlocks.filter((b) => b.kind === 'formula').slice(0, 8),
-    ...structuralBlocks.filter((b) => b.kind === 'figure').slice(0, emittedFullPageFigures > 0 ? MAX_SCANNED_PAGE_FIGURES : 10),
-    ...structuralBlocks.filter((b) => b.kind === 'footnote').slice(0, 4),
+    ...dedupedStructural.filter((b) => b.kind === 'table'),
+    ...dedupedStructural.filter((b) => b.kind === 'formula').slice(0, 8),
+    ...dedupedStructural.filter((b) => b.kind === 'figure').slice(0, emittedFullPageFigures > 0 ? MAX_SCANNED_PAGE_FIGURES : 10),
+    ...dedupedStructural.filter((b) => b.kind === 'footnote').slice(0, 4),
   ];
   const remainingProseBudget = Math.max(12, MAX_PP_ANCHORS_PER_DOCUMENT - keptStructural.length);
-  const coalesced = coalesceAcademicProseBlocks(proseBlocks);
+  const coalesced = coalesceAcademicProseBlocks([...proseBlocks, ...demotedFromStructural]);
   const keptProse = coalesced.length <= remainingProseBudget
     ? coalesced
     : Array.from({ length: remainingProseBudget }, (_, i) => {
@@ -3935,6 +3956,8 @@ export async function tryRemotePaddleXPStructureV3(
 
     allPages.sort((a, b) => a.pageNo - b.pageNo || a.seq - b.seq);
     const blocks: PPStructureLayoutBlock[] = [];
+    const captionOnlyIndices = new Set<number>();
+    const tableCaptionIndices = new Set<number>();
     let currentSection: string | null = 'Overview', proseAcc = '', prosePage = 1;
     let proseBoxes: Array<Box | null> = [];
     const pushPp = (
@@ -4004,10 +4027,19 @@ export async function tryRemotePaddleXPStructureV3(
           pushPp(pageNo, 'formula', 'Formula', bbox, cleanLatex, { latex: cleanLatex, displayMode: true });
           continue;
         }
+        if (label === 'table_title') {
+          flushProse();
+          if (content) {
+            tableCaptionIndices.add(blocks.length);
+            pushPp(pageNo, 'paragraph', 'Table Title', bbox, content);
+          }
+          continue;
+        }
         if (['image', 'figure', 'chart', 'seal'].includes(label) || label.endsWith('_title')) {
           flushProse();
           const caption = explicitCap || content || `Figure on Page ${pageNo}`;
           if (!isImage && isPage1CoverOrLogoFigure(pageNo, bbox, caption, EXPLICIT_FIGURE_NUM_RE.test(caption) || label.endsWith('_title'))) continue;
+          if (label.endsWith('_title')) captionOnlyIndices.add(blocks.length);
           pushPp(pageNo, 'figure', label === 'seal' ? 'Seal' : 'Figure', bbox, caption, { figureCaption: caption, ...(cropUri ? { cropUri } : {}) });
           continue;
         }
@@ -4021,11 +4053,12 @@ export async function tryRemotePaddleXPStructureV3(
       flushProse();
     }
 
-    if (blocks.length === 0) {
+    const dedupedBlocks = deduplicatePageFigureBlocks(blocks, { captionOnlyIndices, tableCaptionIndices });
+    if (dedupedBlocks.length === 0) {
       opts?.onFailure?.('PP-StructureV3 returned 0 extractable document blocks.');
       return null;
     }
-    return { blocks: blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), numPages: reportedTotalPages ?? allPages.length,
+    return { blocks: dedupedBlocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), numPages: reportedTotalPages ?? allPages.length,
       provenance: 'pp_structure_v3_docker', device: isGpu ? 'gpu' : 'cpu', isRemote: health.isRemote, batchSizeUsed: batchSize,
       concurrencyUsed: concurrency, elapsedMs: Math.max(1, Date.now() - startedAt) };
   } catch (err) {
@@ -4175,7 +4208,7 @@ async function runHybridVlmPdfCuration(
         supplemented.push(hb);
       }
     }
-    return { blocks: sortPPStructureBlocks(supplemented).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), providerId: generated.providerId ?? null,
+    return { blocks: sortPPStructureBlocks(deduplicatePageFigureBlocks(supplemented)).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), providerId: generated.providerId ?? null,
       modelId: generated.modelId ?? null, summaryOverride: sanitizePdfTextSpan(payload.summary ?? '').trim()
       || null };
   } catch (err) {
@@ -4252,7 +4285,7 @@ function buildMinimalLocalPdfBlocks(
       rawText: `Uploaded PDF "${input.title || input.filename}"${pagesNote}. Local layout parser found minimal embedded text; start the local Docker PP-StructureV3 service or connect a vision model for full OCR.`,
     });
   }
-  return blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT);
+  return deduplicatePageFigureBlocks(blocks).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT);
 }
 
 export interface PPStructureV3ParserOptions {

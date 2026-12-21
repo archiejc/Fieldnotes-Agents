@@ -1,6 +1,7 @@
 import type { SourceAnchorKind } from '../../src/domain/data';
 import type { AnchorStructuredPayloadJson } from '../../src/domain/apiTypes';
 import { extractJsonPayload } from '../providers/crypto';
+import { deduplicatePageFigureBlocks, isTableCaptionText } from './figureDedup';
 import type { ModalityParseInput, ModalityParserContext } from './modalityParser';
 import {
   renderPdfPagesToPng,
@@ -40,9 +41,9 @@ export function buildVisionPageExtractionPrompt(input: VisionPageExtractionPromp
     '{ "pages": [ { "pageNo": <int>, "blocks": [ { "type": "heading" | "text" | "table" | "formula" | "figure" | "caption", "content": "<string>", "markdownTable": "<GFM pipe table string or null>", "latex": "<LaTeX formula string or null>", "figureCaption": "<string or null>", "bbox": { "x": 0-100, "y": 0-100, "w": 0-100, "h": 0-100 } | null } ] } ] }',
     '',
     'MANDATORY EXTRACTION RULES:',
-    '1. TABLES (`type: "table"`): Emit complete, accurate GFM Markdown pipe tables in `markdownTable` preserving every header, row, column, unit, and numeric value. NEVER emit "Extracted Table Region" or any placeholder stub.',
+    '1. TABLES (`type: "table"`): Emit complete, accurate GFM Markdown pipe tables in `markdownTable` preserving every header, row, column, unit, and numeric value. Attach each table caption (`Table N`, `Tab. N`, `表 N`) directly to its `type: "table"` block (`content` + `bbox`). NEVER emit a `type: "figure"` or standalone `type: "caption"` block for a table caption. NEVER emit "Extracted Table Region" or any placeholder stub.',
     '2. FORMULAS (`type: "formula"`): Emit valid LaTeX equations (`$$...$$` or `$...$`) in `latex` ONLY for genuine mathematical equations or symbolic expressions. NEVER tag ordinary English or Chinese prose sentences as formulas.',
-    '3. CHARTS & FIGURES (`type: "figure"` / `"caption"`): Provide high-fidelity transcription of visual figures, plots, diagrams, and charts in `content` and `figureCaption`, explicitly transcribing tiny labels, axis titles, units, legend entries, sub-panel tags (a)/(b)/(c), and numeric callouts so CPU OCR noise is eliminated.',
+    '3. CHARTS & FIGURES (`type: "figure"`): Provide high-fidelity transcription of visual figures, plots, diagrams, and charts in `content` and `figureCaption`, explicitly transcribing tiny labels, axis titles, units, legend entries, sub-panel tags (a)/(b)/(c), and numeric callouts so CPU OCR noise is eliminated. Attach each figure caption (`Fig. N`, `Figure N`, `图 N`) directly onto its corresponding `type: "figure"` block (ONE block combining graphic + caption `bbox` and complete `figureCaption`) rather than splitting graphic and caption into separate `figure` + `caption` blocks. Do NOT emit duplicate overlapping or nested sub-panel boxes when the whole multi-panel figure is already extracted.',
     '4. PAGE-1 EXCLUSIONS: Exclude Page-1 journal cover thumbnails, publisher logos (Elsevier, ScienceDirect, Springer, IEEE, ACM, Wiley, MDPI, Nature, etc.), CrossMark / Check for Updates badges, open-access icons, running headers, and page-number footers.',
     '5. BOUNDING BOXES: Express `bbox` coordinates in normalized 0..100 percentages of page width/height (`x`, `y`, `w`, `h`), or `null` if uncertain.',
     '6. Output ONLY raw JSON (no prose preamble or trailing commentary).',
@@ -118,6 +119,9 @@ export function parseVisionExtractionToBlocks(
   if (pages.length === 0) return [];
 
   const blocks: PPStructureLayoutBlock[] = [];
+  const captionOnlyIndices = new Set<number>();
+  const tableCaptionIndices = new Set<number>();
+  const syntheticTableIndices = new Set<number>();
   let currentSectionTitle: string | null = null;
   let tableCounter = 0;
   let formulaCounter = 0;
@@ -159,11 +163,12 @@ export function parseVisionExtractionToBlocks(
           ? content
           : '';
         const capMatch = cleanCaption ? TABLE_CAPTION_RE.exec(cleanCaption) : null;
+        if (!capMatch) syntheticTableIndices.add(blocks.length);
         blocks.push({
           pageNo,
           kind: 'table',
           sectionTitle: currentSectionTitle,
-          locator: `Page ${pageNo} · ${capMatch ? `Table ${capMatch[1]}` : `Table ${tableCounter}`}`,
+          locator: `Page ${pageNo} · ${capMatch ? `Table ${capMatch[1]}` : `Table #${tableCounter}`}`,
           bbox,
           rawText: cleanCaption ? `${cleanCaption}\n${mdTable}` : mdTable,
           structuredPayload: { ...baseMeta, markdownTable: mdTable },
@@ -197,18 +202,38 @@ export function parseVisionExtractionToBlocks(
 
       if (rawType === 'figure' || rawType === 'caption' || rawType === 'chart') {
         if (!rawFigureCaption && !content) continue;
-        if (isPage1CoverOrLogoFigure(pageNo, bbox, [rawFigureCaption, content].filter(Boolean).join(' '))) continue;
-        figureCounter += 1;
         const captionStr = rawFigureCaption || content.slice(0, 240);
         const rawTextOut = rawFigureCaption && content && content !== rawFigureCaption
           ? (content.includes(rawFigureCaption) ? content : `${rawFigureCaption}\n${content}`)
           : content || rawFigureCaption;
-        const figMatch = FIGURE_CAPTION_RE.exec(captionStr);
+        const figMatch = FIGURE_CAPTION_RE.exec(captionStr) ?? FIGURE_CAPTION_RE.exec(content);
+        const looksLikeTableCap = !figMatch && (
+          isTableCaptionText(rawFigureCaption) || isTableCaptionText(content)
+        );
+        if (!looksLikeTableCap && isPage1CoverOrLogoFigure(pageNo, bbox, [rawFigureCaption, content].filter(Boolean).join(' '))) {
+          continue;
+        }
+        const blockIdx = blocks.length;
+        if (looksLikeTableCap) {
+          tableCaptionIndices.add(blockIdx);
+          blocks.push({
+            pageNo,
+            kind: 'paragraph',
+            sectionTitle: currentSectionTitle,
+            locator: sectionLocator(pageNo),
+            bbox,
+            rawText: rawTextOut,
+            structuredPayload: baseMeta,
+          });
+          continue;
+        }
+        if (rawType === 'caption') captionOnlyIndices.add(blockIdx);
+        figureCounter += 1;
         blocks.push({
           pageNo,
           kind: 'figure',
           sectionTitle: currentSectionTitle,
-          locator: `Page ${pageNo} · ${figMatch ? `Figure ${figMatch[1]}` : `Figure ${figureCounter}`}`,
+          locator: `Page ${pageNo} · ${figMatch ? `Figure ${figMatch[1]}` : `Figure #${figureCounter}`}`,
           bbox,
           rawText: rawTextOut,
           structuredPayload: { ...baseMeta, figureCaption: captionStr },
@@ -221,7 +246,16 @@ export function parseVisionExtractionToBlocks(
       blocks.push({ pageNo, kind, sectionTitle: currentSectionTitle, locator: sectionLocator(pageNo), bbox, rawText: content, structuredPayload: baseMeta });
     }
   }
-  return blocks;
+  const deduped = deduplicatePageFigureBlocks(blocks, {
+    captionOnlyIndices,
+    tableCaptionIndices,
+    syntheticTableIndices,
+  });
+  return deduped.map((blk) =>
+    blk.kind === 'table' && /^Page\s+\d+\s*·\s*Table\s+#\d+$/.test(blk.locator)
+      ? { ...blk, locator: blk.locator.replace(/Table\s+#(\d+)$/, 'Table $1') }
+      : blk,
+  );
 }
 
 export interface VisionPdfPipelineConfig {
@@ -312,7 +346,8 @@ export async function runVisionPdfPipeline(
       }
     }
     if (allBlocks.length === 0) return { ok: false, reason: errors[0] || cfg.defaultFailureReason, elapsedMs };
-    return { ok: true, blocks: allBlocks, numPages: rendered.totalPages, elapsedMs, renderBackend: rendered.backend };
+    const dedupedBlocks = deduplicatePageFigureBlocks(allBlocks);
+    return { ok: true, blocks: dedupedBlocks, numPages: rendered.totalPages, elapsedMs, renderBackend: rendered.backend };
   } finally {
     await rendered.cleanup();
   }

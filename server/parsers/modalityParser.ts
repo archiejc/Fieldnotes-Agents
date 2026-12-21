@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { SourceAnchorKind, SourceModality } from '../../src/domain/data';
 import type { AnchorBBoxJson, AnchorStructuredPayloadJson } from '../../src/domain/apiTypes';
 import type { ModelRouterInterface } from '../skills/types';
+import { deduplicateDocumentAnchorDrafts } from './figureDedup';
 import { clamp } from './parserShared';
 import {
   PPStructureV3DocumentParser,
@@ -444,13 +445,14 @@ export class GeminiNativeModalityParser implements ModalityParserAdapter {
       }
     }
 
+    const finalAnchors = modality === 'document' ? deduplicateDocumentAnchorDrafts(anchors) : anchors;
     return {
       modality, mimeType: input.mimeType,
-      summary: payload.summary.trim() || `${input.title} (${anchors.length} anchors parsed)`,
-      meta: payload.meta.trim() || `${modality.toUpperCase()} · ${anchors.length} anchors`,
+      summary: payload.summary.trim() || `${input.title} (${finalAnchors.length} anchors parsed)`,
+      meta: payload.meta.trim() || `${modality.toUpperCase()} · ${finalAnchors.length} anchors`,
       dateRecorded: input.dateRecorded?.trim() || payload.dateRecorded?.trim() || dateRecorded,
       durationSec: resolvedDurationSec, waveform: modality === 'audio' ? (audioMetrics?.waveformBars ?? null) : null,
-      anchors, parserId: this.id, providerId: generated.providerId, modelId: generated.modelId,
+      anchors: finalAnchors, parserId: this.id, providerId: generated.providerId, modelId: generated.modelId,
       provenance: 'hybrid_vlm', parserMode: 'hybrid_vlm', accelerator: 'hybrid_vlm',
       fallbackUsed: false, fallbackOccurred: false, fallbackReason: null, actualParserSource: 'hybrid_vlm',
     };
