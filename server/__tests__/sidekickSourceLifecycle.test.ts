@@ -767,6 +767,16 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       assert.equal(rogueResults.length, beforeLen + 1);
       assert.equal(rogueResults[beforeLen]?.blocked, true, `delete_source must be hard-blocked during "${p}"`);
     }
+    for (const prompt of ['删除资料', 'Delete source SRC-MISSING']) {
+      await runAutonomousAgentTurn({
+        db, blobStorage, modelRouter: rogueRouter, skillRegistry: defaultSkillRegistry,
+        projectId, userMsgId: 'MSG-BOUND-' + prompt, prompt, stage: 'sources',
+        selectedGraphItemId: null, initialWorkspace: ws,
+        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+      });
+      assert.equal(rogueResults.at(-1)?.blocked, true, 'provider cannot substitute SRC-DUP-A');
+    }
     const stillActive = await db.select().from(schema.sources);
     assert.ok(stillActive.some((s) => s.id === 'SRC-DUP-A' && s.deletedAt === null));
 

@@ -246,9 +246,9 @@ export async function runAutonomousAgentTurn(
   const isZh = /[\u4e00-\u9fff]/.test(prompt);
   const turnWritePolicy = classifyTurnWritePolicy(prompt, stage, false);
   const srcLifecycle = detectStage01SourceLifecycleIntent(prompt, stage);
-  const allowSourceDelete =
-    !turnWritePolicy.readOnly &&
-    (srcLifecycle?.kind === 'delete_source' || (srcLifecycle?.kind === 'delete_duplicates' && !srcLifecycle.hasCustomRetention));
+  const deleteHint = srcLifecycle?.kind === 'delete_source' ? srcLifecycle.targetHint : null;
+  const deleteById = Boolean(deleteHint && /^SRC-/i.test(deleteHint));
+  const allowSourceDelete = !turnWritePolicy.readOnly && Boolean(deleteHint);
   const streamSanitizer = createStreamingSurfaceSanitizer(emitTokenDelta);
   const safeEmitPlan = (steps: string[], skillChain: string[]) =>
     emitStepPlan(steps.map(sanitizeResearcherSurfaceText), skillChain);
@@ -262,6 +262,11 @@ export async function runAutonomousAgentTurn(
     readOnlyTurn: turnWritePolicy.readOnly,
     readOnlyReason: turnWritePolicy.reason,
     allowSourceDelete,
+    sourceWrite: allowSourceDelete
+      ? { tool: 'delete_source', sourceId: deleteById ? deleteHint : null, query: deleteById ? null : deleteHint }
+      : srcLifecycle?.kind === 'restore_source' && !turnWritePolicy.readOnly
+        ? { tool: 'restore_source', sourceId: srcLifecycle.sourceIdHint ?? null, query: srcLifecycle.targetHint ?? null }
+        : null,
     signal,
     callbacks: {
       onStepProgress: safeEmitProgress,
@@ -300,6 +305,7 @@ export async function runAutonomousAgentTurn(
   const EN_MUTATION_CLAIM_RE = /\b(?:deleted\s+all|have\s+deleted|has\s+been\s+deleted|successfully\s+deleted|removed\s+all|cleaned\s+up|restored\s+the|have\s+restored|has\s+been\s+restored)\b/gi;
   const EN_NEGATION_PREFIX_RE = /(?:\bnot|\bno|\bhaven['\u2019]?t|\bhasn['\u2019]?t|\bdidn['\u2019]?t|\bcannot|\bcan['\u2019]?t|\bunable\s+to|\bnever|\bwithout)\s+$/i;
   const claimsUnnegatedMutation = (text: string): boolean => {
+    if (/^(?:completed|done|已完成|操作完成)[.!。！]*$/i.test(text.trim())) return true;
     for (const m of text.matchAll(ZH_MUTATION_CLAIM_RE)) {
       const prefix = text.slice(Math.max(0, (m.index ?? 0) - 8), m.index ?? 0);
       if (!ZH_NEGATION_PREFIX_RE.test(prefix)) return true;
@@ -445,6 +451,13 @@ export async function runAutonomousAgentTurn(
     return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
   };
 
+  // Only the locked, hash-verified batch operation may choose duplicate victims.
+  if (srcLifecycle?.kind === 'delete_duplicates' && !turnWritePolicy.readOnly) {
+    signal?.throwIfAborted();
+    const result = await runDirectFallback();
+    if (result) return result;
+  }
+
   let mcpBridge: LoopbackMcpHandle | null = null;
   if (isCliHarnessProviderKind(activeKind)) mcpBridge = await startLoopbackMcpBridge(dispatcher);
 
@@ -475,7 +488,7 @@ export async function runAutonomousAgentTurn(
         hasExternalSideEffects: () =>
           Boolean(mcpBridge?.mcpCallCount()) || dispatcher.hasCommittedWrite() || dispatcher.state.executedTools.length > 0,
         onToolCall: async (name, args) => (await dispatcher.executeTool(name, args)).result,
-        onTextDelta: (delta) => streamSanitizer.push(delta),
+        onTextDelta: (delta) => { if (!srcLifecycle) streamSanitizer.push(delta); },
         onExternalToolUpdate: (info) => safeEmitProgress(`${info.toolName} (${info.status})`, info.toolName),
         onExternalPlanUpdate: (steps) => { if (steps.length > 0) safeEmitPlan(steps, [runtimeLabel]); },
       });

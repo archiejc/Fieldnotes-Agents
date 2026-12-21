@@ -41,6 +41,8 @@ export interface CreateToolDispatcherParams {
   db: AppDatabase; blobStorage: BlobStorageAdapter; modelRouter: ModelRouterInterface; skillRegistry: SkillRegistry;
   projectId: string; stage?: StageId; userMsgId?: string | null; readOnlyTurn?: boolean; readOnlyReason?: string | null;
   allowSourceDelete?: boolean;
+  // Harness calls (including the CLI bridge) may only act on the user's selected target.
+  sourceWrite?: { tool: 'delete_source' | 'restore_source'; sourceId: string | null; query: string | null } | null;
   signal?: AbortSignal; callbacks?: SkillToolDispatcherCallbacks;
 }
 export interface ToolDispatcherState {
@@ -232,6 +234,15 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         result: { ok: false, blocked: true, ...(readOnlyTurn ? { blockedReadOnlyTurn: true } : {}), toolName, reason, error: reason },
         error: reason,
       });
+    }
+    if ((toolName === 'delete_source' || toolName === 'restore_source') && params.sourceWrite !== undefined) {
+      const target = params.sourceWrite;
+      const value = (arg: unknown) => typeof arg === 'string' ? arg.trim() || null : null;
+      if (!target || target.tool !== toolName || value(rawArgs?.sourceId) !== target.sourceId || value(rawArgs?.query) !== target.query) {
+        const error = 'This source action does not match the requested operation or target.';
+        state.executedTools.push({ toolName, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
+        return Promise.resolve({ ok: false, result: { blocked: true, error }, error });
+      }
     }
     if (readOnlyTurn) {
       const asksWrite = toolName === 'run_epistemic_auditor' && rawArgs !== null && typeof rawArgs === 'object' && (rawArgs as { readOnly?: unknown }).readOnly === false;
