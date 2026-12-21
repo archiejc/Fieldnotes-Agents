@@ -104,6 +104,8 @@ export interface CreateAppOptions {
   enableLocalEmbeddingFallback?: boolean;
   seedOnBoot?: boolean;
   enableFrontend?: boolean;
+  desktopRuntime?: boolean;
+  desktopToken?: string;
   enableWorkspaceDirMirror?: boolean;
   httpServer?: HttpServer;
   mode?: AppServeMode;
@@ -342,6 +344,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   }
 
   const resolvedHomeDir = options.homeDir?.trim() || env.HOME?.trim() || undefined;
+  const mirrorEnabled =
+    options.enableWorkspaceDirMirror === false
+      ? false
+      : isProjectWorkspaceDirSupported({
+          storageMode: dbCtx.storageMode,
+          blobMode: blobStorage.mode,
+          env: routerEnv,
+          desktopRuntime: Boolean(options.desktopRuntime || options.enableWorkspaceDirMirror === true),
+        });
+  const desktopToken = (options.desktopToken ?? routerEnv.FIELDNOTES_DESKTOP_TOKEN ?? '').trim() || null;
   const projectMirror: ProjectMirrorService = createProjectMirrorService({
     db: dbCtx.db,
     blobStorage,
@@ -351,9 +363,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     secretKeyPath,
     masterKey: options.masterKey,
     homeDir: resolvedHomeDir,
-    enabled:
-      options.enableWorkspaceDirMirror ??
-      isProjectWorkspaceDirSupported({ storageMode: dbCtx.storageMode, blobMode: blobStorage.mode, env: routerEnv }),
+    enabled: mirrorEnabled,
+    desktopToken,
   });
 
   const defaultModalityParser = createDefaultModalityParser({
@@ -377,6 +388,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     res.vary('Origin');
     res.vary('Sec-Fetch-Site');
+    res.vary('X-FieldNotes-Desktop');
+    res.vary('X-FieldNotes-Desktop-Token');
     if (!allowsBrowserOrigin(req)) {
       next(new HttpRequestError(403, 'ORIGIN_NOT_ALLOWED', 'Cross-origin API requests are not allowed.'));
       return;
@@ -387,7 +400,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, Accept, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, Accept, X-Requested-With, X-FieldNotes-Desktop, X-FieldNotes-Desktop-Token');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, Content-Disposition');
     if (req.method === 'OPTIONS') return void res.status(204).end();
     next();
@@ -479,7 +492,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
   apiRouter.use(createSidekickRouter({ orchestrator: sidekickOrchestrator }));
   apiRouter.use(createGoogleDriveRouter({ oauthService: googleDriveOAuth }));
-  apiRouter.use(createMcpRouter({ db: dbCtx.db, eventBus, modelRouter, baseDataDir, scratchDir, homeDir: resolvedHomeDir, hostSetupService, env: routerEnv }));
+  apiRouter.use(createMcpRouter({ db: dbCtx.db, eventBus, modelRouter, projectMirror, baseDataDir, scratchDir, homeDir: resolvedHomeDir, hostSetupService, env: routerEnv }));
   app.use('/api', apiRouter);
 
   app.use('/api', (req: Request, res: Response) => {

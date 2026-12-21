@@ -13,7 +13,7 @@ import { createSkillRegistry } from '../skills/registry';
 import { createMultimodalSlicerSkill } from '../skills/multimodal-slicer/handler';
 import { groundedSynthesizerSkill } from '../skills/grounded-synthesizer/handler';
 import { eq, sql } from 'drizzle-orm';
-import { isProjectWorkspaceDirSupported, createProjectMirrorService } from '../storage/projectMirror';
+import { isProjectWorkspaceDirSupported, createProjectMirrorService, DESKTOP_CLIENT_HEADER, DESKTOP_TOKEN_HEADER } from '../storage/projectMirror';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
 import type { ModalityParserAdapter } from '../parsers/modalityParser';
 
@@ -150,6 +150,7 @@ async function configureMockDeepReasoning(appInstance: AppInstance) {
       };
     }
     if (input.schemaName === 'deliverable_synthesis') {
+      const isExpand = input.userPrompt.includes('Expand framework report');
       return {
         data: {
           title: 'Alley Lighting Synthesis Report',
@@ -168,9 +169,22 @@ async function configureMockDeepReasoning(appInstance: AppInstance) {
               citedNodeIds: [],
               citedEdgeIds: [],
             },
+            ...(isExpand
+              ? [
+                  {
+                    heading: 'Recommended Interventions',
+                    takeaway: 'Prioritize relay inspection and evening lux patrols.',
+                    body: 'Targeted electrical inspection of junction cabinets coupled with dusk visibility checks addresses the root gap.',
+                    citedNodeIds: [],
+                    citedEdgeIds: [],
+                  },
+                ]
+              : []),
           ],
           evidenceGaps: [],
-          replyText: 'Synthesized Alley Lighting Synthesis Report (v1).',
+          replyText: isExpand
+            ? 'Synthesized updated Alley Lighting Synthesis Report (v2).'
+            : 'Synthesized Alley Lighting Synthesis Report (v1).',
         },
         providerId: 'mock-prov',
         modelId: 'mock-model',
@@ -180,12 +194,33 @@ async function configureMockDeepReasoning(appInstance: AppInstance) {
   };
 }
 
+const DESKTOP_HEADERS: Record<string, string> = {
+  [DESKTOP_CLIENT_HEADER]: '1',
+};
+
+function desktopJsonHeaders(token?: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    [DESKTOP_CLIENT_HEADER]: '1',
+    ...(token ? { [DESKTOP_TOKEN_HEADER]: token } : {}),
+  };
+}
+
+function desktopHeaders(token?: string): Record<string, string> {
+  return {
+    [DESKTOP_CLIENT_HEADER]: '1',
+    ...(token ? { [DESKTOP_TOKEN_HEADER]: token } : {}),
+  };
+}
+
 async function createLocalHarness(opts?: {
   env?: Record<string, string | undefined>;
   homeDir?: string;
   pgDataDir?: string;
   inMemory?: boolean;
   blobStorage?: BlobStorageAdapter;
+  desktopRuntime?: boolean;
+  desktopToken?: string;
   enableWorkspaceDirMirror?: boolean;
 }) {
   const dataDir = makeTempDir('data');
@@ -204,6 +239,8 @@ async function createLocalHarness(opts?: {
     masterKey: 'hq23-test-master-key',
     skillRegistry: makeTestSkillRegistry(),
     blobStorage: opts?.blobStorage,
+    desktopRuntime: opts?.desktopRuntime ?? true,
+    desktopToken: opts?.desktopToken,
     enableWorkspaceDirMirror: opts?.enableWorkspaceDirMirror,
     env: {
       FIELDNOTES_AUTH_MODE: 'local',
@@ -243,13 +280,14 @@ async function uploadMultipartFile(
   mimeType: string,
   bytes: Buffer,
   fields?: Record<string, string>,
+  extraHeaders?: Record<string, string>,
 ): Promise<Response> {
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
   if (fields) {
     for (const [k, v] of Object.entries(fields)) form.append(k, v);
   }
-  return fetch(`${baseUrl}${endpoint}`, { method: 'POST', body: form });
+  return fetch(`${baseUrl}${endpoint}`, { method: 'POST', body: form, headers: extraHeaders });
 }
 
 describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
@@ -278,28 +316,33 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
     }
   });
 
-  it('2. capability gate blocks CloudAuth, managed containers, S3, and omits paths; export never leaks workspaceDir', async () => {
+  it('2. capability gate blocks local Web requests, CloudAuth, managed containers, S3, and omits paths; export never leaks workspaceDir', async () => {
     // Unit matrix
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: {} }), true);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'postgres', blobMode: 'local', env: {} }), false);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 's3', env: {} }), false);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { FIELDNOTES_AUTH_MODE: 'firebase' } }), false);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { K_SERVICE: 'svc' } }), false);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { CONTROL_PLANE_PORT: '9000' } }), false);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { NGINX_PORT: '8080' } }), false);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { FIELDNOTES_WORKSPACE_DIR_DISABLED: '1' } }), false);
-    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: {}, explicitDisable: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: {} }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: {}, desktopRuntime: true }), true);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { FIELDNOTES_DESKTOP_RUNTIME: '1' } }), true);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'postgres', blobMode: 'local', env: { FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 's3', env: { FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { FIELDNOTES_AUTH_MODE: 'firebase', FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { K_SERVICE: 'svc', FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { CONTROL_PLANE_PORT: '9000', FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { NGINX_PORT: '8080', FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { FIELDNOTES_WORKSPACE_DIR_DISABLED: '1', FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true }), false);
+    assert.equal(isProjectWorkspaceDirSupported({ storageMode: 'pglite', blobMode: 'local', env: { FIELDNOTES_DESKTOP_RUNTIME: '1' }, desktopRuntime: true, explicitDisable: true }), false);
 
-    // HTTP matrix for CloudAuth, K_SERVICE, S3
-    const cases: Array<{ label: string; opts: Parameters<typeof createLocalHarness>[0] }> = [
-      { label: 'cloud-auth', opts: { env: { FIELDNOTES_AUTH_MODE: 'firebase' } } },
-      { label: 'k-service', opts: { env: { K_SERVICE: 'fn-cloud-run' } } },
-      { label: 's3-blob', opts: { blobStorage: makeFakeS3BlobAdapter() } },
+    // HTTP matrix for plain local Web mode (non-desktop), CloudAuth, K_SERVICE, S3
+    const cases: Array<{ label: string; opts: Parameters<typeof createLocalHarness>[0]; sendSpoofDesktopHeader?: boolean }> = [
+      { label: 'local-web-default', opts: { desktopRuntime: false }, sendSpoofDesktopHeader: true },
+      { label: 'cloud-auth', opts: { env: { FIELDNOTES_AUTH_MODE: 'firebase' }, desktopRuntime: true }, sendSpoofDesktopHeader: true },
+      { label: 'k-service', opts: { env: { K_SERVICE: 'fn-cloud-run' }, desktopRuntime: true }, sendSpoofDesktopHeader: true },
+      { label: 's3-blob', opts: { blobStorage: makeFakeS3BlobAdapter(), desktopRuntime: true }, sendSpoofDesktopHeader: true },
     ];
 
     for (const tc of cases) {
       const h = await createLocalHarness(tc.opts);
       const wsDir = makeTempDir(`ws-blocked-${tc.label}`);
+      const reqHeaders = tc.sendSpoofDesktopHeader ? DESKTOP_HEADERS : {};
+      const jsonHeaders = { 'Content-Type': 'application/json', ...reqHeaders };
       try {
         // Seed a project directly with workspace_dir to ensure responses STRICTLY omit it
         const projId = `proj-hidden-${tc.label}`;
@@ -314,28 +357,28 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
         });
 
         // Health endpoint
-        const health = await (await fetch(`${h.baseUrl}/api/health`)).json() as Record<string, unknown>;
+        const health = await (await fetch(`${h.baseUrl}/api/health`, { headers: reqHeaders })).json() as Record<string, unknown>;
         assert.equal(health.workspaceDirSupported, false, `${tc.label}: health.workspaceDirSupported`);
 
         if (tc.label !== 'cloud-auth') {
-          const projs = await (await fetch(`${h.baseUrl}/api/projects`)).json() as { projects: Array<Record<string, unknown>> };
+          const projs = await (await fetch(`${h.baseUrl}/api/projects`, { headers: reqHeaders })).json() as { projects: Array<Record<string, unknown>> };
           assert.equal(projs.projects.length, 1);
           assert.equal('workspaceDir' in projs.projects[0]!, false, `${tc.label}: /projects omits workspaceDir`);
           assert.equal('workspaceDirStatus' in projs.projects[0]!, false, `${tc.label}: /projects omits workspaceDirStatus`);
 
-          const boot = await (await fetch(`${h.baseUrl}/api/bootstrap`)).json() as {
+          const boot = await (await fetch(`${h.baseUrl}/api/bootstrap`, { headers: reqHeaders })).json() as {
             projects: Array<Record<string, unknown>>;
             workspace: Record<string, unknown>;
           };
           assert.equal('workspaceDir' in boot.projects[0]!, false, `${tc.label}: /bootstrap project omits workspaceDir`);
           assert.equal('workspaceDir' in boot.workspace, false, `${tc.label}: /bootstrap workspace omits workspaceDir`);
 
-          const ws = await (await fetch(`${h.baseUrl}/api/projects/${projId}/workspace`)).json() as { workspace: Record<string, unknown> };
+          const ws = await (await fetch(`${h.baseUrl}/api/projects/${projId}/workspace`, { headers: reqHeaders })).json() as { workspace: Record<string, unknown> };
           assert.equal('workspaceDir' in ws.workspace, false, `${tc.label}: /workspace omits workspaceDir`);
 
           const createRes = await fetch(`${h.baseUrl}/api/projects`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders,
             body: JSON.stringify({ title: 'Should Fail', workspaceDir: wsDir }),
           });
           assert.equal(createRes.status, 403, `${tc.label}: POST /projects with workspaceDir -> 403`);
@@ -344,19 +387,19 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
 
           const patchRes = await fetch(`${h.baseUrl}/api/projects/${projId}/workspace-dir`, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders,
             body: JSON.stringify({ workspaceDir: wsDir }),
           });
           assert.equal(patchRes.status, 403);
           assert.equal((await patchRes.json() as { errorCode?: string }).errorCode, 'WORKSPACE_DIR_UNAVAILABLE');
 
-          const syncRes = await fetch(`${h.baseUrl}/api/projects/${projId}/workspace-dir/sync`, { method: 'POST' });
+          const syncRes = await fetch(`${h.baseUrl}/api/projects/${projId}/workspace-dir/sync`, { method: 'POST', headers: reqHeaders });
           assert.equal(syncRes.status, 403);
           assert.equal((await syncRes.json() as { errorCode?: string }).errorCode, 'WORKSPACE_DIR_UNAVAILABLE');
 
           const scanRes = await fetch(`${h.baseUrl}/api/projects/${projId}/workspace-dir/scan-import`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders,
             body: JSON.stringify({ mode: 'preview' }),
           });
           assert.equal(scanRes.status, 403);
@@ -367,24 +410,71 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       }
     }
 
-    // Export never includes workspaceDir even in local mode
-    const local = await createLocalHarness();
-    const localWs = makeTempDir('ws-export');
+    // Even when server runs in Desktop runtime with a desktopToken, ordinary Web requests (no header or wrong token) get ZERO path exposure & 403!
+    const secretToken = 'hq23-secret-desktop-token';
+    const desktopSrv = await createLocalHarness({ desktopRuntime: true, desktopToken: secretToken });
+    const desktopWs = makeTempDir('ws-desktop-token');
     try {
-      const createRes = await fetch(`${local.baseUrl}/api/projects`, {
+      const createOk = await fetch(`${desktopSrv.baseUrl}/api/projects`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: 'Export Check', workspaceDir: localWs }),
+        headers: desktopJsonHeaders(secretToken),
+        body: JSON.stringify({ title: 'Desktop Bound Project', workspaceDir: desktopWs }),
       });
-      assert.equal(createRes.status, 201);
-      const created = await createRes.json() as { project: { id: string } };
-      const exportText = await (await fetch(`${local.baseUrl}/api/projects/${created.project.id}/export`)).text();
+      assert.equal(createOk.status, 201);
+      const { project: boundProj } = await createOk.json() as { project: { id: string; workspaceDir?: string } };
+      assert.equal(boundProj.workspaceDir, fs.realpathSync(desktopWs));
+
+      // Ordinary Web request (no desktop header) AND spoofed header without valid token
+      const webHeadersList: Array<Record<string, string>> = [
+        {},
+        { [DESKTOP_CLIENT_HEADER]: '1' },
+        { [DESKTOP_CLIENT_HEADER]: '1', [DESKTOP_TOKEN_HEADER]: 'wrong-token' },
+      ];
+      for (const webHeaders of webHeadersList) {
+        const webHealth = await (await fetch(`${desktopSrv.baseUrl}/api/health`, { headers: webHeaders })).json() as Record<string, unknown>;
+        assert.equal(webHealth.workspaceDirSupported, false);
+
+        const webProjs = await (await fetch(`${desktopSrv.baseUrl}/api/projects`, { headers: webHeaders })).json() as { projects: Array<Record<string, unknown>> };
+        assert.equal('workspaceDir' in webProjs.projects[0]!, false);
+        assert.equal('workspaceDirStatus' in webProjs.projects[0]!, false);
+
+        const webBoot = await (await fetch(`${desktopSrv.baseUrl}/api/bootstrap`, { headers: webHeaders })).json() as {
+          projects: Array<Record<string, unknown>>;
+          workspace: Record<string, unknown>;
+        };
+        assert.equal('workspaceDir' in webBoot.projects[0]!, false);
+        assert.equal('workspaceDir' in webBoot.workspace, false);
+
+        const webWs = await (await fetch(`${desktopSrv.baseUrl}/api/projects/${boundProj.id}/workspace`, { headers: webHeaders })).json() as { workspace: Record<string, unknown> };
+        assert.equal('workspaceDir' in webWs.workspace, false);
+
+        const webBind = await fetch(`${desktopSrv.baseUrl}/api/projects/${boundProj.id}/workspace-dir`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', ...webHeaders },
+          body: JSON.stringify({ workspaceDir: null }),
+        });
+        assert.equal(webBind.status, 403);
+        assert.equal((await webBind.json() as { errorCode?: string }).errorCode, 'WORKSPACE_DIR_UNAVAILABLE');
+
+        const webSync = await fetch(`${desktopSrv.baseUrl}/api/projects/${boundProj.id}/workspace-dir/sync`, { method: 'POST', headers: webHeaders });
+        assert.equal(webSync.status, 403);
+
+        const webScan = await fetch(`${desktopSrv.baseUrl}/api/projects/${boundProj.id}/workspace-dir/scan-import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...webHeaders },
+          body: JSON.stringify({ mode: 'preview' }),
+        });
+        assert.equal(webScan.status, 403);
+      }
+
+      // Export never includes workspaceDir even for authorized desktop requests
+      const exportText = await (await fetch(`${desktopSrv.baseUrl}/api/projects/${boundProj.id}/export`, { headers: desktopHeaders(secretToken) })).text();
       const exportJson = JSON.parse(exportText) as { project: Record<string, unknown> };
       assert.equal('workspaceDir' in exportJson.project, false);
-      assert.equal(exportText.includes(fs.realpathSync(localWs)), false);
+      assert.equal(exportText.includes(fs.realpathSync(desktopWs)), false);
       assert.equal(exportText.includes('workspaceDirLastSyncedAt'), false);
     } finally {
-      await local.close();
+      await desktopSrv.close();
     }
   });
 
@@ -418,6 +508,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       blobsDir,
       homeDir,
       inMemory: false,
+      desktopRuntime: true,
       enableFrontend: false,
       enableEnvFallback: false,
       enableCliAutoDetect: false,
@@ -449,7 +540,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       for (const bad of badPaths) {
         const res = await fetch(`${srv.baseUrl}/api/projects`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: desktopJsonHeaders(),
           body: JSON.stringify({ title: `Bad ${bad.label}`, workspaceDir: bad.value }),
         });
         assert.equal(res.status, 400, `Expected 400 for ${bad.label}, got ${res.status}`);
@@ -489,12 +580,12 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
     const wsDir = makeTempDir('ws-lifecycle');
     try {
       // Create project with workspaceDir
-      const health = await (await fetch(`${h.baseUrl}/api/health`)).json() as { workspaceDirSupported?: boolean };
+      const health = await (await fetch(`${h.baseUrl}/api/health`, { headers: desktopHeaders() })).json() as { workspaceDirSupported?: boolean };
       assert.equal(health.workspaceDirSupported, true);
 
       const createRes = await fetch(`${h.baseUrl}/api/projects`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ title: 'Mirror Lifecycle Study', workspaceDir: wsDir }),
       });
       assert.equal(createRes.status, 201);
@@ -585,7 +676,17 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       assert.equal(restoreRes.status, 200);
       assert.equal(fs.readdirSync(path.join(realWs, 'sources')).filter((f) => f.endsWith('.md')).length, 1);
 
-      // Synthesize artifact via grounded-synthesizer -> artifacts/<safe-title>-v1.md
+      // Synthesize artifact via grounded-synthesizer (real mirror service) -> artifacts/<safe-title>-v1.md and -v2.md
+      const realMirror = createProjectMirrorService({
+        db: h.appInstance.dbCtx.db,
+        blobStorage: h.appInstance.blobStorage,
+        baseDataDir: h.dataDir,
+        pgDataDir: 'memory://',
+        blobsDir: h.blobsDir,
+        homeDir: h.homeDir,
+        masterKey: 'hq23-test-master-key',
+        enabled: true,
+      });
       const synthOut = await groundedSynthesizerSkill.run(
         { artifactKind: 'framework', prompt: 'Draft framework report' },
         {
@@ -593,35 +694,34 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
           blobStorage: h.appInstance.blobStorage,
           modelRouter: h.appInstance.modelRouter,
           projectId,
-          projectMirror: {
-            enabled: true,
-            assertEnabled: () => {},
-            validateWorkspaceDirPath: (p) => p,
-            inspectWorkspaceDirStatus: () => ({ state: 'connected', path: realWs, accessible: true, writable: true, lastSyncedAt: null }),
-            attachToProjectSummary: (s) => s,
-            attachToProjectSummaries: async (s) => s,
-            attachToWorkspace: async (w) => w,
-            syncProject: async () => { throw new Error('unused'); },
-            syncProjectBestEffort: async () => null,
-            syncSourceBestEffort: async () => {},
-            removeSourceBestEffort: async () => {},
-            syncArtifactBestEffort: async () => {
-              await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST' });
-            },
-            scanAndImport: async () => { throw new Error('unused'); },
-          },
+          projectMirror: realMirror,
         },
       );
       assert.equal(synthOut.mutated, true);
-      const artFiles = fs.readdirSync(path.join(realWs, 'artifacts'));
-      assert.ok(artFiles.some((f) => f.endsWith('-v1.md')), `Expected -v1.md artifact, got: ${artFiles.join(', ')}`);
+      const artFilesV1 = fs.readdirSync(path.join(realWs, 'artifacts'));
+      assert.ok(artFilesV1.some((f) => f.endsWith('-v1.md')), `Expected -v1.md artifact, got: ${artFilesV1.join(', ')}`);
+
+      // Second synthesis update -> artifacts/<safe-title>-v2.md
+      const synthOutV2 = await groundedSynthesizerSkill.run(
+        { artifactKind: 'framework', prompt: 'Expand framework report with more detail' },
+        {
+          db: h.appInstance.dbCtx.db,
+          blobStorage: h.appInstance.blobStorage,
+          modelRouter: h.appInstance.modelRouter,
+          projectId,
+          projectMirror: realMirror,
+        },
+      );
+      assert.equal(synthOutV2.mutated, true);
+      const artFilesV2 = fs.readdirSync(path.join(realWs, 'artifacts'));
+      assert.ok(artFilesV2.some((f) => f.endsWith('-v2.md')), `Expected -v2.md artifact, got: ${artFilesV2.join(', ')}`);
 
       const finalMeta = JSON.parse(fs.readFileSync(path.join(realWs, 'fieldnotes-project.json'), 'utf8')) as {
         sources: unknown[];
         artifacts: unknown[];
       };
       assert.equal(finalMeta.sources.length, 4);
-      assert.equal(finalMeta.artifacts.length, 1);
+      assert.equal(finalMeta.artifacts.length, 2);
       assert.equal(JSON.stringify(finalMeta).includes('data:image/'), false);
     } finally {
       await h.close();
@@ -636,7 +736,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
         const file = path.join(workspaceDir, name);
         fs.writeFileSync(file, 'user content');
         const response = await fetch(h.baseUrl + '/api/projects', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: desktopJsonHeaders(),
           body: JSON.stringify({ title: 'Collision', workspaceDir }),
         });
         assert.equal(response.status, 409);
@@ -665,7 +765,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
 
       const createRes = await fetch(`${h.baseUrl}/api/projects`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ title: 'Protection Study', workspaceDir: wsDirA }),
       });
       assert.equal(createRes.status, 201);
@@ -700,7 +800,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       await fetch(`${h.baseUrl}/api/projects/${projectId}/sources/${up1Json.source.id}`, { method: 'DELETE' });
       assert.equal(fs.readFileSync(path.join(sourcesDir, 'notes (2).txt'), 'utf8'), 'USER EDITED THIS FILE');
 
-      await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST' });
+      await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST', headers: desktopHeaders() });
       assert.equal(fs.readFileSync(path.join(sourcesDir, 'notes (2).txt'), 'utf8'), 'USER EDITED THIS FILE');
 
       // Forged .fieldnotes-mirror.json pointing to user file and ../outside.txt
@@ -730,14 +830,14 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
         signature: 'deadbeef'.repeat(8),
       };
       fs.writeFileSync(manifestPath, JSON.stringify(forged, null, 2));
-      await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST' });
+      await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST', headers: desktopHeaders() });
       assert.equal(fs.readFileSync(path.join(sourcesDir, 'notes.txt'), 'utf8'), 'USER ORIGINAL NOTES');
       assert.equal(fs.readFileSync(outsideFile, 'utf8'), 'DO NOT DELETE OUTSIDE');
 
       // Rebind to wsDirB -> NEVER delete anything in wsDirA
       const rebindRes = await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ workspaceDir: wsDirB }),
       });
       assert.equal(rebindRes.status, 200);
@@ -748,7 +848,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       // Unbind -> NEVER delete anything in wsDirB
       const unbindRes = await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ workspaceDir: null }),
       });
       assert.equal(unbindRes.status, 200);
@@ -760,10 +860,10 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       // Rebind and delete project -> NEVER delete wsDirB or files inside it
       await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ workspaceDir: wsDirB }),
       });
-      const delProj = await fetch(`${h.baseUrl}/api/projects/${projectId}`, { method: 'DELETE' });
+      const delProj = await fetch(`${h.baseUrl}/api/projects/${projectId}`, { method: 'DELETE', headers: desktopHeaders() });
       assert.equal(delProj.status, 200);
       assert.equal(fs.existsSync(path.join(wsDirB, 'fieldnotes-project.json')), true);
     } finally {
@@ -777,7 +877,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
     try {
       const createRes = await fetch(`${h.baseUrl}/api/projects`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ title: 'Disconnected Study', workspaceDir: wsDir }),
       });
       const { project } = await createRes.json() as { project: { id: string } };
@@ -786,14 +886,14 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       // Remove bound directory externally
       fs.rmSync(wsDir, { recursive: true, force: true });
 
-      const listJson = await (await fetch(`${h.baseUrl}/api/projects`)).json() as {
+      const listJson = await (await fetch(`${h.baseUrl}/api/projects`, { headers: desktopHeaders() })).json() as {
         projects: Array<{ id: string; workspaceDirStatus: { state: string; accessible: boolean } }>;
       };
       const projSummary = listJson.projects.find((p) => p.id === projectId)!;
       assert.equal(projSummary.workspaceDirStatus.state, 'missing');
       assert.equal(projSummary.workspaceDirStatus.accessible, false);
 
-      const wsJson = await (await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace`)).json() as {
+      const wsJson = await (await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace`, { headers: desktopHeaders() })).json() as {
         workspace: { workspaceDirStatus: { state: string } };
       };
       assert.equal(wsJson.workspace.workspaceDirStatus.state, 'missing');
@@ -810,7 +910,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       assert.equal(rest.status, 200);
 
       // Manual sync reports 409 disconnected
-      const sync = await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST' });
+      const sync = await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST', headers: desktopHeaders() });
       assert.equal(sync.status, 409);
       assert.equal((await sync.json() as { errorCode?: string }).errorCode, 'WORKSPACE_DIR_DISCONNECTED');
     } finally {
@@ -828,7 +928,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
     try {
       const createRes = await fetch(`${h.baseUrl}/api/projects`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ title: 'Scan Study', workspaceDir: wsDir }),
       });
       const { project } = await createRes.json() as { project: { id: string } };
@@ -854,10 +954,11 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
         evidenceGapsJson: [],
         markdownContent: '# Generated Brief\n\nArtifact body.\n',
       });
-      await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST' });
+      await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/sync`, { method: 'POST', headers: desktopHeaders() });
 
-      // Drop new files, renamed duplicate, empty file, unsupported file, and escaping symlink
+      // Drop new files (including .csv and .md), renamed duplicate, empty file, unsupported file, and escaping symlink
       fs.writeFileSync(path.join(wsDir, 'new-field-note.md'), '# New Field Note\n\nFresh observation.');
+      fs.writeFileSync(path.join(wsDir, 'measurements.csv'), 'lamp,lux\n07,1.2\n');
       fs.writeFileSync(path.join(wsDir, 'base-renamed-copy.txt'), baseBytes);
       fs.writeFileSync(path.join(wsDir, 'empty.txt'), '');
       fs.writeFileSync(path.join(wsDir, 'archive.zip'), Buffer.from('PK\x03\x04fakezip'));
@@ -866,7 +967,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       // Preview scan
       const prevRes = await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/scan-import`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ mode: 'preview' }),
       });
       assert.equal(prevRes.status, 200);
@@ -877,13 +978,14 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       };
       assert.equal(prev.mode, 'preview');
       assert.equal(prev.counts.excludedSelfMirrorCount, 2); // base.txt + Generated Brief-v1.md
-      assert.equal(prev.counts.newCount, 1);
+      assert.equal(prev.counts.newCount, 2); // new-field-note.md + measurements.csv
       assert.equal(prev.counts.duplicateCount, 1);
       assert.equal(prev.counts.skippedCount, 2); // empty.txt + archive.zip
 
       const byPath = new Map(prev.candidates.map((c) => [c.relativePath, c]));
       assert.equal(byPath.has('escape-link.txt'), false);
       assert.equal(byPath.get('new-field-note.md')?.status, 'new');
+      assert.equal(byPath.get('measurements.csv')?.status, 'new');
       assert.equal(byPath.get('base-renamed-copy.txt')?.status, 'duplicate');
       assert.ok(byPath.get('base-renamed-copy.txt')?.existingSource?.id);
       assert.equal(byPath.get('empty.txt')?.status, 'empty');
@@ -892,14 +994,14 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       // Import selected path
       const badRel = await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/scan-import`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ mode: 'import', relativePaths: ['../outside.txt'] }),
       });
       assert.equal(badRel.status, 400);
 
       const impRes = await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/scan-import`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ mode: 'import', relativePaths: ['new-field-note.md'] }),
       });
       assert.equal(impRes.status, 200);
@@ -913,14 +1015,134 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       assert.equal(imp.imported[0]!.relativePath, 'new-field-note.md');
       assert.equal(imp.workspace.sources.length, 2);
 
-      // Subsequent preview shows 0 new candidates (new-field-note.md is now a DB duplicate!)
+      // Subsequent preview shows 1 new candidate (measurements.csv) and 2 duplicates (base-renamed-copy + new-field-note)
       const prev2 = await (await fetch(`${h.baseUrl}/api/projects/${projectId}/workspace-dir/scan-import`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: desktopJsonHeaders(),
         body: JSON.stringify({ mode: 'preview' }),
       })).json() as { counts: { newCount: number; duplicateCount: number } };
-      assert.equal(prev2.counts.newCount, 0);
+      assert.equal(prev2.counts.newCount, 1);
       assert.equal(prev2.counts.duplicateCount, 2);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('8. /api/mcp fieldnotes_save_artifact auto-mirrors artifacts/<safe-title>-vN.md and stays resilient when disconnected', async () => {
+    const h = await createLocalHarness();
+    const wsDir = makeTempDir('ws-mcp-artifact');
+    try {
+      const createRes = await fetch(`${h.baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: desktopJsonHeaders(),
+        body: JSON.stringify({ title: 'MCP Artifact Mirror Study', workspaceDir: wsDir }),
+      });
+      assert.equal(createRes.status, 201);
+      const { project } = await createRes.json() as { project: { id: string } };
+      const projectId = project.id;
+      const realWs = fs.realpathSync(wsDir);
+
+      // v1 via POST /api/mcp fieldnotes_save_artifact
+      const mcpRes1 = await fetch(`${h.baseUrl}/api/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'fieldnotes_save_artifact',
+            arguments: {
+              projectId,
+              kind: 'framework',
+              title: 'MCP Night Audit / Brief',
+              subtitle: 'First version',
+              sections: [
+                {
+                  heading: 'Empirical Findings',
+                  takeaway: 'East alley exhibits recurring dark intervals.',
+                  body: 'Measured lux values drop below safety thresholds after 19:00.',
+                },
+              ],
+            },
+          },
+        }),
+      });
+      assert.equal(mcpRes1.status, 200);
+      const mcpJson1 = await mcpRes1.json() as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+      assert.equal(mcpJson1.result?.isError, false);
+
+      const artFiles1 = fs.readdirSync(path.join(realWs, 'artifacts'));
+      const v1File = artFiles1.find((f) => f.endsWith('-v1.md'));
+      assert.ok(v1File, `Expected -v1.md mirrored from MCP fieldnotes_save_artifact, got: ${artFiles1.join(', ')}`);
+      const v1Text = fs.readFileSync(path.join(realWs, 'artifacts', v1File!), 'utf8');
+      assert.ok(v1Text.includes('MCP Night Audit / Brief'));
+      assert.ok(v1Text.includes('Measured lux values drop below safety thresholds'));
+
+      // v2 via POST /api/mcp fieldnotes_save_artifact
+      const mcpRes2 = await fetch(`${h.baseUrl}/api/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'fieldnotes_save_artifact',
+            arguments: {
+              projectId,
+              kind: 'framework',
+              title: 'MCP Night Audit / Brief',
+              subtitle: 'Second version',
+              sections: [
+                {
+                  heading: 'Updated Findings',
+                  takeaway: 'Relay R04 oxidation confirmed.',
+                  body: 'Field inspection ties voltage drop to relay R04.',
+                },
+              ],
+            },
+          },
+        }),
+      });
+      assert.equal(mcpRes2.status, 200);
+      const artFiles2 = fs.readdirSync(path.join(realWs, 'artifacts'));
+      assert.ok(artFiles2.some((f) => f.endsWith('-v2.md')), `Expected -v2.md, got: ${artFiles2.join(', ')}`);
+
+      const meta = JSON.parse(fs.readFileSync(path.join(realWs, 'fieldnotes-project.json'), 'utf8')) as {
+        artifacts: Array<{ versionNo: number; mirrorPath: string }>;
+      };
+      assert.equal(meta.artifacts.length, 2);
+
+      // Disconnect folder -> MCP fieldnotes_save_artifact must STILL succeed cleanly!
+      fs.rmSync(wsDir, { recursive: true, force: true });
+      const mcpRes3 = await fetch(`${h.baseUrl}/api/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'fieldnotes_save_artifact',
+            arguments: {
+              projectId,
+              kind: 'framework',
+              title: 'MCP Night Audit / Brief',
+              sections: [
+                {
+                  heading: 'Offline Resilience',
+                  takeaway: 'Save succeeds even when folder is missing.',
+                  body: 'Core DB artifact persistence never fails on disconnected mirror.',
+                },
+              ],
+            },
+          },
+        }),
+      });
+      assert.equal(mcpRes3.status, 200);
+      const mcpJson3 = await mcpRes3.json() as { result?: { isError?: boolean } };
+      assert.equal(mcpJson3.result?.isError, false);
     } finally {
       await h.close();
     }

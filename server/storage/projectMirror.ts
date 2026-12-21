@@ -92,10 +92,14 @@ export class WorkspaceDirError extends Error {
   }
 }
 
+export const DESKTOP_CLIENT_HEADER = 'x-fieldnotes-desktop';
+export const DESKTOP_TOKEN_HEADER = 'x-fieldnotes-desktop-token';
+
 export interface ProjectWorkspaceDirSupportInput {
   storageMode: 'pglite' | 'postgres';
   blobMode: 'local' | 's3';
   env?: Record<string, string | undefined>;
+  desktopRuntime?: boolean;
   explicitDisable?: boolean;
 }
 
@@ -107,6 +111,11 @@ export function isProjectWorkspaceDirSupported(input: ProjectWorkspaceDirSupport
   if (isCloudAuthEnabled(env)) return false;
   if (isCloudManagedContainer(env)) return false;
   if (env.FIELDNOTES_WORKSPACE_DIR_DISABLED === '1') return false;
+  const isDesktop =
+    input.desktopRuntime === true ||
+    env.FIELDNOTES_DESKTOP_RUNTIME?.trim() === '1' ||
+    env.FIELDNOTES_DESKTOP_PACKAGED?.trim() === '1';
+  if (!isDesktop) return false;
   return true;
 }
 
@@ -158,10 +167,17 @@ export interface CreateProjectMirrorServiceOptions {
   masterKey?: string | Buffer;
   homeDir?: string;
   enabled: boolean;
+  desktopToken?: string | null;
+}
+
+export interface DesktopRequestLike {
+  get?(name: string): string | undefined;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 export interface ProjectMirrorService {
   readonly enabled: boolean;
+  isRequestAuthorized(req?: DesktopRequestLike | null): boolean;
   assertEnabled(): void;
   validateWorkspaceDirPath(rawPath: string, projectId?: string): string;
   inspectWorkspaceDirStatus(
@@ -517,8 +533,37 @@ function readSafeRegularFileIfInside(fullPath: string, realWorkspaceDir: string)
 
 export function createProjectMirrorService(options: CreateProjectMirrorServiceOptions): ProjectMirrorService {
   const { db, blobStorage, baseDataDir, pgDataDir, blobsDir, masterKey, homeDir, enabled } = options;
+  const expectedDesktopToken = typeof options.desktopToken === 'string' && options.desktopToken.trim().length > 0
+    ? options.desktopToken.trim()
+    : null;
   const protectedDirs = getProtectedInternalDirs({ baseDataDir, pgDataDir, blobsDir });
   let cachedHmacKey: Buffer | null = null;
+
+  function readHeaderValue(req: DesktopRequestLike | null | undefined, headerName: string): string {
+    if (!req) return '';
+    if (typeof req.get === 'function') {
+      const val = req.get(headerName);
+      if (typeof val === 'string') return val.trim();
+    }
+    const raw = req.headers?.[headerName] ?? req.headers?.[headerName.toLowerCase()];
+    if (Array.isArray(raw)) return typeof raw[0] === 'string' ? raw[0].trim() : '';
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+
+  function isRequestAuthorized(req?: DesktopRequestLike | null): boolean {
+    if (!enabled) return false;
+    const desktopFlag = readHeaderValue(req, DESKTOP_CLIENT_HEADER);
+    if (desktopFlag !== '1') return false;
+    if (expectedDesktopToken) {
+      const provided = readHeaderValue(req, DESKTOP_TOKEN_HEADER);
+      const a = Buffer.from(expectedDesktopToken, 'utf8');
+      const b = Buffer.from(provided, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   function getHmacKey(): Buffer {
     if (cachedHmacKey) return cachedHmacKey;
@@ -1662,6 +1707,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
 
   return {
     enabled,
+    isRequestAuthorized,
     assertEnabled,
     validateWorkspaceDirPath,
     inspectWorkspaceDirStatus,

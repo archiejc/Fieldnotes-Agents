@@ -384,4 +384,100 @@ describe('hq#23 — Electron Project Folder Bridge (securityPolicy / main / prel
       stdio: 'pipe',
     });
   });
+
+  it('5. attachDesktopApiHeaderInjector injects desktop headers strictly for same-origin loopback /api/* requests only', () => {
+    const tmpDir = makeTempDir();
+    const script = `
+      const assert = require('node:assert/strict');
+      const path = require('node:path');
+      const Module = require('node:module');
+
+      const mainPath = path.join(${JSON.stringify(REPO_ROOT)}, 'electron', 'main.cjs');
+      const mockElectron = {
+        app: {
+          getPath: () => ${JSON.stringify(tmpDir)},
+          getAppPath: () => ${JSON.stringify(REPO_ROOT)},
+          isPackaged: false,
+          requestSingleInstanceLock: () => true,
+          on() {},
+          whenReady: () => new Promise(() => {}),
+          quit() {},
+        },
+        BrowserWindow: class { static getAllWindows() { return []; } },
+        dialog: { showErrorBox() {}, showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+        ipcMain: { handle() {}, on() {} },
+        nativeTheme: { themeSource: 'system', shouldUseDarkColors: false, on() {} },
+        safeStorage: { isEncryptionAvailable: () => false },
+        shell: { openExternal: async () => {}, openPath: async () => '' },
+      };
+
+      const origLoad = Module._load;
+      Module._load = function(request) {
+        if (request === 'electron') return mockElectron;
+        return origLoad.apply(this, arguments);
+      };
+
+      const {
+        DESKTOP_CLIENT_HEADER,
+        DESKTOP_TOKEN_HEADER,
+        attachDesktopApiHeaderInjector,
+      } = require(mainPath);
+
+      let registeredListener = null;
+      const fakeSession = {
+        webRequest: {
+          onBeforeSendHeaders(fn) {
+            registeredListener = fn;
+          },
+        },
+      };
+
+      assert.equal(
+        attachDesktopApiHeaderInjector(
+          { session: fakeSession },
+          () => 'http://127.0.0.1:43123',
+          () => 'secret-desktop-token-abc',
+        ),
+        true,
+      );
+      // Idempotent per session
+      assert.equal(
+        attachDesktopApiHeaderInjector(
+          { session: fakeSession },
+          () => 'http://127.0.0.1:43123',
+          () => 'secret-desktop-token-abc',
+        ),
+        false,
+      );
+
+      const evalHeaders = (url) => {
+        let out = null;
+        registeredListener({ url, requestHeaders: { Accept: 'application/json' } }, (res) => {
+          out = res.requestHeaders;
+        });
+        return out;
+      };
+
+      const apiHeaders = evalHeaders('http://127.0.0.1:43123/api/projects');
+      assert.equal(apiHeaders[DESKTOP_CLIENT_HEADER], '1');
+      assert.equal(apiHeaders[DESKTOP_TOKEN_HEADER], 'secret-desktop-token-abc');
+
+      const nonApiHeaders = evalHeaders('http://127.0.0.1:43123/assets/index.js');
+      assert.equal(DESKTOP_CLIENT_HEADER in nonApiHeaders, false);
+      assert.equal(DESKTOP_TOKEN_HEADER in nonApiHeaders, false);
+
+      const extHeaders = evalHeaders('https://evil.example/api/projects');
+      assert.equal(DESKTOP_CLIENT_HEADER in extHeaders, false);
+      assert.equal(DESKTOP_TOKEN_HEADER in extHeaders, false);
+
+      const wrongPortHeaders = evalHeaders('http://127.0.0.1:3000/api/projects');
+      assert.equal(DESKTOP_CLIENT_HEADER in wrongPortHeaders, false);
+      assert.equal(DESKTOP_TOKEN_HEADER in wrongPortHeaders, false);
+    `;
+
+    execFileSync(process.execPath, ['-e', script], {
+      cwd: REPO_ROOT,
+      stdio: 'pipe',
+    });
+  });
 });

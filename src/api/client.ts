@@ -3,6 +3,7 @@ import {
   MAX_PROJECT_BACKUP_IMPORT_REQUEST_BYTES,
   PROJECT_BACKUP_IMPORT_ENVELOPE_HEADROOM_BYTES,
 } from '../domain/apiTypes';
+import { isDesktopProjectFolderAvailable } from '../domain/desktopProjectFolder';
 import type {
   ActivateProjectResponse, AddNoteSourceRequest, AddPresetSourceRequest,
   AntigravityAcpStatus, BootstrapResponse, BuildKnowledgeGraphRequest,
@@ -158,8 +159,13 @@ async function applyApiAuthHeaders(
   const merged = new Headers(baseHeaders);
   if (init?.headers) new Headers(init.headers).forEach((v, k) => merged.set(k, v));
 
+  const trustedOrigin = isTrustedAuthUrl(targetUrl, trustedBaseUrl);
+  if (trustedOrigin && isDesktopProjectFolderAvailable() && !merged.has('X-FieldNotes-Desktop')) {
+    merged.set('X-FieldNotes-Desktop', '1');
+  }
+
   const provider = defaultAuthTokenProvider;
-  if (provider && !merged.has('Authorization') && isTrustedAuthUrl(targetUrl, trustedBaseUrl)) {
+  if (provider && !merged.has('Authorization') && trustedOrigin) {
     let token: string | null = null;
     try {
       token = await provider();
@@ -176,7 +182,11 @@ async function applyApiAuthHeaders(
     merged.set('Authorization', `Bearer ${token}`);
   }
 
-  const hasHeaders = init?.headers !== undefined || baseHeaders !== undefined || merged.has('Authorization');
+  const hasHeaders =
+    init?.headers !== undefined ||
+    baseHeaders !== undefined ||
+    merged.has('Authorization') ||
+    merged.has('X-FieldNotes-Desktop');
   return {
     ...init,
     credentials: init?.credentials ?? 'same-origin',

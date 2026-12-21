@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -30,6 +31,8 @@ const SHOW_FALLBACK_TIMEOUT_MS = 1500;
 const UPDATER_STATE_CHANGED_CHANNEL = 'fieldnotes:updater:state-changed';
 const PROJECT_FOLDER_SELECT_CHANNEL = 'fieldnotes:project-folder:select-directory';
 const PROJECT_FOLDER_OPEN_CHANNEL = 'fieldnotes:project-folder:open-directory';
+const DESKTOP_CLIENT_HEADER = 'X-FieldNotes-Desktop';
+const DESKTOP_TOKEN_HEADER = 'X-FieldNotes-Desktop-Token';
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
 
@@ -121,6 +124,7 @@ let updaterController = null;
 let shutdownPromise = null;
 let isShuttingDown = false;
 let persistedThemeMode = 'system';
+let desktopCapabilityToken = '';
 
 function normalizeThemeMode(mode) {
   return VALID_THEME_SOURCES.has(mode) ? mode : 'system';
@@ -557,6 +561,41 @@ if (!gotLock) {
 }
 
 const guardedWebContents = new WeakSet();
+const desktopHeaderSessions = new WeakSet();
+
+function attachDesktopApiHeaderInjector(contents, getAllowedOrigin, getDesktopToken) {
+  const sess = contents?.session;
+  const webRequest = sess?.webRequest;
+  if (!sess || !webRequest || typeof webRequest.onBeforeSendHeaders !== 'function') {
+    return false;
+  }
+  if (desktopHeaderSessions.has(sess)) {
+    return false;
+  }
+  desktopHeaderSessions.add(sess);
+
+  webRequest.onBeforeSendHeaders((details, callback) => {
+    const requestHeaders = { ...(details?.requestHeaders || {}) };
+    const allowedOrigin = typeof getAllowedOrigin === 'function' ? getAllowedOrigin() : '';
+    const decision = evaluateDesktopNavigation(details?.url, allowedOrigin);
+    if (decision.action === 'allow' && decision.normalizedUrl) {
+      try {
+        const parsed = new URL(decision.normalizedUrl);
+        if (parsed.pathname === '/api' || parsed.pathname.startsWith('/api/')) {
+          requestHeaders[DESKTOP_CLIENT_HEADER] = '1';
+          const token = typeof getDesktopToken === 'function' ? String(getDesktopToken() || '').trim() : '';
+          if (token) {
+            requestHeaders[DESKTOP_TOKEN_HEADER] = token;
+          }
+        }
+      } catch {
+        // Ignore malformed URLs
+      }
+    }
+    callback({ requestHeaders });
+  });
+  return true;
+}
 
 function getPreloadPath() {
   return path.join(__dirname, 'preload.cjs');
@@ -570,6 +609,8 @@ function attachWebContentsNavigationGuards(contents) {
 
   const getAllowedOrigin = () =>
     backendController ? backendController.getOrigin() : '';
+
+  attachDesktopApiHeaderInjector(contents, getAllowedOrigin, () => desktopCapabilityToken);
 
   const handleNavigationDecision = (targetUrl, preventDefault) => {
     const decision = evaluateDesktopNavigation(targetUrl, getAllowedOrigin());
@@ -688,6 +729,11 @@ async function bootDesktopApp() {
   process.env.FIELDNOTES_APP_ROOT =
     process.env.FIELDNOTES_APP_ROOT || app.getAppPath();
   process.env.FIELDNOTES_ELECTRON_EXEC_PATH = process.execPath;
+  process.env.FIELDNOTES_DESKTOP_RUNTIME = '1';
+  desktopCapabilityToken =
+    (process.env.FIELDNOTES_DESKTOP_TOKEN || '').trim() ||
+    crypto.randomBytes(24).toString('hex');
+  process.env.FIELDNOTES_DESKTOP_TOKEN = desktopCapabilityToken;
   if (app.isPackaged) {
     process.env.FIELDNOTES_DESKTOP_PACKAGED = '1';
   }
@@ -825,6 +871,9 @@ module.exports = {
   UPDATER_STATE_CHANGED_CHANNEL,
   PROJECT_FOLDER_SELECT_CHANNEL,
   PROJECT_FOLDER_OPEN_CHANNEL,
+  DESKTOP_CLIENT_HEADER,
+  DESKTOP_TOKEN_HEADER,
+  attachDesktopApiHeaderInjector,
   normalizeThemeMode,
   normalizeDismissedVersion,
   getUiPreferencesPath,

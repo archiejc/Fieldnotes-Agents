@@ -388,6 +388,7 @@ function sendUploadCancelledIfOpen(res: Response): void {
 }
 
 async function runSlicerAndRespond(
+  req: Request,
   res: Response,
   registry: SkillRegistry,
   modelRouter: ManageableModelRouter,
@@ -404,7 +405,7 @@ async function runSlicerAndRespond(
       return;
     }
     const rawWorkspace = await enrichWorkspaceNonSeedSlices(ctx.db, out.workspace);
-    const enrichedWorkspace = ctx.projectMirror?.enabled ? await ctx.projectMirror.attachToWorkspace(rawWorkspace) : rawWorkspace;
+    const enrichedWorkspace = ctx.projectMirror?.isRequestAuthorized(req) ? await ctx.projectMirror.attachToWorkspace(rawWorkspace) : rawWorkspace;
     if (res.writableEnded || res.destroyed) return;
     res.status(200).json({
       source: enrichedWorkspace.sources.find((s) => s.id === out.source.id) ?? out.source,
@@ -463,8 +464,8 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
   const { db, blobStorage, modelRouter, projectMirror } = deps;
   const registry = deps.skillRegistry ?? defaultSkillRegistry;
   const pdfPagePngCache = new Map<string, Buffer>();
-  const attachWorkspace = async (ws: StudioState): Promise<StudioState> =>
-    projectMirror?.enabled ? projectMirror.attachToWorkspace(ws) : ws;
+  const attachWorkspace = async (req: Request, ws: StudioState): Promise<StudioState> =>
+    projectMirror?.isRequestAuthorized(req) ? projectMirror.attachToWorkspace(ws) : ws;
 
   const uploadMiddleware = multer({
     storage: multer.memoryStorage(),
@@ -543,7 +544,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       evictPdfPageCache(projectId, evicted.sourceId, evicted.blobKey);
     }
     await projectMirror?.syncProjectBestEffort(projectId);
-    const workspace = await attachWorkspace(await enrichWorkspaceNonSeedSlices(db, result.workspace));
+    const workspace = await attachWorkspace(req, await enrichWorkspaceNonSeedSlices(db, result.workspace));
     res.status(200).json({
       ok: true,
       deletedCount: result.deletedCount,
@@ -636,7 +637,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       });
       evictPdfPageCache(projectId, result.sourceId, result.evictedBlobKey);
       await projectMirror?.removeSourceBestEffort(projectId, result.sourceId);
-      const workspace = await attachWorkspace(await enrichWorkspaceNonSeedSlices(db, result.workspace));
+      const workspace = await attachWorkspace(req, await enrichWorkspaceNonSeedSlices(db, result.workspace));
       res.status(200).json({
         ok: true,
         mode: 'permanent',
@@ -653,7 +654,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     // Soft delete: never delete backing blob or evict PDF page cache.
     const result = await softDeleteSourceInDb(db, projectId, sourceId);
     await projectMirror?.removeSourceBestEffort(projectId, result.sourceId);
-    const workspace = await attachWorkspace(await enrichWorkspaceNonSeedSlices(db, result.workspace));
+    const workspace = await attachWorkspace(req, await enrichWorkspaceNonSeedSlices(db, result.workspace));
     res.status(200).json({
       ok: true,
       mode: 'soft',
@@ -685,7 +686,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         expectedDeletedAt ? { expectedDeletedAt } : undefined,
       );
       await projectMirror?.syncSourceBestEffort(projectId, result.sourceId);
-      const workspace = await attachWorkspace(await enrichWorkspaceNonSeedSlices(db, result.workspace));
+      const workspace = await attachWorkspace(req, await enrichWorkspaceNonSeedSlices(db, result.workspace));
       res.status(200).json({
         ok: true,
         sourceId: result.sourceId,
@@ -795,6 +796,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
           ...(dup && duplicatePolicy === 'replace' ? { sourceId: dup.id } : {}),
         };
         await runSlicerAndRespond(
+          req,
           res,
           registry,
           modelRouter,
@@ -925,7 +927,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       evictPdfPageCache(projectId, sourceId, previousBlobKey);
       await projectMirror?.syncSourceBestEffort(projectId, sourceId);
 
-      const workspace = await attachWorkspace(await hydrateEnrichedWorkspace(db, projectId));
+      const workspace = await attachWorkspace(req, await hydrateEnrichedWorkspace(db, projectId));
       const updatedSource = workspace.sources.find((s) => s.id === sourceId);
       if (!updatedSource) {
         throw new HttpRequestError(404, 'SOURCE_NOT_FOUND', `Source "${sourceId}" does not exist in project "${projectId}".`);
@@ -961,7 +963,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       }
       modality = req.body.modality as SourceModality;
     }
-    await runSlicerAndRespond(res, registry, modelRouter, makeSkillCtx(projectId), {
+    await runSlicerAndRespond(req, res, registry, modelRouter, makeSkillCtx(projectId), {
       title, modality, content, persistMessage: false,
     });
   }));
@@ -976,7 +978,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     try {
       const result = await ingestCase04Preset(db, projectId, presetId);
       await projectMirror?.syncProjectBestEffort(projectId);
-      res.status(200).json({ workspace: await attachWorkspace(await enrichWorkspaceNonSeedSlices(db, result.workspace)) } satisfies WorkspaceResponse);
+      res.status(200).json({ workspace: await attachWorkspace(req, await enrichWorkspaceNonSeedSlices(db, result.workspace)) } satisfies WorkspaceResponse);
     } catch (err: unknown) {
       if (err instanceof ProjectNotFoundError) throw err;
       if (err instanceof Error) {
@@ -997,7 +999,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     if (!src.blobKey) {
       throw new HttpRequestError(400, 'RESLICE_REQUIRES_BLOB', `Source "${sourceId}" has no stored binary media blob to re-slice.`);
     }
-    await runSlicerAndRespond(res, registry, modelRouter, makeSkillCtx(projectId), {
+    await runSlicerAndRespond(req, res, registry, modelRouter, makeSkillCtx(projectId), {
       sourceId: src.id, title: src.title, filename: src.filename, mimeType: src.mimeType,
       modality: src.modality, blobKey: src.blobKey, persistMessage: false,
     });
@@ -1123,7 +1125,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
         .where(eq(schema.projects.id, projectId));
       return hydrateEnrichedWorkspace(tx, projectId);
     });
-    res.status(200).json({ workspace: await attachWorkspace(workspace) } satisfies WorkspaceResponse);
+    res.status(200).json({ workspace: await attachWorkspace(req, workspace) } satisfies WorkspaceResponse);
   }));
 
   // GET & HEAD /api/projects/:projectId/sources/:sourceId/media
