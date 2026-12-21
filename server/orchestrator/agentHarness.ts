@@ -6,8 +6,9 @@ import type {
   StageId,
   StudioState,
 } from '../../src/domain/apiTypes';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { createSkillToolDispatcher } from '../agent/skillTools';
-import type { AppDatabase } from '../db/client';
+import { schema, type AppDatabase } from '../db/client';
 import { softDeleteConfirmedDuplicateSourcesInDb } from '../db/sourceLifecycle';
 import { startLoopbackMcpBridge, type LoopbackMcpHandle } from '../mcp/mcpLoopbackBridge';
 import type { ManageableModelRouter } from '../providers/modelRouter';
@@ -18,6 +19,7 @@ import { retrieveDomainExperiencesForTurn } from '../harness/experienceStore';
 import { createStreamingSurfaceSanitizer, sanitizeResearcherSurfaceText } from '../harness/surfaceSanitizer';
 import {
   classifyTurnWritePolicy,
+  detectStage01BlockedDeleteGuard,
   detectStage01SourceLifecycleIntent,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
@@ -246,6 +248,7 @@ export async function runAutonomousAgentTurn(
   const isZh = /[\u4e00-\u9fff]/.test(prompt);
   const turnWritePolicy = classifyTurnWritePolicy(prompt, stage, false);
   const srcLifecycle = detectStage01SourceLifecycleIntent(prompt, stage);
+  const blockedDeleteGuard = detectStage01BlockedDeleteGuard(prompt, stage);
   const deleteHint = srcLifecycle?.kind === 'delete_source' ? srcLifecycle.targetHint : null;
   const deleteById = Boolean(deleteHint && /^SRC-/i.test(deleteHint));
   const allowSourceDelete = !turnWritePolicy.readOnly && Boolean(deleteHint);
@@ -300,19 +303,33 @@ export async function runAutonomousAgentTurn(
   const stage04 = turnWritePolicy.readOnly ? null : detectStage04SynthesisIntent(prompt, stage, initialWorkspace.latestArtifact);
   const isAdj = turnWritePolicy.readOnly ? false : detectStage03GovernanceAdjudicationIntent(prompt, stage);
 
-  const ZH_MUTATION_CLAIM_RE = /(?:已删除|已经删除|删掉了|已清理|已移除|已恢复|已撤销删除|已完成删除|全部删除)/g;
-  const ZH_NEGATION_PREFIX_RE = /(?:未|没有|并未|不会|无法|不能|尚未|还未|不曾|勿|别|不要|不是)\s*$/;
-  const EN_MUTATION_CLAIM_RE = /\b(?:deleted\s+all|have\s+deleted|has\s+been\s+deleted|successfully\s+deleted|removed\s+all|cleaned\s+up|restored\s+the|have\s+restored|has\s+been\s+restored)\b/gi;
-  const EN_NEGATION_PREFIX_RE = /(?:\bnot|\bno|\bhaven['\u2019]?t|\bhasn['\u2019]?t|\bdidn['\u2019]?t|\bcannot|\bcan['\u2019]?t|\bunable\s+to|\bnever|\bwithout)\s+$/i;
+  const ZH_MUTATION_CLAIM_RE =
+    /(?:已删除|已经删除|删掉了|已清理|已移除|已恢复|已撤销删除|已完成删除|全部删除|已移至回收站|已移入回收站|已放入回收站|已软删|已软删除|已经?(?:将|把)[^\n。！？]{1,80}?(?:移至回收站|移入回收站|放入回收站|软删除|软删|删除|删掉|移除|清理|恢复))/g;
+  const ZH_NEGATION_PREFIX_RE = /(?:未|没有|并未|不会|无法|不能|尚未|还未|不曾|勿|别|不要|不是|并非|无需)\s*$/;
+  const EN_MUTATION_CLAIM_RE =
+    /\b(?:deleted\s+all|have\s+deleted|has\s+been\s+deleted|successfully\s+deleted|removed\s+all|cleaned\s+up|restored\s+the|have\s+restored|has\s+been\s+restored|soft[-\s]deleted)\b|\bmoved\b[^\n.!?]{0,80}?\bto\s+(?:the\s+)?trash\b|\b(?:deleted|removed|trashed|restored)\s+(?:SRC-[A-Za-z0-9_-]+|the\s+source|source\s+\S+|"[^"\n]+")/gi;
+  const EN_NEGATION_PREFIX_RE =
+    /(?:\bnot|\bno|\bnothing(?:\s+(?:was|has\s+been|is))?|\bnone(?:\s+(?:were|was|have\s+been))?|\bzero|\b0(?:\s+sources?)?(?:\s+were)?|\bhaven['\u2019]?t|\bhasn['\u2019]?t|\bdidn['\u2019]?t|\bwasn['\u2019]?t|\bweren['\u2019]?t|\bcannot|\bcan['\u2019]?t|\bunable\s+to|\bfailed\s+to|\bnever|\bwithout)(?:\s+(?:been|be|was|were|have|has|any|sources?))*\s*$/i;
+  const sliceSentencePrefix = (text: string, idx: number, maxLen: number): string => {
+    const raw = text.slice(Math.max(0, idx - maxLen), idx);
+    const lastBoundary = Math.max(
+      raw.lastIndexOf('.'),
+      raw.lastIndexOf('!'),
+      raw.lastIndexOf('?'),
+      raw.lastIndexOf('。'),
+      raw.lastIndexOf('！'),
+      raw.lastIndexOf('？'),
+      raw.lastIndexOf('\n'),
+    );
+    return lastBoundary >= 0 ? raw.slice(lastBoundary + 1) : raw;
+  };
   const claimsUnnegatedMutation = (text: string): boolean => {
     if (/^(?:completed|done|已完成|操作完成)[.!。！]*$/i.test(text.trim())) return true;
     for (const m of text.matchAll(ZH_MUTATION_CLAIM_RE)) {
-      const prefix = text.slice(Math.max(0, (m.index ?? 0) - 8), m.index ?? 0);
-      if (!ZH_NEGATION_PREFIX_RE.test(prefix)) return true;
+      if (!ZH_NEGATION_PREFIX_RE.test(sliceSentencePrefix(text, m.index ?? 0, 16))) return true;
     }
     for (const m of text.matchAll(EN_MUTATION_CLAIM_RE)) {
-      const prefix = text.slice(Math.max(0, (m.index ?? 0) - 18), m.index ?? 0);
-      if (!EN_NEGATION_PREFIX_RE.test(prefix)) return true;
+      if (!EN_NEGATION_PREFIX_RE.test(sliceSentencePrefix(text, m.index ?? 0, 32))) return true;
     }
     return false;
   };
@@ -451,11 +468,42 @@ export async function runAutonomousAgentTurn(
     return buildOutcome(text, activeKind, dispatcher.state.executedTools.length);
   };
 
+  // Deterministic Stage 01 clarifications run before starting MCP bridge or calling the LLM.
+  if (blockedDeleteGuard) {
+    const text = blockedDeleteGuard.kind === 'sub_source_delete'
+      ? (isZh
+        ? '当前仅支持整份资料软删除（移至回收站），不支持删除资料内的局部对象（如页、段、行、句、字词、图表、切片或图谱节点/边），未执行任何删除。如需移除整份资料，请指定完整的资料 ID 或标题。'
+        : 'Only whole-source soft deletion (moving an entire source to Trash) is supported. Deleting partial objects (pages, paragraphs, lines, sentences, words, figures, tables, slices, nodes, or edges) is not supported, so no changes were made. Specify an exact source ID or title to soft-delete a whole source.')
+      : (isZh
+        ? '自动去重不支持自定义保留或附加限定条件，未执行任何删除。如需自动清理已确认的重复资料（每组保留最早一份），请直接发送「删除重复资料」；如需删除特定某份，请单独指定该资料 ID（如「删除 SRC-02」）。'
+        : 'Automatic duplicate cleanup does not support custom retention rules or extra scope qualifiers, so no changes were made. Send "delete duplicate sources" to keep the earliest confirmed copy per group, or specify a single source ID directly (e.g. "delete SRC-02").');
+    return buildOutcome(text, activeKind, 0);
+  }
+
   // Only the locked, hash-verified batch operation may choose duplicate victims.
   if (srcLifecycle?.kind === 'delete_duplicates' && !turnWritePolicy.readOnly) {
     signal?.throwIfAborted();
     const result = await runDirectFallback();
     if (result) return result;
+  }
+
+  if (srcLifecycle?.kind === 'delete_source' && !srcLifecycle.targetHint && !turnWritePolicy.readOnly) {
+    signal?.throwIfAborted();
+    const activeSources = await db
+      .select({ id: schema.sources.id, title: schema.sources.title, filename: schema.sources.filename })
+      .from(schema.sources)
+      .where(and(eq(schema.sources.projectId, projectId), eq(schema.sources.isStagedPreset, false), isNull(schema.sources.deletedAt)))
+      .orderBy(asc(schema.sources.sortOrder), asc(schema.sources.createdAt));
+    const list = activeSources
+      .slice(0, 8)
+      .map((s) => (isZh ? `- 「${s.title}」（${s.id}，${s.filename}）` : `- "${s.title}" (${s.id}, ${s.filename})`))
+      .join('\n');
+    const text = activeSources.length === 0
+      ? (isZh ? '当前课题暂无可删除的活跃资料。' : 'There are no active sources to delete in this project.')
+      : (isZh
+        ? `请明确指定要移至回收站的资料 ID 或完整标题（未执行任何删除）：\n${list}`
+        : `Please specify the exact source ID or title to move to trash (no changes made):\n${list}`);
+    return buildOutcome(text, activeKind, 0);
   }
 
   let mcpBridge: LoopbackMcpHandle | null = null;

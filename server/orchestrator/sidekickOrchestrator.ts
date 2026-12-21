@@ -52,6 +52,7 @@ import { detectStage03KgBuildIntent, runAutonomousAgentTurn } from './agentHarne
 import { EDGE_NATURES, ENTITY_COLORS, isPlainObject, runKgBuildChain, updateProjectStageAndUi } from './orchShared';
 import {
   classifyTurnWritePolicy,
+  detectStage01BlockedDeleteGuard,
   detectStage01SourceLifecycleIntent,
   detectStage03GovernanceAdjudicationIntent,
   detectStage04SynthesisIntent,
@@ -1863,6 +1864,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       const turnPolicy = classifyTurnWritePolicy(request.prompt, request.stage, Boolean(request.explicitAction));
       const allowNlWrites = !turnPolicy.readOnly;
       const sourceLifecycle = !request.explicitAction ? detectStage01SourceLifecycleIntent(request.prompt, request.stage) : null;
+      const blockedDeleteGuard = !request.explicitAction ? detectStage01BlockedDeleteGuard(request.prompt, request.stage) : null;
       const isDirectKgBuild = !request.explicitAction && allowNlWrites && !isCompoundMultiStagePrompt(request.prompt)
         && (isKnowledgeGraphBuildPrompt(promptHead) || detectStage03KgBuildIntent(request.prompt, request.stage, ws0))
         && !isDiagnosticOrInterrogativeGraphPrompt(promptHead, request.stage);
@@ -1897,6 +1899,18 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
         });
         return true;
       };
+
+      if (blockedDeleteGuard) {
+        const text = blockedDeleteGuard.kind === 'sub_source_delete'
+          ? (isZh
+            ? '当前仅支持整份资料软删除（移至回收站），不支持删除资料内的局部对象（如页、段、行、句、字词、图表、切片或图谱节点/边），未执行任何删除。如需移除整份资料，请指定完整的资料 ID 或标题。'
+            : 'Only whole-source soft deletion (moving an entire source to Trash) is supported. Deleting partial objects (pages, paragraphs, lines, sentences, words, figures, tables, slices, nodes, or edges) is not supported, so no changes were made. Specify an exact source ID or title to soft-delete a whole source.')
+          : (isZh
+            ? '自动去重不支持自定义保留或附加限定条件，未执行任何删除。如需自动清理已确认的重复资料（每组保留最早一份），请直接发送「删除重复资料」；如需删除特定某份，请单独指定该资料 ID（如「删除 SRC-02」）。'
+            : 'Automatic duplicate cleanup does not support custom retention rules or extra scope qualifiers, so no changes were made. Send "delete duplicate sources" to keep the earliest confirmed copy per group, or specify a single source ID directly (e.g. "delete SRC-02").');
+        await finalize({ stage: request.stage, text });
+        return;
+      }
 
       if (!request.explicitAction && !isAutoCli && isNonMutatingAckOrRefusalPrompt(promptHead)) {
         const title = ws0.projectTitle ?? ws0.caseDossierTitle;

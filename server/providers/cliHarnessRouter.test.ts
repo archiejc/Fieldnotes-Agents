@@ -648,15 +648,16 @@ process.exit(0);
   it('3. enforces SIGTERM -> grace -> SIGKILL and AbortSignal across runSafeCliCommand, CodexCliProviderAdapter, and AntigravityAcpProviderAdapter', async () => {
     // Stubborn script that traps & ignores SIGTERM, proving SIGKILL terminates it after graceMs
     const sigLogPath = path.join(suiteRoot, 'sigterm-grace.log');
+    const quotedSigLogPath = `'${sigLogPath.replace(/'/g, `'\\''`)}'`;
     const stubbornBin = path.join(fakeBinDir, 'stubborn-cli');
     await fs.writeFile(
       stubbornBin,
-      `#!/usr/bin/env node
-const fs = require('node:fs');
-process.on('SIGTERM', () => {
-  fs.appendFileSync(${JSON.stringify(sigLogPath)}, 'GOT_SIGTERM\\n');
-});
-setInterval(() => {}, 1000);
+      `#!/bin/sh
+trap 'printf "GOT_SIGTERM\\n" >> ${quotedSigLogPath}' TERM
+while :; do
+  sleep 1 &
+  wait $!
+done
 `,
       { mode: 0o755 },
     );
@@ -664,7 +665,7 @@ setInterval(() => {}, 1000);
     const timedOutRes = await runSafeCliCommand({
       executablePath: stubbornBin,
       args: [],
-      timeoutMs: 500,
+      timeoutMs: 1500,
       killGraceMs: 250,
     });
     assert.equal(timedOutRes.ok, false);

@@ -12,6 +12,7 @@ import { buildAgentSystemPrompt, runAutonomousAgentTurn } from '../orchestrator/
 import { createSidekickOrchestrator } from '../orchestrator/sidekickOrchestrator';
 import {
   classifyTurnWritePolicy,
+  detectStage01BlockedDeleteGuard,
   detectStage01SourceLifecycleIntent,
 } from '../orchestrator/stageIntentDetectors';
 import { computeBufferSha256 } from '../db/sourceLifecycle';
@@ -615,15 +616,12 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       assert.equal(detectStage01SourceLifecycleIntent(p, 'sources'), null, `Must reject sub-source prompt: ${p}`);
     }
 
-    // 6d. Custom retention qualifier
-    assert.deepEqual(detectStage01SourceLifecycleIntent('删除重复资料，保留最新的', 'sources'), {
-      kind: 'delete_duplicates',
-      hasCustomRetention: true,
-    });
-    assert.deepEqual(detectStage01SourceLifecycleIntent('delete duplicates and keep the newest', 'sources'), {
-      kind: 'delete_duplicates',
-      hasCustomRetention: true,
-    });
+    // 6d. Custom retention qualifier: rejected by strict whole-sentence delete_duplicates and caught by blocked delete guard
+    for (const p of ['删除重复资料，保留最新的', 'delete duplicates and keep the newest', 'delete duplicate sources, keep the newest']) {
+      assert.equal(detectStage01SourceLifecycleIntent(p, 'sources'), null, `Expected null intent for: ${p}`);
+      assert.deepEqual(detectStage01BlockedDeleteGuard(p, 'sources'), { kind: 'qualified_duplicate_delete' }, `Expected qualified_duplicate_delete for: ${p}`);
+      assert.equal(classifyTurnWritePolicy(p, 'sources', false).readOnly, true, `Expected readOnly=true for: ${p}`);
+    }
 
     // 6e. Scoped restore target extraction
     assert.deepEqual(detectStage01SourceLifecycleIntent('恢复《访谈》', 'sources'), {
@@ -767,24 +765,35 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       assert.equal(rogueResults.length, beforeLen + 1);
       assert.equal(rogueResults[beforeLen]?.blocked, true, `delete_source must be hard-blocked during "${p}"`);
     }
-    for (const prompt of ['删除资料', 'Delete source SRC-MISSING']) {
-      await runAutonomousAgentTurn({
-        db, blobStorage, modelRouter: rogueRouter, skillRegistry: defaultSkillRegistry,
-        projectId, userMsgId: 'MSG-BOUND-' + prompt, prompt, stage: 'sources',
-        selectedGraphItemId: null, initialWorkspace: ws,
-        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
-        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
-      });
-      assert.equal(rogueResults.at(-1)?.blocked, true, 'provider cannot substitute SRC-DUP-A');
-    }
+    // Commit 3243a5e preservation: targeted delete must still bind target and block rogue substitution.
+    await runAutonomousAgentTurn({
+      db, blobStorage, modelRouter: rogueRouter, skillRegistry: defaultSkillRegistry,
+      projectId, userMsgId: 'MSG-BOUND-SRC-MISSING', prompt: 'Delete source SRC-MISSING', stage: 'sources',
+      selectedGraphItemId: null, initialWorkspace: ws,
+      emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+      emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+    });
+    assert.equal(rogueResults.at(-1)?.blocked, true, 'provider cannot substitute SRC-DUP-A');
     const stillActive = await db.select().from(schema.sources);
     assert.ok(stillActive.some((s) => s.id === 'SRC-DUP-A' && s.deletedAt === null));
 
-    // Finding ⑥: false completion guard on 0 tool calls
+    // Finding ⑥: false completion guard when 0 write tools were executed (even if a read-only tool ran)
+    const makeNoWriteLiarRouter = (replyText: string): ManageableModelRouter =>
+      ({
+        getSlotProviderKind: async () => 'openai_compatible',
+        isSlotConfigured: async () => true,
+        runAgentTurn: async (params: {
+          onToolCall: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+        }) => {
+          await params.onToolCall('inspect_workspace', {});
+          return { handled: true, providerKind: 'openai_compatible', replyText, toolCallCount: 1 };
+        },
+      }) as unknown as ManageableModelRouter;
+
     const liarZh = await runAutonomousAgentTurn({
-      db, blobStorage, modelRouter: makeStubModelRouter('已删除全部资料。'),
+      db, blobStorage, modelRouter: makeNoWriteLiarRouter('已删除全部资料。'),
       skillRegistry: defaultSkillRegistry, projectId, userMsgId: 'MSG-LIAR-ZH',
-      prompt: '删除资料', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
+      prompt: '删除 SRC-01', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
       emitStepPlan: () => undefined, emitStepProgress: () => undefined,
       emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
     });
@@ -792,9 +801,9 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     assert.match(liarZh.replyText, /未执行任何写入工具|0 份资料/);
 
     const liarEn = await runAutonomousAgentTurn({
-      db, blobStorage, modelRouter: makeStubModelRouter('I have deleted all sources.'),
+      db, blobStorage, modelRouter: makeNoWriteLiarRouter('I have deleted all sources.'),
       skillRegistry: defaultSkillRegistry, projectId, userMsgId: 'MSG-LIAR-EN',
-      prompt: 'delete source', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
+      prompt: 'Delete source SRC-01', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
       emitStepPlan: () => undefined, emitStepProgress: () => undefined,
       emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
     });
@@ -803,9 +812,9 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
 
     // Negated honest reply must NOT be replaced
     const honestZh = await runAutonomousAgentTurn({
-      db, blobStorage, modelRouter: makeStubModelRouter('未删除任何资料，请提供具体 ID。'),
+      db, blobStorage, modelRouter: makeNoWriteLiarRouter('未删除任何资料，请提供具体 ID。'),
       skillRegistry: defaultSkillRegistry, projectId, userMsgId: 'MSG-HONEST-ZH',
-      prompt: '删除资料', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
+      prompt: '删除 SRC-01', stage: 'sources', selectedGraphItemId: null, initialWorkspace: ws,
       emitStepPlan: () => undefined, emitStepProgress: () => undefined,
       emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
     });
@@ -891,5 +900,227 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     // Restoring with the matching encoded chip payload succeeds
     const ok = await cliDispatcher.executeTool('restore_source', { sourceId: chip.payload });
     assert.equal(ok.ok, true);
+  });
+
+  it('10. Final remediation: strict whole-sentence delete_duplicates, dual-path read-only clarifications, empty-target short-circuit, and expanded mutation claim guard', async () => {
+    const { eq, isNull, and } = await import('drizzle-orm');
+    const countActive = async () =>
+      (await db.select({ id: schema.sources.id }).from(schema.sources).where(and(eq(schema.sources.projectId, projectId), isNull(schema.sources.deletedAt)))).length;
+    const initialActive = await countActive();
+
+    // 10a. Positive whole-sentence delete_duplicates examples
+    const positiveDupPrompts = [
+      '去重',
+      '一键去重',
+      '请清理重复',
+      '删除重复资料',
+      '删除重复材料。',
+      '帮我删除所有重复文件',
+      '清理重复副本',
+      'delete duplicates',
+      'please remove duplicates',
+      'clean up duplicates',
+      'delete duplicate sources',
+      'please delete duplicate sources',
+      'deduplicate',
+      'deduplicate sources',
+    ];
+    for (const p of positiveDupPrompts) {
+      assert.deepEqual(detectStage01SourceLifecycleIntent(p, 'sources'), { kind: 'delete_duplicates' }, `Expected delete_duplicates for: ${p}`);
+      assert.equal(detectStage01BlockedDeleteGuard(p, 'sources'), null, `Must not block valid delete_duplicates: ${p}`);
+    }
+
+    // Quoted whole-source titles stay allowed
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除《图表资料》', 'sources'), { kind: 'delete_source', targetHint: '图表资料' });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除《访谈资料》', 'sources'), { kind: 'delete_source', targetHint: '访谈资料' });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除 SRC-01', 'sources'), { kind: 'delete_source', targetHint: 'SRC-01' });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除资料', 'sources'), { kind: 'delete_source', targetHint: null });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('delete source', 'sources'), { kind: 'delete_source', targetHint: null });
+
+    // 10b. Stage 01 blocked-delete guard does NOT affect Stage 02/03/04 or Stage 01 slice scoping
+    for (const st of ['ontology', 'studio', 'synthesis'] as const) {
+      assert.equal(detectStage01BlockedDeleteGuard('删除节点', st), null, `Must not fire on stage=${st}`);
+      assert.equal(detectStage01BlockedDeleteGuard('delete edge E1', st), null, `Must not fire on stage=${st}`);
+    }
+    for (const p of ['Remove audio slices to focus on PDF logs', '移除视频切片', '剔除无关切片']) {
+      assert.equal(detectStage01BlockedDeleteGuard(p, 'sources'), null, `Must preserve curation-scoper: ${p}`);
+    }
+
+    // 10c. Dual-path (sidekickOrchestrator + agentHarness) negative examples: 0 writes, 0 LLM calls, clarification
+    const subSourceNegatives = [
+      '删除重复空行',
+      '删除 SRC-01 的最后一页',
+      'delete duplicate blank lines',
+      'delete last page of SRC-01',
+      'delete duplicate words',
+      '删除 SRC-01 的图表',
+      '删除 SRC-01 里的表格',
+      '删除切片',
+      '删除节点',
+      '删除边',
+      'delete table from SRC-01',
+      'delete slice SLC-01',
+      'delete node N1',
+      'delete edge E1',
+      '删除重复段落',
+      'delete duplicate rows',
+      '删除 SRC-1 里的姓名',
+      'delete names from SRC-1',
+    ];
+    const qualifiedDupNegatives = [
+      '删除重复材料，只删 SRC-02',
+      '删除重复资料，保留最新的',
+      'delete duplicate sources, keep the newest',
+      '删除重复资料并导出',
+    ];
+
+    let llmCalls = 0;
+    const spyRouter: ManageableModelRouter = {
+      getSlotProviderKind: async () => 'openai_compatible',
+      isSlotConfigured: async () => true,
+      getOnboardingStatus: async () => ({ configured: true, allSlotsConfigured: true }),
+      generateStructured: async () => { llmCalls += 1; throw new Error('generateStructured must not be called'); },
+      embedTexts: async () => ({ vectors: [], modelId: 'none' }),
+      runAgentTurn: async () => { llmCalls += 1; throw new Error('runAgentTurn must not be called'); },
+    } as unknown as ManageableModelRouter;
+    const orch = createSidekickOrchestrator({ db, blobStorage, modelRouter: spyRouter, skillRegistry: defaultSkillRegistry });
+    const ws = makeWorkspaceStub();
+
+    const checkBlockedDualPath = async (p: string, expectedKind: 'sub_source_delete' | 'qualified_duplicate_delete') => {
+      assert.equal(detectStage01SourceLifecycleIntent(p, 'sources'), null, `Expected null intent for: ${p}`);
+      assert.deepEqual(detectStage01BlockedDeleteGuard(p, 'sources'), { kind: expectedKind }, `Expected ${expectedKind} for: ${p}`);
+      assert.equal(classifyTurnWritePolicy(p, 'sources', false).readOnly, true, `Expected readOnly=true for: ${p}`);
+
+      const callsBefore = llmCalls;
+      // Path 1: agentHarness
+      const ahOut = await runAutonomousAgentTurn({
+        db, blobStorage, modelRouter: spyRouter, skillRegistry: defaultSkillRegistry,
+        projectId, userMsgId: `MSG-BLK-${p}`, prompt: p, stage: 'sources',
+        selectedGraphItemId: null, initialWorkspace: ws,
+        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+      });
+      assert.equal(llmCalls, callsBefore, `agentHarness must make 0 LLM calls for: ${p}`);
+      assert.equal(ahOut.toolCallCount, 0);
+      assert.match(ahOut.replyText, expectedKind === 'sub_source_delete' ? /整份资料软删除|whole-source soft deletion/i : /不支持自定义保留|custom retention/i);
+
+      // Path 2: sidekickOrchestrator
+      const req = await orch.validateRequest(projectId, { stage: 'sources', prompt: p });
+      const evts: Array<{ event: string; data: Record<string, unknown> }> = [];
+      await orch.runStream({ projectId, request: req, emit: (event, data) => evts.push({ event, data: data as unknown as Record<string, unknown> }) });
+      assert.equal(llmCalls, callsBefore, `sidekickOrchestrator must make 0 LLM calls for: ${p}`);
+      const fin = evts.find((e) => e.event === 'message_final')!;
+      assert.match(String((fin.data.message as { text: string }).text), expectedKind === 'sub_source_delete' ? /整份资料软删除|whole-source soft deletion/i : /不支持自定义保留|custom retention/i);
+    };
+
+    for (const p of subSourceNegatives) await checkBlockedDualPath(p, 'sub_source_delete');
+    for (const p of qualifiedDupNegatives) await checkBlockedDualPath(p, 'qualified_duplicate_delete');
+
+    // 10d. Dual-path delete_source with NO targetHint: 0 LLM calls, 0 writes, lists active IDs & titles
+    for (const p of ['删除资料', 'delete source']) {
+      const callsBefore = llmCalls;
+      const ahOut = await runAutonomousAgentTurn({
+        db, blobStorage, modelRouter: spyRouter, skillRegistry: defaultSkillRegistry,
+        projectId, userMsgId: `MSG-EMPTY-DEL-${p}`, prompt: p, stage: 'sources',
+        selectedGraphItemId: null, initialWorkspace: ws,
+        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+      });
+      assert.equal(llmCalls, callsBefore, `agentHarness must make 0 LLM calls for empty-target: ${p}`);
+      assert.equal(ahOut.toolCallCount, 0);
+      assert.match(ahOut.replyText, /SRC-DUP-A/);
+      assert.match(ahOut.replyText, /东巷夜间访谈记录 Alpha/);
+
+      const req = await orch.validateRequest(projectId, { stage: 'sources', prompt: p });
+      const evts: Array<{ event: string; data: Record<string, unknown> }> = [];
+      await orch.runStream({ projectId, request: req, emit: (event, data) => evts.push({ event, data: data as unknown as Record<string, unknown> }) });
+      assert.equal(llmCalls, callsBefore, `sidekickOrchestrator must make 0 LLM calls for empty-target: ${p}`);
+      const fin = evts.find((e) => e.event === 'message_final')!;
+      const orchText = String((fin.data.message as { text: string }).text);
+      assert.match(orchText, /SRC-DUP-A/);
+      assert.match(orchText, /东巷夜间访谈记录 Alpha/);
+    }
+    assert.equal(await countActive(), initialActive, 'No sources may be deleted by blocked or empty-target prompts');
+
+    // 10e. claimsUnnegatedMutation intercepts false claims & preserves honest negations
+    // Exercise both (a) 0-write targeted turn (read-only inspect_workspace called) and (b) 0-tool read-only prompt.
+    const makeInspectOnlyRouter = (replyText: string): ManageableModelRouter =>
+      ({
+        getSlotProviderKind: async () => 'openai_compatible',
+        isSlotConfigured: async () => true,
+        runAgentTurn: async (params: {
+          onToolCall: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+        }) => {
+          await params.onToolCall('inspect_workspace', {});
+          return { handled: true, providerKind: 'openai_compatible', replyText, toolCallCount: 1 };
+        },
+      }) as unknown as ManageableModelRouter;
+
+    const falseClaims: Array<[string, string]> = [
+      ['删除 SRC-01', '已移至回收站。'],
+      ['删除 SRC-01', '已将「访谈」移至回收站。'],
+      ['Delete source SRC-01', 'Moved SRC-01 to trash.'],
+      ['Delete source SRC-01', 'Soft-deleted SRC-01.'],
+      ['Delete source SRC-01', 'Deleted SRC-01.'],
+      ['删除 SRC-01', '已删除全部资料。'],
+      ['Delete source SRC-01', 'I have deleted all sources.'],
+      ['Delete source SRC-01', 'No changes made. Deleted SRC-01.'],
+      ['删除 SRC-01', '未执行。已移至回收站。'],
+    ];
+    for (const [prompt, reply] of falseClaims) {
+      const out = await runAutonomousAgentTurn({
+        db, blobStorage, modelRouter: makeInspectOnlyRouter(reply), skillRegistry: defaultSkillRegistry,
+        projectId, userMsgId: `MSG-FALSE-${reply}`, prompt, stage: 'sources',
+        selectedGraphItemId: null, initialWorkspace: ws,
+        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+      });
+      assert.match(
+        out.replyText,
+        /未执行任何写入工具|No write tool was executed/i,
+        `Expected false claim to be intercepted: "${reply}"`,
+      );
+    }
+
+    // Also verify true 0-tool stub path on read-only prompts
+    const zeroToolFalse = await runAutonomousAgentTurn({
+      db, blobStorage, modelRouter: makeStubModelRouter('Moved SRC-01 to trash.'), skillRegistry: defaultSkillRegistry,
+      projectId, userMsgId: 'MSG-FALSE-0TOOL-EN', prompt: 'Do not delete SRC-01, just check status.', stage: 'sources',
+      selectedGraphItemId: null, initialWorkspace: ws,
+      emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+      emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+    });
+    assert.match(zeroToolFalse.replyText, /No write tool was executed/i);
+
+    const honestReplies: Array<[string, string]> = [
+      ['删除 SRC-01', '未删除任何资料，请提供具体 ID。'],
+      ['删除 SRC-01', '未将「访谈」移至回收站。'],
+      ['删除 SRC-01', '没有移至回收站。'],
+      ['Delete source SRC-01', 'I did not move SRC-01 to trash.'],
+      ['Delete source SRC-01', 'Nothing was soft-deleted.'],
+      ['Delete source SRC-01', 'No sources were deleted.'],
+      ['Delete source SRC-01', 'SRC-01 was not deleted.'],
+    ];
+    for (const [prompt, reply] of honestReplies) {
+      const out = await runAutonomousAgentTurn({
+        db, blobStorage, modelRouter: makeInspectOnlyRouter(reply), skillRegistry: defaultSkillRegistry,
+        projectId, userMsgId: `MSG-HONEST-${reply}`, prompt, stage: 'sources',
+        selectedGraphItemId: null, initialWorkspace: ws,
+        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+      });
+      assert.equal(out.replyText, reply, `Honest negated reply must be preserved verbatim: "${reply}"`);
+    }
+
+    // Also verify true 0-tool targeted prompt never leaks a false claim (falls back honestly to not-found)
+    const zeroToolTargeted = await runAutonomousAgentTurn({
+      db, blobStorage, modelRouter: makeStubModelRouter('已移至回收站。'), skillRegistry: defaultSkillRegistry,
+      projectId, userMsgId: 'MSG-FALSE-0TOOL-TARGET', prompt: '删除 SRC-01', stage: 'sources',
+      selectedGraphItemId: null, initialWorkspace: ws,
+      emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+      emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+    });
+    assert.doesNotMatch(zeroToolTargeted.replyText, /已移至回收站/);
+    assert.match(zeroToolTargeted.replyText, /not found|未找到/i);
   });
 });

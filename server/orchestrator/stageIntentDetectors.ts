@@ -238,10 +238,17 @@ export function isUnpunctuatedOrExplicitQuestion(prompt: string, stage: StageId 
   return false;
 }
 
+export interface Stage01BlockedDeleteGuard {
+  kind: 'sub_source_delete' | 'qualified_duplicate_delete';
+}
+
 export function classifyTurnWritePolicy(prompt: string, stage: StageId = 'studio', hasExplicitAction = false): TurnWritePolicy {
   if (hasExplicitAction) return { readOnly: false, reason: null };
   const trimmed = (prompt || '').trim();
   if (!trimmed) return { readOnly: true, reason: 'empty_prompt' };
+  if (detectStage01BlockedDeleteGuard(trimmed, stage) !== null) {
+    return { readOnly: true, reason: 'read_only_stage01_delete_clarification' };
+  }
   if (detectStage01SourceLifecycleIntent(trimmed, stage)?.kind === 'find_duplicates') {
     return { readOnly: true, reason: 'read_only_duplicate_check' };
   }
@@ -398,20 +405,45 @@ const SLICE_OR_FILTER_EXCLUDE_RE =
 const NON_SOURCE_NOUN_EXCLUDE_RE =
   /(?:报告|简报|备忘录|章节|项目|课题|透镜|本体|\breport\b|\bsection\b|\bproject\b|\blens(?:es)?\b|\bontology\b)/i;
 const SUB_SOURCE_DELETE_EXCLUDE_RE =
-  /(?:段落|第\s*[0-9一二三四五六七八九十两]+\s*[段行句条项页]|重复行|句子|姓名|人名|名字|字段|记录|敏感信息|隐私|手机号|邮箱|身份证|摘录|片段|里的|中的|里面的|当中的|之中的|\b(?:rows?|lines?|paragraphs?|paras?|sentences?|names?|fields?|columns?|cells?|records?|pii|emails?|phones?|excerpts?|slices?|segments?|snippets?|passages?)\b|\b(?:from|in|inside|within)\s+(?:SRC-[A-Za-z0-9_-]+|the\s+source|this\s+source|that\s+source))/i;
+  /(?:第\s*[0-9一二三四五六七八九十两]+\s*[页段行句字词图表列条项]|最后一[页段行句字词图表列条项]|首[页段行]|[这那每一]个?[页段行句字词图表列]|的[页段行句字词图表列]|多[余重]复?的?[页段行句字词图表列]|重复的?[页段行句字词图表列]|(?<![资料材料文件文档])(?:删除|删掉|删了|删去|移除|清理)\s*(?:所有|全部|重复的?)?\s*(?:页|段|行|句|字|词|图|表|边)(?=$|[\s，,。！？!?])|页|段落|空行|换行|重复行|重复段|句子|字词|词语|字符|汉字|单词|文字|插图|图表|图片|附图|表格|表头|单元格|切片|摘录|片段|节点|实体|边|连线|关系|三元组|姓名|人名|名字|字段|记录|敏感信息|隐私|手机号|邮箱|身份证|里的|中的|里面的|当中的|之中的|\b(?:pages?|paragraphs?|paras?|lines?|blank\s+lines?|empty\s+lines?|rows?|sentences?|words?|characters?|chars?|tokens?|letters?|figures?|figs?|charts?|diagrams?|images?|tables?|columns?|cells?|slices?|excerpts?|segments?|snippets?|passages?|nodes?|entities|entity|edges?|links?|relations?|triples?|names?|fields?|records?|pii|emails?|phones?)\b|\b(?:of|from|in|inside|within)\s+(?:SRC-[A-Za-z0-9_-]+|the\s+source|this\s+source|that\s+source)\b)/i;
 const NON_SOURCE_RESTORE_EXCLUDE_RE =
   /(?:默认|视图|设置|筛选|过滤|状态|界面|主题|布局|全部|所有|\bdefault\b|\bview\b|\bsettings?\b|\bfilters?\b|\blayout\b|\btheme\b|\ball\b)/i;
-const CUSTOM_RETENTION_ZH_RE =
-  /(?:只?保留|只?留下|留)\s*(?:最新|最近|最后|第二|第\s*[2-9二三四五六七八九十]|后面|末尾|更大|较大|大文件|体积大|更完整|较新|另一份|指定|SRC-[A-Za-z0-9_-]+|[《「『"\u201c])|(?:删除|删掉|移除)\s*(?:最早|较早|旧的?|较小|小文件|第一份|前面)/;
-const CUSTOM_RETENTION_EN_RE =
-  /\b(?:keep|retain|preserve)\s+(?:only\s+)?(?:(?:the\s+)?(?:newest|latest|most\s+recent|last|second|2nd|third|3rd|later|larger|largest|bigger|biggest|newer|updated|other)\b|SRC-[A-Za-z0-9_-]+\b|["'\u201c])|\b(?:delete|remove|drop)\s+(?:the\s+)?(?:oldest|earliest|first|1st|smaller|smallest|older)\b/i;
 const DUP_CHECK_NEGATED_RE =
   /(?:不要|先别|别|不用|不必|请勿|无需|暂不|切勿)\s*(?:先)?(?:查重|检查重复|查找重复|排查重复|扫描重复)|\b(?:do\s+not|don['\u2019]?t|never|skip|no\s+need\s+to)\s+(?:check|find|scan|list|run)\b[^\n.!?]{0,24}\bdup(?:licat)?/i;
 
-const ZH_DELETE_DUP_RE =
-  /(?:删除|删掉|删了|删去|清理|移除|去除|清除)\s*(?:所有|全部|这些|那些|其中的?)?\s*重复(?:的)?\s*(?:资料|材料|文件|素材|文档|副本|条目)?|^(?:请|麻烦|帮我|帮我们)?\s*(?:一键)?(?:去重|清理重复|删掉重复)/;
-const EN_DELETE_DUP_RE =
-  /\b(?:delete|remove|drop|clean\s+up|purge|deduplicate)\s+(?:all\s+|the\s+|any\s+)?duplicates?\s*(?:sources?|files?|materials?|documents?|uploads?|copies|items?)?\b|\bdeduplicate(?:\s+(?:the\s+)?(?:sources?|files?|materials?|documents?))?\b/i;
+const ZH_WHOLE_DUP_PREFIX_RE = /^(?:请(?:你|您)?|麻烦(?:你|您)?|帮我|帮我们|帮忙|可以帮我|能不能帮我)\s*/;
+const EN_WHOLE_DUP_PREFIX_RE =
+  /^(?:please|kindly|could\s+you(?:\s+please)?|can\s+you(?:\s+please)?|would\s+you(?:\s+please)?|help\s+(?:me|us)\s+(?:to\s+)?)\s+/i;
+const WHOLE_DUP_TAIL_PUNCT_RE = /(?:\s*(?:please|now))?\s*[。！!.,，；;：:？?\s]*$/i;
+const WHOLE_DUP_TAIL_PARTICLE_RE = /(?:一下|吧|好吗|好不好|谢谢)\s*$/;
+
+function normalizeWholeDuplicateDeleteSentence(raw: string): string {
+  let s = (raw || '').trim();
+  while (s) {
+    const next = s.replace(ZH_WHOLE_DUP_PREFIX_RE, '').replace(EN_WHOLE_DUP_PREFIX_RE, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  while (s) {
+    const next = s.replace(WHOLE_DUP_TAIL_PUNCT_RE, '').replace(WHOLE_DUP_TAIL_PARTICLE_RE, '').replace(WHOLE_DUP_TAIL_PUNCT_RE, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
+const WHOLE_DUP_DELETE_PATTERNS: ReadonlyArray<RegExp> = [
+  /^(?:一键)?(?:去重|清理重复|删除重复|删掉重复|删去重复|移除重复|去除重复|清除重复)$/,
+  /^(?:(?:delete|remove|drop|clean\s+up|purge)\s+(?:all\s+|the\s+|any\s+)?duplicates?|deduplicate)$/i,
+  /^(?:删除|删掉|删了|删去|清理|移除|去除|清除)\s*(?:当前|项目里?的?|课题里?的?|这里?的?)?\s*(?:所有|全部|这些|那些|其中的?)?\s*(?:重复(?:的)?|多余(?:的)?重复(?:的)?)\s*(?:资料|材料|文件|素材|文档|副本|源文件|来源)$/,
+  /^(?:把|将)\s*(?:当前|项目里?的?|课题里?的?)?\s*(?:所有|全部|这些|那些)?\s*重复(?:的)?\s*(?:资料|材料|文件|素材|文档|副本|源文件|来源)\s*(?:全部|都)?(?:删除|删掉|删了|删去|清理|移除|去除|清除)$/,
+  /^(?:给|帮)?(?:当前|项目|课题)?(?:所有|全部)?(?:资料|材料|文件|素材|文档)\s*(?:一键)?去重$/,
+  /^(?:delete|remove|drop|clean\s+up|purge|deduplicate)\s+(?:all\s+|the\s+|any\s+)?(?:duplicate|duplicated|redundant)\s+(?:sources?|files?|materials?|documents?|uploads?|copies)(?:\s+(?:in\s+(?:this|the)\s+project|from\s+(?:this|the)\s+project|here))?$/i,
+  /^deduplicate\s+(?:all\s+|the\s+)?(?:sources?|files?|materials?|documents?|uploads?)$/i,
+];
+
+const DUPLICATE_DELETE_STEM_RE =
+  /(?:(?:删除|删掉|删了|删去|清理|移除|去除|清除)\s*(?:当前|项目里?的?|课题里?的?|这里?的?)?\s*(?:所有|全部|这些|那些|其中的?)?\s*(?:多余(?:的)?)?重复|(?:把|将)[^。！？\n]{0,36}重复[^。！？\n]{0,20}(?:删除|删掉|删了|删去|清理|移除|去除|清除)|(?:去重|清理重复|删掉重复|删除重复|删去重复|移除重复|去除重复|清除重复)|\b(?:delete|remove|drop|clean\s+up|purge|deduplicate)\s+(?:all\s+|the\s+|any\s+)?(?:duplicate|duplicated|redundant)\b|\b(?:delete|remove|drop|clean\s+up|purge)\s+(?:all\s+|the\s+|any\s+)?duplicates?\b|\bdeduplicate\b)/i;
 
 const ZH_FIND_DUP_RE =
   /(?:查重|检查重复|查找重复|搜索重复|排查重复|扫描重复|有哪些重复|有没有重复|有无重复|是否存在重复|有没有一样的|重复的(?:资料|材料|文件|素材|文档)|列出重复|看看(?:有没有)?重复|帮我查(?:一下)?重复)/;
@@ -480,21 +512,16 @@ export function detectStage01SourceLifecycleIntent(
     hasConditionalOrDeferredQualifier(head) ||
     isUnpunctuatedOrExplicitQuestion(head, stage);
 
-  // 1. Delete duplicates (strict write guard; reject sub-source deletions)
-  if (
-    (ZH_DELETE_DUP_RE.test(unquoted) || EN_DELETE_DUP_RE.test(unquoted)) &&
-    !GRAPH_TARGET_EXCLUDE_RE.test(unquoted) &&
-    !SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) &&
-    !SUB_SOURCE_DELETE_EXCLUDE_RE.test(unquoted)
-  ) {
-    if (blockedWrite) return null;
-    const hasCustomRetention = CUSTOM_RETENTION_ZH_RE.test(head) || CUSTOM_RETENTION_EN_RE.test(head);
-    return hasCustomRetention ? { kind: 'delete_duplicates', hasCustomRetention: true } : { kind: 'delete_duplicates' };
+  // 1. Delete duplicates (strict whole-sentence ^...$ match on raw head; never swallows trailing clauses/scopes)
+  const normalizedDup = normalizeWholeDuplicateDeleteSentence(head);
+  if (normalizedDup && WHOLE_DUP_DELETE_PATTERNS.some((re) => re.test(normalizedDup))) {
+    return blockedWrite ? null : { kind: 'delete_duplicates' };
   }
 
-  // 2. Find duplicates (read-only; questions allowed unless duplicate check itself is negated)
+  // 2. Find duplicates (read-only; questions allowed unless duplicate check itself is negated or it is a duplicate-delete command)
   if (
     (ZH_FIND_DUP_RE.test(unquoted) || EN_FIND_DUP_RE.test(unquoted)) &&
+    !DUPLICATE_DELETE_STEM_RE.test(unquoted) &&
     !GRAPH_TARGET_EXCLUDE_RE.test(unquoted)
   ) {
     return DUP_CHECK_NEGATED_RE.test(unquoted) ? null : { kind: 'find_duplicates' };
@@ -527,8 +554,9 @@ export function detectStage01SourceLifecycleIntent(
       : { kind: 'restore_source', sourceIdHint: null };
   }
 
-  // 4. Delete single source (strict write guard; never steal graph/slice/deliverable/sub-source edits)
+  // 4. Delete single source (strict write guard; never steal graph/slice/deliverable/sub-source or qualified duplicate deletes)
   if (
+    DUPLICATE_DELETE_STEM_RE.test(unquoted) ||
     GRAPH_TARGET_EXCLUDE_RE.test(unquoted) ||
     SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) ||
     NON_SOURCE_NOUN_EXCLUDE_RE.test(unquoted) ||
@@ -559,6 +587,48 @@ export function detectStage01SourceLifecycleIntent(
     if (/\b(?:soft[-\s]?delete|delete|remove|trash)\s+(?:the\s+|this\s+|that\s+)?(?:source|file|document|material)\b/i.test(unquoted)) {
       return blockedWrite ? null : { kind: 'delete_source', targetHint: null };
     }
+  }
+
+  return null;
+}
+
+const SLICE_SCOPING_ONLY_RE =
+  /(?:删除|删掉|删了|删去|软删除|清理|清除|去重|\b(?:soft[-\s]?delete|delete|trash|purge|clean\s+up|deduplicate)\b|重复|\bduplicate\b|\bSLC-[A-Za-z0-9_-]+)/i;
+const BLOCKED_DELETE_VERB_RE =
+  /(?:去重|清理重复|\bdeduplicate\b)/i;
+
+export function detectStage01BlockedDeleteGuard(
+  prompt: string,
+  stage: StageId = 'sources',
+): Stage01BlockedDeleteGuard | null {
+  if (stage !== 'sources') return null;
+  const head = (prompt || '').trim().slice(0, 600);
+  if (!head) return null;
+  if (hasNegatedDirective(head) || isUnpunctuatedOrExplicitQuestion(head, stage)) return null;
+  if (detectStage01SourceLifecycleIntent(prompt, stage) !== null) return null;
+
+  const unquoted = stripAllQuotedAndBookTitles(head);
+  const hasDeleteVerb =
+    ZH_DELETE_SRC_VERB_RE.test(unquoted) ||
+    EN_DELETE_SRC_VERB_RE.test(unquoted) ||
+    BLOCKED_DELETE_VERB_RE.test(unquoted);
+  if (!hasDeleteVerb) return null;
+
+  // Preserve Stage 01 curation-scoper commands like "Remove audio slices" / "移除视频切片".
+  if (SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted) && !SLICE_SCOPING_ONLY_RE.test(unquoted)) {
+    return null;
+  }
+
+  if (
+    SUB_SOURCE_DELETE_EXCLUDE_RE.test(unquoted) ||
+    GRAPH_TARGET_EXCLUDE_RE.test(unquoted) ||
+    SLICE_OR_FILTER_EXCLUDE_RE.test(unquoted)
+  ) {
+    return { kind: 'sub_source_delete' };
+  }
+
+  if (DUPLICATE_DELETE_STEM_RE.test(unquoted)) {
+    return { kind: 'qualified_duplicate_delete' };
   }
 
   return null;

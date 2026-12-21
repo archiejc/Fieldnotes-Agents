@@ -807,7 +807,7 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
               }
             }
           } else if (duplicatePolicy === 'reject' && contentSha256 && !requestedSourceId) {
-            const activeDup = findLiveActiveDup(finalSourceId);
+            const activeDup = findLiveActiveDup(liveExistingSource?.id ?? null);
             if (activeDup) {
               const dupSliceCount = liveGlobalSlices.filter((sl) => sl.projectId === ctx.projectId && sl.sourceId === activeDup.id).length;
               throw new DuplicateSourceError(

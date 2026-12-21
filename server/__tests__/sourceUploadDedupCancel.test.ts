@@ -1415,4 +1415,137 @@ describe('source upload dedup, cancellation, and lifecycle routes', () => {
       await new Promise<void>((resolve) => monoServer.close(() => resolve()));
     }
   });
+
+  it('10. Barrier-synchronized real HTTP concurrent duplicate uploads return [200, 409] with single active source and intact winning blob', async () => {
+    const pRace = (await createBlankProject(db, { title: 'Concurrent HTTP Dup Barrier' })).project.id;
+
+    let entered = 0;
+    const seenDraftSourceIds: string[] = [];
+    let release!: () => void;
+    let rejectGate!: (err: Error) => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      rejectGate = reject;
+    });
+    const barrierTimer = setTimeout(() => {
+      rejectGate(new Error(`2-party parse barrier timed out (entered=${entered})`));
+    }, 5_000);
+
+    const barrierParser: ModalityParserAdapter = {
+      id: 'barrier-dup-image-parser',
+      canParse: () => true,
+      async parse(input) {
+        seenDraftSourceIds.push(input.sourceId);
+        entered += 1;
+        if (entered === 2) {
+          clearTimeout(barrierTimer);
+          release();
+        }
+        await gate;
+        return {
+          modality: 'image',
+          mimeType: input.mimeType,
+          summary: 'Concurrent duplicate barrier photo',
+          meta: 'IMAGE · barrier',
+          dateRecorded: '2026-12-21',
+          durationSec: null,
+          waveform: null,
+          parserId: 'barrier-dup-image-parser',
+          providerId: null,
+          modelId: null,
+          anchors: [
+            {
+              id: `${input.sourceId}-anc-01`,
+              anchorKind: 'image_region',
+              pageNo: null,
+              locator: 'Box #1 · Full Frame',
+              startSec: null,
+              endSec: null,
+              bboxJson: { x: 0, y: 0, w: 100, h: 100 },
+              speaker: null,
+              rawText: 'Concurrent duplicate test image.',
+              structuredPayloadJson: null,
+              sortOrder: 0,
+            },
+          ],
+        };
+      },
+    };
+
+    const barrierSlicer = createMultimodalSlicerSkill({ parser: barrierParser });
+    const barrierRegistry: SkillRegistry = {
+      ...defaultSkillRegistry,
+      getSkill(name: string) {
+        if (name === 'multimodal-slicer') return barrierSlicer as never;
+        return defaultSkillRegistry.getSkill(name as never);
+      },
+    } as SkillRegistry;
+
+    const raceApp = makeTestApp({
+      db,
+      blobStorage,
+      modelRouter: makeMockRouter(),
+      skillRegistry: barrierRegistry,
+    });
+    const raceServer = http.createServer(raceApp);
+    await new Promise<void>((resolve) => raceServer.listen(0, '127.0.0.1', () => resolve()));
+    const raceBase = `http://127.0.0.1:${(raceServer.address() as { port: number }).port}`;
+
+    try {
+      const mp = buildMultipartBody({
+        filename: 'concurrent-dup.png',
+        contentType: 'image/png',
+        content: VALID_PNG_1X1,
+        fields: { title: 'Concurrent Barrier Photo' },
+      });
+
+      const sendUpload = () =>
+        fetch(`${raceBase}/api/projects/${pRace}/sources/upload`, {
+          method: 'POST',
+          headers: { 'Content-Type': `multipart/form-data; boundary=${mp.boundary}` },
+          body: new Uint8Array(mp.body),
+        });
+
+      const [resA, resB] = await Promise.all([sendUpload(), sendUpload()]);
+      const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+      assert.deepEqual(statuses, [200, 409]);
+
+      // Confirm both requests reached the barrier with the exact same pre-tx draft SRC-* ID.
+      assert.equal(seenDraftSourceIds.length, 2);
+      assert.equal(seenDraftSourceIds[0], seenDraftSourceIds[1]);
+
+      const winRes = resA.status === 200 ? resA : resB;
+      const loseRes = resA.status === 409 ? resA : resB;
+
+      const winJson = (await winRes.json()) as { source: { id: string; blobKey?: string | null } };
+      const loseJson = (await loseRes.json()) as {
+        code: string;
+        errorCode: string;
+        existingSource: { id: string };
+        existingSourceId: string;
+      };
+
+      assert.equal(loseJson.code, 'DUPLICATE_SOURCE');
+      assert.equal(loseJson.errorCode, 'DUPLICATE_SOURCE');
+      assert.equal(loseJson.existingSource.id, winJson.source.id);
+      assert.equal(loseJson.existingSourceId, winJson.source.id);
+
+      const activeSources = await db
+        .select()
+        .from(schema.sources)
+        .where(eq(schema.sources.projectId, pRace));
+      const nonDeleted = activeSources.filter((s) => s.deletedAt === null);
+      assert.equal(nonDeleted.length, 1);
+      assert.equal(activeSources.length, 1);
+      assert.equal(nonDeleted[0]?.id, winJson.source.id);
+
+      const winBlobKey = nonDeleted[0]?.blobKey;
+      assert.ok(winBlobKey, 'Expected winning source to persist a blobKey');
+      const storedBlob = await blobStorage.readBlobBuffer(pRace, winBlobKey);
+      assert.deepEqual(storedBlob.buffer, VALID_PNG_1X1);
+    } finally {
+      clearTimeout(barrierTimer);
+      await new Promise<void>((resolve) => raceServer.close(() => resolve()));
+    }
+  });
 });
