@@ -176,8 +176,8 @@ export function buildAgentSystemPrompt(
                 ? '- User requested a custom retention rule. Do NOT delete any source; ask which exact source ID to remove.'
                 : '- Call `find_duplicate_sources`; keep earliest in confirmed (`suspected=false`) groups only and never auto-delete `suspected=true` groups.'
               : srcLifecycle.kind === 'delete_source'
-                ? '- Call `delete_source` (soft-delete only; ask to clarify if missing/ambiguous). Never route to `run_curation_scoper`.'
-                : '- Call `restore_source` (pass `sourceId` or `query` if given). Never route to `run_curation_scoper`.',
+                ? '- Call `delete_source` with locked `targetMode` (`id`/`title`); never substitute or route to `run_curation_scoper`.'
+                : '- Call `restore_source` with locked `targetMode` (`id`/`title` or latest). Never route to `run_curation_scoper`.',
           ]
         : isKgBuild
           ? [
@@ -249,9 +249,10 @@ export async function runAutonomousAgentTurn(
   const turnWritePolicy = classifyTurnWritePolicy(prompt, stage, false);
   const srcLifecycle = detectStage01SourceLifecycleIntent(prompt, stage);
   const blockedDeleteGuard = detectStage01BlockedDeleteGuard(prompt, stage);
-  const deleteHint = srcLifecycle?.kind === 'delete_source' ? srcLifecycle.targetHint : null;
-  const deleteById = Boolean(deleteHint && /^SRC-/i.test(deleteHint));
-  const allowSourceDelete = !turnWritePolicy.readOnly && Boolean(deleteHint);
+  const hasDeleteTarget =
+    srcLifecycle?.kind === 'delete_source' &&
+    Boolean(srcLifecycle.targetMode && srcLifecycle.targetValue);
+  const allowSourceDelete = !turnWritePolicy.readOnly && hasDeleteTarget;
   const streamSanitizer = createStreamingSurfaceSanitizer(emitTokenDelta);
   const safeEmitPlan = (steps: string[], skillChain: string[]) =>
     emitStepPlan(steps.map(sanitizeResearcherSurfaceText), skillChain);
@@ -265,10 +266,20 @@ export async function runAutonomousAgentTurn(
     readOnlyTurn: turnWritePolicy.readOnly,
     readOnlyReason: turnWritePolicy.reason,
     allowSourceDelete,
-    sourceWrite: allowSourceDelete
-      ? { tool: 'delete_source', sourceId: deleteById ? deleteHint : null, query: deleteById ? null : deleteHint }
+    sourceWrite: allowSourceDelete && srcLifecycle?.kind === 'delete_source'
+      ? {
+          tool: 'delete_source',
+          targetMode: srcLifecycle.targetMode,
+          sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
+          query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
+        }
       : srcLifecycle?.kind === 'restore_source' && !turnWritePolicy.readOnly
-        ? { tool: 'restore_source', sourceId: srcLifecycle.sourceIdHint ?? null, query: srcLifecycle.targetHint ?? null }
+        ? {
+            tool: 'restore_source',
+            targetMode: srcLifecycle.targetMode,
+            sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
+            query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
+          }
         : null,
     signal,
     callbacks: {
@@ -421,11 +432,10 @@ export async function runAutonomousAgentTurn(
       return buildOutcome([summary, '', ...lines].join('\n'), activeKind, dispatcher.state.executedTools.length + 1);
     }
     if (srcLifecycle?.kind === 'delete_source') {
-      const hint = srcLifecycle.targetHint;
-      const isId = Boolean(hint && /^SRC-/i.test(hint));
       const toolRes = await dispatcher.executeTool('delete_source', {
-        sourceId: isId ? hint : null,
-        query: !isId && hint ? hint : null,
+        targetMode: srcLifecycle.targetMode,
+        sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
+        query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
       });
       const text = toolRes.ok
         ? (typeof toolRes.result.replyText === 'string' ? toolRes.result.replyText : String(toolRes.result.summary ?? ''))
@@ -434,8 +444,9 @@ export async function runAutonomousAgentTurn(
     }
     if (srcLifecycle?.kind === 'restore_source') {
       const toolRes = await dispatcher.executeTool('restore_source', {
-        sourceId: srcLifecycle.sourceIdHint ?? null,
-        query: srcLifecycle.targetHint ?? null,
+        targetMode: srcLifecycle.targetMode,
+        sourceId: srcLifecycle.targetMode === 'id' ? srcLifecycle.targetValue : null,
+        query: srcLifecycle.targetMode === 'title' ? srcLifecycle.targetValue : null,
       });
       const text = toolRes.ok
         ? (typeof toolRes.result.replyText === 'string' ? toolRes.result.replyText : String(toolRes.result.summary ?? ''))
@@ -470,13 +481,17 @@ export async function runAutonomousAgentTurn(
 
   // Deterministic Stage 01 clarifications run before starting MCP bridge or calling the LLM.
   if (blockedDeleteGuard) {
-    const text = blockedDeleteGuard.kind === 'sub_source_delete'
+    const text = blockedDeleteGuard.kind === 'qualified_duplicate_delete'
       ? (isZh
-        ? '当前仅支持整份资料软删除（移至回收站），不支持删除资料内的局部对象（如页、段、行、句、字词、图表、切片或图谱节点/边），未执行任何删除。如需移除整份资料，请指定完整的资料 ID 或标题。'
-        : 'Only whole-source soft deletion (moving an entire source to Trash) is supported. Deleting partial objects (pages, paragraphs, lines, sentences, words, figures, tables, slices, nodes, or edges) is not supported, so no changes were made. Specify an exact source ID or title to soft-delete a whole source.')
-      : (isZh
         ? '自动去重不支持自定义保留或附加限定条件，未执行任何删除。如需自动清理已确认的重复资料（每组保留最早一份），请直接发送「删除重复资料」；如需删除特定某份，请单独指定该资料 ID（如「删除 SRC-02」）。'
-        : 'Automatic duplicate cleanup does not support custom retention rules or extra scope qualifiers, so no changes were made. Send "delete duplicate sources" to keep the earliest confirmed copy per group, or specify a single source ID directly (e.g. "delete SRC-02").');
+        : 'Automatic duplicate cleanup does not support custom retention rules or extra scope qualifiers, so no changes were made. Send "delete duplicate sources" to keep the earliest confirmed copy per group, or specify a single source ID directly (e.g. "delete SRC-02").')
+      : blockedDeleteGuard.kind === 'unmatched_restore'
+        ? (isZh
+          ? '当前仅支持整份资料恢复，不支持局部对象、多个目标或附加限定后缀，未执行任何恢复。请使用标准恢复指令，如「撤销删除」「恢复 SRC-01」「恢复《完整标题》」。'
+          : 'Only whole-source restore is supported. Partial objects, multiple targets, and extra suffixes are not supported, so no changes were made. Use a standard restore command such as "undo delete", "restore source SRC-01", or "restore \"Exact Title\"".')
+        : (isZh
+          ? '当前仅支持整份资料软删除（移至回收站），不支持删除局部对象、多个目标或附加限定后缀，未执行任何删除。请使用标准整份指令，如「删除 SRC-01」「删除《完整标题》」「把《完整标题》这份资料删掉」。'
+          : 'Only whole-source soft deletion (moving an entire source to Trash) is supported. Partial objects, multiple targets, and extra suffixes are not supported, so no changes were made. Use a whole-source command such as "delete source SRC-01" or "delete \"Exact Title\"".');
     return buildOutcome(text, activeKind, 0);
   }
 
@@ -487,7 +502,7 @@ export async function runAutonomousAgentTurn(
     if (result) return result;
   }
 
-  if (srcLifecycle?.kind === 'delete_source' && !srcLifecycle.targetHint && !turnWritePolicy.readOnly) {
+  if (srcLifecycle?.kind === 'delete_source' && (!srcLifecycle.targetMode || !srcLifecycle.targetValue) && !turnWritePolicy.readOnly) {
     signal?.throwIfAborted();
     const activeSources = await db
       .select({ id: schema.sources.id, title: schema.sources.title, filename: schema.sources.filename })
@@ -564,7 +579,7 @@ export async function runAutonomousAgentTurn(
       };
     }
     const isClarifiableEmptyDelete =
-      srcLifecycle?.kind === 'delete_source' && !srcLifecycle.targetHint && Boolean(dispatchRes.replyText.trim());
+      srcLifecycle?.kind === 'delete_source' && (!srcLifecycle.targetMode || !srcLifecycle.targetValue) && Boolean(dispatchRes.replyText.trim());
     if (
       (!turnWritePolicy.readOnly && !isClarifiableEmptyDelete && !dispatcher.hasCommittedWrite() && dispatcher.state.executedSkills.length === 0) ||
       (srcLifecycle?.kind === 'find_duplicates' && dispatcher.state.executedTools.length === 0 && !dispatchRes.replyText.trim())

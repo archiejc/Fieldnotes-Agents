@@ -42,7 +42,12 @@ export interface CreateToolDispatcherParams {
   projectId: string; stage?: StageId; userMsgId?: string | null; readOnlyTurn?: boolean; readOnlyReason?: string | null;
   allowSourceDelete?: boolean;
   // Harness calls (including the CLI bridge) may only act on the user's selected target.
-  sourceWrite?: { tool: 'delete_source' | 'restore_source'; sourceId: string | null; query: string | null } | null;
+  sourceWrite?: {
+    tool: 'delete_source' | 'restore_source';
+    targetMode: 'id' | 'title' | null;
+    sourceId: string | null;
+    query: string | null;
+  } | null;
   signal?: AbortSignal; callbacks?: SkillToolDispatcherCallbacks;
 }
 export interface ToolDispatcherState {
@@ -77,8 +82,8 @@ const RunGroundedSynthesizerArgsSchema = z.object({
   instruction: z.string(), targetSectionIndex: z.number().int().min(0).nullable().optional(),
 });
 const IngestPresetSourceArgsSchema = z.object({ presetId: z.enum(['PRESET-IMG-RELAY', 'PRESET-PDF-SENSOR']), stayOnStage: optBool() });
-const DeleteSourceArgsSchema = z.object({ sourceId: optStr(), query: optStr() });
-const RestoreSourceArgsSchema = z.object({ sourceId: optStr(), query: optStr(), expectedDeletedAt: optStr() });
+const DeleteSourceArgsSchema = z.object({ targetMode: z.enum(['id', 'title']).nullable().optional(), sourceId: optStr(), query: optStr() });
+const RestoreSourceArgsSchema = z.object({ targetMode: z.enum(['id', 'title']).nullable().optional(), sourceId: optStr(), query: optStr(), expectedDeletedAt: optStr() });
 const NavigateStageArgsSchema = z.object({
   stage: z.enum(['sources', 'ontology', 'studio', 'synthesis']),
   graphFilter: z.enum(['all', 'tension_hypothesis', 'confirmed']).nullable().optional(),
@@ -132,9 +137,9 @@ const TOOL_SPECS: ReadonlyArray<ToolSpec> = [
   ['find_duplicate_sources', 'multimodal-slicer', false, false, true, EmptyObjSchema,
     'Stage 01 read-only check for duplicate active sources in the project.'],
   ['delete_source', 'multimodal-slicer', true, true, false, DeleteSourceArgsSchema,
-    'Soft-delete one active Stage 01 source (recoverable with undo chip). Pass exact sourceId or unique title/filename query.'],
+    'Soft-delete one active source by exact sourceId ("id") or exact title ("title").'],
   ['restore_source', 'multimodal-slicer', true, false, true, RestoreSourceArgsSchema,
-    'Restore a soft-deleted Stage 01 source by sourceId, or the most recently deleted source if omitted.'],
+    'Restore a soft-deleted source by exact sourceId ("id"), exact title ("title"), or latest.'],
   ['navigate_stage', 'workspace-projector', true, false, true, NavigateStageArgsSchema,
     'Navigate frontend display stage ("sources", "ontology", "studio", or "synthesis") and optionally filter the Stage 03 Graph canvas ("all", "tension_hypothesis", "confirmed").'],
 ];
@@ -238,7 +243,18 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
     if ((toolName === 'delete_source' || toolName === 'restore_source') && params.sourceWrite !== undefined) {
       const target = params.sourceWrite;
       const value = (arg: unknown) => typeof arg === 'string' ? arg.trim() || null : null;
-      if (!target || target.tool !== toolName || value(rawArgs?.sourceId) !== target.sourceId || value(rawArgs?.query) !== target.query) {
+      const rawMode = rawArgs?.targetMode;
+      const targetMatches = (() => {
+        if (!target || target.tool !== toolName) return false;
+        if (target.targetMode === 'id') {
+          return value(rawArgs?.sourceId) === target.sourceId && !value(rawArgs?.query) && (rawMode == null || rawMode === 'id');
+        }
+        if (target.targetMode === 'title') {
+          return value(rawArgs?.query) === target.query && !value(rawArgs?.sourceId) && (rawMode == null || rawMode === 'title');
+        }
+        return !value(rawArgs?.sourceId) && !value(rawArgs?.query) && rawMode == null;
+      })();
+      if (!targetMatches) {
         const error = 'This source action does not match the requested operation or target.';
         state.executedTools.push({ toolName, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
         return Promise.resolve({ ok: false, result: { blocked: true, error }, error });
@@ -481,15 +497,16 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       const args = DeleteSourceArgsSchema.parse(raw);
       const reqId = args.sourceId?.trim() || '';
       const reqQuery = args.query?.trim() || '';
-      if (!reqId && !reqQuery) {
-        const error = 'Specify sourceId or title.';
+      const mode = args.targetMode ?? (reqId ? 'id' : reqQuery ? 'title' : null);
+      if (!mode || (mode === 'id' && !reqId) || (mode === 'title' && !reqQuery)) {
+        const error = 'Specify sourceId or exact title.';
         state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
         return { ok: false, result: { ok: false, ambiguous: true, error }, error };
       }
       const ws = await hydrateEnrichedWorkspace(db, projectId);
       const active = ws.sources;
       let target: (typeof active)[number] | null = null;
-      if (reqId) {
+      if (mode === 'id') {
         target = active.find((s) => s.id === reqId) ?? active.find((s) => s.id.toLowerCase() === reqId.toLowerCase()) ?? null;
         if (!target) {
           const error = `Active source "${reqId}" was not found.`;
@@ -498,18 +515,15 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
         }
       } else {
         const ql = reqQuery.toLowerCase();
-        const stemOf = (fn: string) => fn.replace(/\.[^./\\]+$/, '').toLowerCase();
-        const exactId = active.filter((s) => s.id.toLowerCase() === ql);
-        const exactName = exactId.length ? exactId : active.filter((s) => s.title.toLowerCase() === ql || s.filename.toLowerCase() === ql || stemOf(s.filename) === ql);
-        const matches = exactName.length ? exactName : active.filter((s) => s.title.toLowerCase().includes(ql) || s.filename.toLowerCase().includes(ql));
+        const matches = active.filter((s) => s.title.trim().toLowerCase() === ql);
         if (matches.length === 0) {
-          const error = `No active source matched "${reqQuery}".`;
+          const error = `No active source had exact title "${reqQuery}".`;
           state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
           return { ok: false, result: { ok: false, notFound: true, error }, error };
         }
         if (matches.length > 1) {
           const candidates = matches.map((m) => ({ id: m.id, title: m.title, filename: m.filename }));
-          const error = `Query "${reqQuery}" matched ${matches.length} active sources. Specify an exact sourceId or full title.`;
+          const error = `Title "${reqQuery}" matched ${matches.length} active sources. Specify an exact sourceId.`;
           state.executedTools.push({ toolName: def.name, skillName: def.skillName, mutatesWorkspace: false, ok: false, summary: error, error });
           return { ok: false, result: { ok: false, ambiguous: true, candidates, error }, error };
         }
@@ -543,18 +557,20 @@ export function createSkillToolDispatcher(params: CreateToolDispatcherParams) {
       const chipDeletedAt = sepIdx >= 0 ? rawId.slice(sepIdx + 2).trim() || null : null;
       const expectedDeletedAt = args.expectedDeletedAt?.trim() || chipDeletedAt || null;
       const reqQuery = args.query?.trim() || null;
+      const mode = args.targetMode ?? (actualSourceId ? 'id' : reqQuery ? 'title' : null);
       callbacks?.onStepProgress?.(
-        actualSourceId
+        mode === 'id' && actualSourceId
           ? `Restoring source "${actualSourceId}" from trash…`
-          : reqQuery
-            ? `Restoring source matching "${reqQuery}" from trash…`
+          : mode === 'title' && reqQuery
+            ? `Restoring source titled "${reqQuery}" from trash…`
             : 'Restoring most recently deleted source from trash…',
         def.skillName,
       );
       let res;
       try {
-        res = await restoreSourceInDb(db, projectId, actualSourceId, {
-          query: reqQuery,
+        res = await restoreSourceInDb(db, projectId, mode === 'id' ? actualSourceId : null, {
+          query: mode === 'title' ? reqQuery : null,
+          targetMode: mode,
           expectedDeletedAt,
         });
       } catch (err) {

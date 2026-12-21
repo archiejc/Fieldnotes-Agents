@@ -814,12 +814,19 @@ describe('Pack A: sourceSoftDeleteLifecycle', () => {
     assert.equal(restored1.sourceId, 'SC-1');
     assert.deepEqual((await listTrashedSourcesInDb(db, pid)).map((s) => s.id), ['SC-2']);
 
-    // Exact title tier beats substring tier: "访谈" restores SC-1 even with SC-3 trashed
+    // Substring/filename query "interv" MUST NOT fuzzy-match under Plan A exact-title-only rules
     await softDeleteSourceInDb(db, pid, 'SC-1');
     await softDeleteSourceInDb(db, pid, 'SC-3');
-    // Ambiguous substring query "interv" matches both SC-1 (interview.md) and SC-3 (interview-2.md) -> throws SourceRestoreAmbiguousError
     await assert.rejects(
-      () => restoreSourceInDb(db, pid, null, { query: 'interv' }),
+      () => restoreSourceInDb(db, pid, null, { query: 'interv', targetMode: 'title' }),
+      (err: unknown) => err instanceof SourceNotFoundError,
+    );
+
+    // Exact duplicate full title across 2 trashed sources throws SourceRestoreAmbiguousError
+    await seedSourceWithSlice(db, { projectId: pid, sourceId: 'SC-4', title: '访谈', filename: 'interview-dup.md', sliceId: 'SC-SL4', text: 'interview dup' });
+    await softDeleteSourceInDb(db, pid, 'SC-4');
+    await assert.rejects(
+      () => restoreSourceInDb(db, pid, null, { query: '访谈', targetMode: 'title' }),
       (err: unknown) => err instanceof SourceRestoreAmbiguousError && err.candidates.length === 2,
     );
 

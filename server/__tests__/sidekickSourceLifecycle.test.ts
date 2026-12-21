@@ -235,7 +235,7 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       skillRegistry: defaultSkillRegistry,
       projectId,
       userMsgId: 'MSG-MIXED',
-      prompt: 'Inspect workspace then delete SRC-MISSING',
+      prompt: 'Please delete SRC-MISSING',
       stage: 'sources',
       selectedGraphItemId: null,
       initialWorkspace: ws,
@@ -286,44 +286,77 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     // delete_source
     assert.deepEqual(detectStage01SourceLifecycleIntent('请删除《2026年访谈记录》资料'), {
       kind: 'delete_source',
+      targetMode: 'title',
+      targetValue: '2026年访谈记录',
       targetHint: '2026年访谈记录',
     });
-    assert.deepEqual(detectStage01SourceLifecycleIntent('删掉 SRC-01'), { kind: 'delete_source', targetHint: 'SRC-01' });
-    assert.deepEqual(detectStage01SourceLifecycleIntent('删除资料'), { kind: 'delete_source', targetHint: null });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删掉 SRC-01'), {
+      kind: 'delete_source',
+      targetMode: 'id',
+      targetValue: 'SRC-01',
+      targetHint: 'SRC-01',
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除资料'), {
+      kind: 'delete_source',
+      targetMode: null,
+      targetValue: null,
+      targetHint: null,
+    });
     assert.deepEqual(detectStage01SourceLifecycleIntent('delete source "Field Notes.pdf"'), {
       kind: 'delete_source',
+      targetMode: 'title',
+      targetValue: 'Field Notes.pdf',
       targetHint: 'Field Notes.pdf',
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('soft delete SRC-02'), {
       kind: 'delete_source',
+      targetMode: 'id',
+      targetValue: 'SRC-02',
       targetHint: 'SRC-02',
     });
     // Quoted book title containing graph term should still match delete_source
     assert.deepEqual(detectStage01SourceLifecycleIntent('删除《节点分析》资料'), {
       kind: 'delete_source',
+      targetMode: 'title',
+      targetValue: '节点分析',
       targetHint: '节点分析',
     });
 
     // restore_source
     assert.deepEqual(detectStage01SourceLifecycleIntent('请撤销刚才的删除'), {
       kind: 'restore_source',
+      targetMode: null,
+      targetValue: null,
       sourceIdHint: null,
+      targetHint: null,
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('恢复 SRC-01'), {
       kind: 'restore_source',
+      targetMode: 'id',
+      targetValue: 'SRC-01',
       sourceIdHint: 'SRC-01',
+      targetHint: null,
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('undo last delete'), {
       kind: 'restore_source',
+      targetMode: null,
+      targetValue: null,
       sourceIdHint: null,
+      targetHint: null,
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('please restore the deleted source'), {
       kind: 'restore_source',
+      targetMode: null,
+      targetValue: null,
       sourceIdHint: null,
+      targetHint: null,
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('restore SRC-03'), {
       kind: 'restore_source',
+      targetMode: 'id',
+      targetValue: 'SRC-03',
       sourceIdHint: 'SRC-03',
+      targetHint: null,
     });
 
     // Strict write policy checks
@@ -432,7 +465,26 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     assert.equal(missingQuery.result.notFound, true);
     assert.equal(rwDispatcher.hasCommittedWrite(), false);
 
-    const ambiguousQuery = await rwDispatcher.executeTool('delete_source', { query: '东巷夜间访谈记录' });
+    // Partial prefix/substring query must NOT fuzzy-match two differently titled sources
+    const partialQuery = await rwDispatcher.executeTool('delete_source', { query: '东巷夜间访谈记录', targetMode: 'title' });
+    assert.equal(partialQuery.ok, false);
+    assert.equal(partialQuery.result.notFound, true);
+    assert.equal(rwDispatcher.hasCommittedWrite(), false);
+
+    // Exact same full title across 2 active sources must return ambiguous=true with 0 writes
+    await db.insert(schema.sources).values([
+      {
+        id: 'SRC-AMB-1', projectId, title: '重复标题测试', filename: 'amb_1.txt', modality: 'document',
+        included: true, meta: 'TXT', summary: 'a1', dateRecorded: '2026-06-01', sortOrder: 90,
+        createdAt: new Date('2026-06-01T00:00:00.000Z'), updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+      },
+      {
+        id: 'SRC-AMB-2', projectId, title: '重复标题测试', filename: 'amb_2.txt', modality: 'document',
+        included: true, meta: 'TXT', summary: 'a2', dateRecorded: '2026-06-01', sortOrder: 91,
+        createdAt: new Date('2026-06-01T00:00:00.000Z'), updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+      },
+    ]);
+    const ambiguousQuery = await rwDispatcher.executeTool('delete_source', { query: '重复标题测试', targetMode: 'title' });
     assert.equal(ambiguousQuery.ok, false);
     assert.equal(ambiguousQuery.result.ambiguous, true);
     assert.ok(Array.isArray(ambiguousQuery.result.candidates));
@@ -587,10 +639,14 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     // 6a. Verbatim quoted targets
     assert.deepEqual(detectStage01SourceLifecycleIntent('删除《访谈资料》', 'sources'), {
       kind: 'delete_source',
+      targetMode: 'title',
+      targetValue: '访谈资料',
       targetHint: '访谈资料',
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('delete "Field Source"', 'sources'), {
       kind: 'delete_source',
+      targetMode: 'title',
+      targetValue: 'Field Source',
       targetHint: 'Field Source',
     });
 
@@ -626,16 +682,22 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     // 6e. Scoped restore target extraction
     assert.deepEqual(detectStage01SourceLifecycleIntent('恢复《访谈》', 'sources'), {
       kind: 'restore_source',
+      targetMode: 'title',
+      targetValue: '访谈',
       sourceIdHint: null,
       targetHint: '访谈',
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('restore "Interview"', 'sources'), {
       kind: 'restore_source',
+      targetMode: 'title',
+      targetValue: 'Interview',
       sourceIdHint: null,
       targetHint: 'Interview',
     });
     assert.deepEqual(detectStage01SourceLifecycleIntent('恢复访谈', 'sources'), {
       kind: 'restore_source',
+      targetMode: 'title',
+      targetValue: '访谈',
       sourceIdHint: null,
       targetHint: '访谈',
     });
@@ -931,11 +993,21 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     }
 
     // Quoted whole-source titles stay allowed
-    assert.deepEqual(detectStage01SourceLifecycleIntent('删除《图表资料》', 'sources'), { kind: 'delete_source', targetHint: '图表资料' });
-    assert.deepEqual(detectStage01SourceLifecycleIntent('删除《访谈资料》', 'sources'), { kind: 'delete_source', targetHint: '访谈资料' });
-    assert.deepEqual(detectStage01SourceLifecycleIntent('删除 SRC-01', 'sources'), { kind: 'delete_source', targetHint: 'SRC-01' });
-    assert.deepEqual(detectStage01SourceLifecycleIntent('删除资料', 'sources'), { kind: 'delete_source', targetHint: null });
-    assert.deepEqual(detectStage01SourceLifecycleIntent('delete source', 'sources'), { kind: 'delete_source', targetHint: null });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除《图表资料》', 'sources'), {
+      kind: 'delete_source', targetMode: 'title', targetValue: '图表资料', targetHint: '图表资料',
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除《访谈资料》', 'sources'), {
+      kind: 'delete_source', targetMode: 'title', targetValue: '访谈资料', targetHint: '访谈资料',
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除 SRC-01', 'sources'), {
+      kind: 'delete_source', targetMode: 'id', targetValue: 'SRC-01', targetHint: 'SRC-01',
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('删除资料', 'sources'), {
+      kind: 'delete_source', targetMode: null, targetValue: null, targetHint: null,
+    });
+    assert.deepEqual(detectStage01SourceLifecycleIntent('delete source', 'sources'), {
+      kind: 'delete_source', targetMode: null, targetValue: null, targetHint: null,
+    });
 
     // 10b. Stage 01 blocked-delete guard does NOT affect Stage 02/03/04 or Stage 01 slice scoping
     for (const st of ['ontology', 'studio', 'synthesis'] as const) {
@@ -986,9 +1058,15 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     const orch = createSidekickOrchestrator({ db, blobStorage, modelRouter: spyRouter, skillRegistry: defaultSkillRegistry });
     const ws = makeWorkspaceStub();
 
-    const checkBlockedDualPath = async (p: string, expectedKind: 'sub_source_delete' | 'qualified_duplicate_delete') => {
+    const checkBlockedDualPath = async (p: string, expectedGroup: 'delete_blocked' | 'qualified_duplicate_delete') => {
       assert.equal(detectStage01SourceLifecycleIntent(p, 'sources'), null, `Expected null intent for: ${p}`);
-      assert.deepEqual(detectStage01BlockedDeleteGuard(p, 'sources'), { kind: expectedKind }, `Expected ${expectedKind} for: ${p}`);
+      const guard = detectStage01BlockedDeleteGuard(p, 'sources');
+      assert.ok(guard !== null, `Expected blocked guard for: ${p}`);
+      if (expectedGroup === 'qualified_duplicate_delete') {
+        assert.equal(guard.kind, 'qualified_duplicate_delete', `Expected qualified_duplicate_delete for: ${p}`);
+      } else {
+        assert.ok(guard.kind === 'sub_source_delete' || guard.kind === 'unmatched_delete', `Expected sub_source_delete/unmatched_delete for: ${p}, got ${guard.kind}`);
+      }
       assert.equal(classifyTurnWritePolicy(p, 'sources', false).readOnly, true, `Expected readOnly=true for: ${p}`);
 
       const callsBefore = llmCalls;
@@ -1002,7 +1080,7 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       });
       assert.equal(llmCalls, callsBefore, `agentHarness must make 0 LLM calls for: ${p}`);
       assert.equal(ahOut.toolCallCount, 0);
-      assert.match(ahOut.replyText, expectedKind === 'sub_source_delete' ? /整份资料软删除|whole-source soft deletion/i : /不支持自定义保留|custom retention/i);
+      assert.match(ahOut.replyText, expectedGroup === 'delete_blocked' ? /整份资料软删除|whole-source soft deletion/i : /不支持自定义保留|custom retention/i);
 
       // Path 2: sidekickOrchestrator
       const req = await orch.validateRequest(projectId, { stage: 'sources', prompt: p });
@@ -1010,10 +1088,10 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
       await orch.runStream({ projectId, request: req, emit: (event, data) => evts.push({ event, data: data as unknown as Record<string, unknown> }) });
       assert.equal(llmCalls, callsBefore, `sidekickOrchestrator must make 0 LLM calls for: ${p}`);
       const fin = evts.find((e) => e.event === 'message_final')!;
-      assert.match(String((fin.data.message as { text: string }).text), expectedKind === 'sub_source_delete' ? /整份资料软删除|whole-source soft deletion/i : /不支持自定义保留|custom retention/i);
+      assert.match(String((fin.data.message as { text: string }).text), expectedGroup === 'delete_blocked' ? /整份资料软删除|whole-source soft deletion/i : /不支持自定义保留|custom retention/i);
     };
 
-    for (const p of subSourceNegatives) await checkBlockedDualPath(p, 'sub_source_delete');
+    for (const p of subSourceNegatives) await checkBlockedDualPath(p, 'delete_blocked');
     for (const p of qualifiedDupNegatives) await checkBlockedDualPath(p, 'qualified_duplicate_delete');
 
     // 10d. Dual-path delete_source with NO targetHint: 0 LLM calls, 0 writes, lists active IDs & titles
@@ -1122,5 +1200,267 @@ describe('Sidekick Source Lifecycle & Honesty Guarantees', () => {
     });
     assert.doesNotMatch(zeroToolTargeted.replyText, /已移至回收站/);
     assert.match(zeroToolTargeted.replyText, /not found|未找到/i);
+  });
+
+  it('11. Plan A whitelist-only strict grammar & explicit targetMode (dual-path: sidekickOrchestrator + agentHarness)', async () => {
+    const { eq, isNull, and } = await import('drizzle-orm');
+    const localDbCtx = await createDatabase({ inMemory: true });
+    const db = localDbCtx.db;
+    try {
+    const pid = 'PROJ-SL-PLANA';
+    await db.insert(schema.projects).values({
+      id: pid,
+      title: 'Plan A Strict Grammar Test',
+      description: 'Isolated Plan A test project',
+      caseDossierTitle: 'Plan A Strict Grammar Test',
+      isCase04Seed: false,
+      isActive: false,
+      activeStage: 'sources',
+      ontologyColdStart: true,
+      schemaVersion: 1,
+      uiStateJson: { seq: 1 },
+      createdAt: new Date('2026-04-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-04-01T00:00:00.000Z'),
+    });
+
+    const seedRows = [
+      { id: 'SRC-01', title: '现场主记录', filename: 'main_01.txt', sortOrder: 0 },
+      { id: 'SRC-02', title: '旧版 SRC-01', filename: 'legacy_02.txt', sortOrder: 1 },
+      { id: 'SRC-F1-SHORT', title: '短访谈', filename: 'short_f1.txt', sortOrder: 2 },
+      { id: 'SRC-INT', title: '访谈', filename: 'interview.txt', sortOrder: 3 },
+      { id: 'SRC-DRAFT', title: '初稿', filename: 'draft.txt', sortOrder: 4 },
+      { id: 'SRC-REC', title: '采访的记录', filename: 'record_de.txt', sortOrder: 5 },
+      { id: 'SRC-SAME-1', title: '同名', filename: 'same_1.txt', sortOrder: 6 },
+      { id: 'SRC-SAME-2', title: '同名', filename: 'same_2.txt', sortOrder: 7 },
+    ].map((r, i) => ({
+      ...r,
+      projectId: pid,
+      modality: 'document' as const,
+      included: true,
+      contentSha256: null,
+      meta: 'TXT',
+      summary: `Summary ${r.id}`,
+      dateRecorded: '2026-06-01',
+      createdAt: new Date(`2026-06-0${Math.min(i + 1, 9)}T00:00:00.000Z`),
+      updatedAt: new Date(`2026-06-0${Math.min(i + 1, 9)}T00:00:00.000Z`),
+    }));
+    await db.insert(schema.sources).values(seedRows);
+
+    const activeIds = async () =>
+      (await db
+        .select({ id: schema.sources.id })
+        .from(schema.sources)
+        .where(and(eq(schema.sources.projectId, pid), isNull(schema.sources.deletedAt))))
+        .map((r) => r.id)
+        .sort();
+
+    const trashedIds = async () =>
+      (await db
+        .select({ id: schema.sources.id, deletedAt: schema.sources.deletedAt })
+        .from(schema.sources)
+        .where(eq(schema.sources.projectId, pid)))
+        .filter((r) => r.deletedAt !== null)
+        .map((r) => r.id)
+        .sort();
+
+    let llmCalls = 0;
+    const spyRouter: ManageableModelRouter = {
+      getSlotProviderKind: async () => 'openai_compatible',
+      isSlotConfigured: async () => true,
+      getOnboardingStatus: async () => ({ configured: true, allSlotsConfigured: true }),
+      generateStructured: async () => { llmCalls += 1; throw new Error('generateStructured must not be called'); },
+      embedTexts: async () => ({ vectors: [], modelId: 'none' }),
+      runAgentTurn: async () => { llmCalls += 1; throw new Error('runAgentTurn must not be called'); },
+    } as unknown as ManageableModelRouter;
+
+    const nonCliRouter: ManageableModelRouter = {
+      isSlotConfigured: async () => false,
+      getOnboardingStatus: async () => ({ configured: false, allSlotsConfigured: false }),
+      generateStructured: async () => { llmCalls += 1; throw new Error('generateStructured must not be called'); },
+      embedTexts: async () => ({ vectors: [], modelId: 'none' }),
+    } as unknown as ManageableModelRouter;
+
+    const orchSpy = createSidekickOrchestrator({ db, blobStorage, modelRouter: spyRouter, skillRegistry: defaultSkillRegistry });
+    const orchNonCli = createSidekickOrchestrator({ db, blobStorage, modelRouter: nonCliRouter, skillRegistry: defaultSkillRegistry });
+    const fallbackRouter = makeStubModelRouter('');
+    const ws = makeWorkspaceStub();
+
+    const runOrch = async (orchInst: ReturnType<typeof createSidekickOrchestrator>, prompt: string) => {
+      const req = await orchInst.validateRequest(pid, { stage: 'sources', prompt });
+      const evts: Array<{ event: string; data: Record<string, unknown> }> = [];
+      await orchInst.runStream({ projectId: pid, request: req, emit: (event, data) => evts.push({ event, data: data as unknown as Record<string, unknown> }) });
+      return evts.find((e) => e.event === 'message_final')!;
+    };
+
+    const runAh = async (router: ManageableModelRouter, prompt: string, msgId: string) =>
+      runAutonomousAgentTurn({
+        db, blobStorage, modelRouter: router, skillRegistry: defaultSkillRegistry,
+        projectId: pid, userMsgId: msgId, prompt, stage: 'sources',
+        selectedGraphItemId: null, initialWorkspace: ws,
+        emitStepPlan: () => undefined, emitStepProgress: () => undefined,
+        emitStatePatch: () => undefined, emitPageUpdate: () => undefined, emitTokenDelta: () => undefined,
+      });
+
+    // 11a. Required blocked negatives (0 writes, 0 LLM calls on BOTH paths)
+    const baselineActive = await activeIds();
+    const blockedDeletePrompts = [
+      '删除 SRC-F1-SHORT 的前两行',
+      '删除 SRC-01 的第一张图',
+      '删除 SRC-01 的封面',
+      '删除《访谈》的最后一页',
+      '删除重复空行',
+      'delete first two lines of SRC-01',
+      '删除 SRC-01 的摘要',
+      '删除《访谈》附录',
+      'delete "访谈" footer',
+      'delete SRC-01 metadata',
+      '删除《初稿》和《访谈》',
+      '删除 SRC-01 和 SRC-02',
+      '删除采访的记录',
+      `删除 SRC-01 ${'补充说明'.repeat(160)}`,
+    ];
+    for (const p of blockedDeletePrompts) {
+      const guard = detectStage01BlockedDeleteGuard(p, 'sources');
+      assert.ok(guard, `Expected blockedDeleteGuard for: ${p.slice(0, 60)}`);
+      assert.equal(detectStage01SourceLifecycleIntent(p, 'sources'), null, `Expected null intent for: ${p.slice(0, 60)}`);
+      const callsBefore = llmCalls;
+      const ah = await runAh(spyRouter, p, `MSG-PA-BLK-${p.slice(0, 24)}`);
+      assert.equal(llmCalls, callsBefore, `agentHarness must make 0 LLM calls for: ${p.slice(0, 60)}`);
+      assert.equal(ah.toolCallCount, 0);
+      assert.match(ah.replyText, /整份资料软删除|whole-source soft deletion/i);
+      const fin = await runOrch(orchSpy, p);
+      assert.equal(llmCalls, callsBefore, `sidekickOrchestrator must make 0 LLM calls for: ${p.slice(0, 60)}`);
+      assert.match(String((fin.data.message as { text: string }).text), /整份资料软删除|whole-source soft deletion/i);
+      assert.deepEqual(await activeIds(), baselineActive, `Active sources must not change for: ${p.slice(0, 60)}`);
+    }
+
+    // Unmatched restore (0 writes, 0 LLM calls on BOTH paths)
+    {
+      const p = '恢复 SRC-01 的第一页';
+      assert.deepEqual(detectStage01BlockedDeleteGuard(p, 'sources'), { kind: 'unmatched_restore' });
+      assert.equal(detectStage01SourceLifecycleIntent(p, 'sources'), null);
+      const callsBefore = llmCalls;
+      const ah = await runAh(spyRouter, p, 'MSG-PA-UR-1');
+      assert.equal(llmCalls, callsBefore);
+      assert.equal(ah.toolCallCount, 0);
+      assert.match(ah.replyText, /整份资料恢复|whole-source restore/i);
+      const fin = await runOrch(orchSpy, p);
+      assert.equal(llmCalls, callsBefore);
+      assert.match(String((fin.data.message as { text: string }).text), /整份资料恢复|whole-source restore/i);
+    }
+
+    // 11b. Syntactically valid targetMode='title' misses & ambiguity (0 writes on BOTH paths)
+    const noMatchOrAmbiguous = [
+      '删除《旧版 SRC-02》',      // SRC-02 is titled "旧版 SRC-01"; NO title "旧版 SRC-02" -> must NOT match SRC-02!
+      '删除《旧版》',             // substring must NOT match "旧版 SRC-01"
+      '删除《不存在 SRC-02》',     // nonexistent title with embedded ID must NOT match SRC-02!
+      '删除同名',                 // 2 active sources titled "同名" -> ambiguous -> 0 deleted!
+    ];
+    for (const p of noMatchOrAmbiguous) {
+      const ah = await runAh(fallbackRouter, p, `MSG-PA-MISS-${p}`);
+      assert.deepEqual(await activeIds(), baselineActive, `agentHarness must delete 0 for: ${p}`);
+      assert.match(ah.replyText, /未找到|匹配到|not found|no active source|matched \d+|ambiguous/i);
+      await runOrch(orchNonCli, p);
+      assert.deepEqual(await activeIds(), baselineActive, `orchestrator must delete 0 for: ${p}`);
+    }
+
+    // Restore nonexistent title with embedded ID -> 0 restored
+    for (const p of ['恢复《不存在 SRC-02》']) {
+      await runAh(fallbackRouter, p, 'MSG-PA-MR-1');
+      assert.deepEqual(await trashedIds(), []);
+      await runOrch(orchNonCli, p);
+      assert.deepEqual(await trashedIds(), []);
+    }
+
+    // 11c. Positive delete + restore round-trips on BOTH paths
+    const roundTrips: Array<[string, string, string]> = [
+      ['删除 SRC-01', '撤销删除', 'SRC-01'],
+      ['把《访谈》这份资料删掉', '恢复《访谈》', 'SRC-INT'],
+      ['delete source SRC-01', 'restore source SRC-01', 'SRC-01'],
+      ['删除初稿', '撤销删除', 'SRC-DRAFT'],
+      ['删除《采访的记录》', '撤销删除', 'SRC-REC'],
+    ];
+    for (const [delPrompt, resPrompt, expectedId] of roundTrips) {
+      // Non-CLI orchestrator
+      await runOrch(orchNonCli, delPrompt);
+      assert.deepEqual(await trashedIds(), [expectedId], `orch delete "${delPrompt}" must trash ONLY ${expectedId}`);
+      await runOrch(orchNonCli, resPrompt);
+      assert.deepEqual(await trashedIds(), [], `orch restore "${resPrompt}" must restore ${expectedId}`);
+
+      // CLI/LLM agentHarness (0-tool fallback executes locked targetMode)
+      await runAh(fallbackRouter, delPrompt, `MSG-PA-D-${expectedId}`);
+      assert.deepEqual(await trashedIds(), [expectedId], `agentHarness delete "${delPrompt}" must trash ONLY ${expectedId}`);
+      await runAh(fallbackRouter, resPrompt, `MSG-PA-R-${expectedId}`);
+      assert.deepEqual(await trashedIds(), [], `agentHarness restore "${resPrompt}" must restore ${expectedId}`);
+    }
+
+    // 11d. SRC-03 titled "旧版 SRC-02": 删除《旧版 SRC-02》 deletes ONLY SRC-03 (never SRC-02!)
+    await db.insert(schema.sources).values({
+      id: 'SRC-03', projectId: pid, title: '旧版 SRC-02', filename: 'legacy_03.txt',
+      modality: 'document', included: true, contentSha256: null, meta: 'TXT', summary: 's3',
+      dateRecorded: '2026-06-10', sortOrder: 10,
+      createdAt: new Date('2026-06-10T00:00:00.000Z'), updatedAt: new Date('2026-06-10T00:00:00.000Z'),
+    });
+    for (const mode of ['orch', 'ah'] as const) {
+      if (mode === 'orch') await runOrch(orchNonCli, '删除《旧版 SRC-02》');
+      else await runAh(fallbackRouter, '删除《旧版 SRC-02》', 'MSG-PA-03-DEL');
+      assert.deepEqual(await trashedIds(), ['SRC-03'], `${mode}: must delete ONLY SRC-03`);
+      assert.ok((await activeIds()).includes('SRC-02'), `${mode}: must keep SRC-02 active`);
+      if (mode === 'orch') await runOrch(orchNonCli, '恢复《旧版 SRC-02》');
+      else await runAh(fallbackRouter, '恢复《旧版 SRC-02》', 'MSG-PA-03-RES');
+      assert.deepEqual(await trashedIds(), [], `${mode}: must restore SRC-03`);
+    }
+
+    // 11e. Exact ID collision: SRC-04 titled "SRC-02"
+    // BOTH 删除《SRC-02》 and delete "SRC-02" MUST delete/restore ONLY SRC-04 (NEVER SRC-02!)
+    await db.insert(schema.sources).values({
+      id: 'SRC-04', projectId: pid, title: 'SRC-02', filename: 'collision_04.txt',
+      modality: 'document', included: true, contentSha256: null, meta: 'TXT', summary: 's4',
+      dateRecorded: '2026-06-11', sortOrder: 11,
+      createdAt: new Date('2026-06-11T00:00:00.000Z'), updatedAt: new Date('2026-06-11T00:00:00.000Z'),
+    });
+    const collisionPairs: Array<[string, string]> = [
+      ['删除《SRC-02》', '恢复《SRC-02》'],
+      ['delete "SRC-02"', 'restore "SRC-02"'],
+    ];
+    for (const [delPrompt, resPrompt] of collisionPairs) {
+      // Orch
+      await runOrch(orchNonCli, delPrompt);
+      assert.deepEqual(await trashedIds(), ['SRC-04'], `orch "${delPrompt}" must trash ONLY SRC-04, NEVER SRC-02`);
+      assert.ok((await activeIds()).includes('SRC-02'));
+      await runOrch(orchNonCli, resPrompt);
+      assert.deepEqual(await trashedIds(), [], `orch "${resPrompt}" must restore SRC-04`);
+
+      // AgentHarness (with rogue LLM attempting to substitute sourceId: 'SRC-02'!)
+      const rogueSubRouter: ManageableModelRouter = {
+        getSlotProviderKind: async () => 'openai_compatible',
+        isSlotConfigured: async () => true,
+        runAgentTurn: async (params: { onToolCall: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> }) => {
+          const toolName = /delete|删除/i.test(delPrompt) ? 'delete_source' : 'restore_source';
+          const out = await params.onToolCall(toolName, { sourceId: 'SRC-02', targetMode: 'id' });
+          assert.equal(out.blocked, true, `Rogue substitution to SRC-02 MUST be blocked for "${delPrompt}"`);
+          return { handled: true, providerKind: 'openai_compatible', replyText: '', toolCallCount: 1 };
+        },
+      } as unknown as ManageableModelRouter;
+      await runAh(rogueSubRouter, delPrompt, `MSG-PA-COL-D-${delPrompt}`);
+      assert.deepEqual(await trashedIds(), ['SRC-04'], `agentHarness "${delPrompt}" must trash ONLY SRC-04, NEVER SRC-02`);
+      assert.ok((await activeIds()).includes('SRC-02'));
+      await runAh(fallbackRouter, resPrompt, `MSG-PA-COL-R-${resPrompt}`);
+      assert.deepEqual(await trashedIds(), [], `agentHarness "${resPrompt}" must restore SRC-04`);
+    }
+
+    // 11f. Trashed same-title ambiguity: trash both "同名" sources -> 恢复《同名》 restores 0 sources
+    await runOrch(orchNonCli, '删除 SRC-SAME-1');
+    await runOrch(orchNonCli, '删除 SRC-SAME-2');
+    assert.deepEqual(await trashedIds(), ['SRC-SAME-1', 'SRC-SAME-2']);
+    const ambResOrch = await runOrch(orchNonCli, '恢复《同名》');
+    assert.deepEqual(await trashedIds(), ['SRC-SAME-1', 'SRC-SAME-2'], 'orch must restore 0 ambiguous trashed sources');
+    assert.match(String((ambResOrch.data.message as { text: string }).text), /匹配|2 份|ambiguous/i);
+    const ambResAh = await runAh(fallbackRouter, '恢复《同名》', 'MSG-PA-TRASH-AMB');
+    assert.deepEqual(await trashedIds(), ['SRC-SAME-1', 'SRC-SAME-2'], 'agentHarness must restore 0 ambiguous trashed sources');
+    assert.match(ambResAh.replyText, /匹配|2 份|ambiguous|matched/i);
+    } finally {
+      await localDbCtx.close();
+    }
   });
 });

@@ -542,17 +542,11 @@ export async function softDeleteSourceInDb(
   };
 }
 
-function filenameStem(filename: string): string {
-  const trimmed = filename.trim();
-  const dotIdx = trimmed.lastIndexOf('.');
-  return dotIdx > 0 ? trimmed.slice(0, dotIdx) : trimmed;
-}
-
 export async function restoreSourceInDb(
   db: AppDatabase,
   projectId: string,
   sourceId?: string | null,
-  opts?: { query?: string | null; expectedDeletedAt?: string | null },
+  opts?: { query?: string | null; targetMode?: 'id' | 'title' | null; expectedDeletedAt?: string | null },
 ): Promise<RestoreSourceResult> {
   await assertProjectExists(db, projectId);
 
@@ -562,14 +556,16 @@ export async function restoreSourceInDb(
     typeof opts?.expectedDeletedAt === 'string' && opts.expectedDeletedAt.trim().length > 0
       ? opts.expectedDeletedAt.trim()
       : null;
+  const mode = opts?.targetMode ?? (explicitId ? 'id' : rawQuery ? 'title' : null);
 
   const result = await db.transaction(async (tx) => {
     await lockProjectCuration(tx, projectId);
     await assertProjectExists(tx, projectId);
 
     let target: typeof schema.sources.$inferSelect | undefined;
-    if (explicitId) {
-      // NEVER fall back to another trashed source when an explicit sourceId is provided.
+    if (mode === 'id') {
+      if (!explicitId) throw new SourceNotFoundError(projectId, '');
+      // Exact ID match ONLY — never title, never latest fallback.
       [target] = await tx
         .select()
         .from(schema.sources)
@@ -581,8 +577,9 @@ export async function restoreSourceInDb(
         .limit(1);
       if (!target) throw new SourceNotFoundError(projectId, explicitId);
       if (target.deletedAt === null) throw new SourceNotTrashedError(explicitId, target.title);
-    } else if (rawQuery) {
-      // Scoped query matches ONLY trashed rows with strict priority tiers; never falls back to latest.
+    } else if (mode === 'title') {
+      if (!rawQuery) throw new SourceNotFoundError(projectId, '');
+      // Exact full title match ONLY on trashed rows — no ID, filename, stem, or substring matching.
       const trashed = await tx
         .select()
         .from(schema.sources)
@@ -593,29 +590,7 @@ export async function restoreSourceInDb(
         ))
         .orderBy(desc(schema.sources.deletedAt), desc(schema.sources.id));
       const q = rawQuery.toLowerCase();
-      const exactIdMatches = trashed.filter((r) => r.id.toLowerCase() === q);
-      const exactNameMatches =
-        exactIdMatches.length > 0
-          ? []
-          : trashed.filter(
-              (r) =>
-                r.title.trim().toLowerCase() === q ||
-                r.filename.trim().toLowerCase() === q ||
-                filenameStem(r.filename).toLowerCase() === q,
-            );
-      const substringMatches =
-        exactIdMatches.length > 0 || exactNameMatches.length > 0
-          ? []
-          : trashed.filter(
-              (r) =>
-                r.title.toLowerCase().includes(q) ||
-                r.filename.toLowerCase().includes(q),
-            );
-      const matches = exactIdMatches.length > 0
-        ? exactIdMatches
-        : exactNameMatches.length > 0
-          ? exactNameMatches
-          : substringMatches;
+      const matches = trashed.filter((r) => r.title.trim().toLowerCase() === q);
 
       if (matches.length === 0) {
         throw new SourceNotFoundError(projectId, rawQuery);

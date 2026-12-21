@@ -1901,13 +1901,17 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
       };
 
       if (blockedDeleteGuard) {
-        const text = blockedDeleteGuard.kind === 'sub_source_delete'
+        const text = blockedDeleteGuard.kind === 'qualified_duplicate_delete'
           ? (isZh
-            ? '当前仅支持整份资料软删除（移至回收站），不支持删除资料内的局部对象（如页、段、行、句、字词、图表、切片或图谱节点/边），未执行任何删除。如需移除整份资料，请指定完整的资料 ID 或标题。'
-            : 'Only whole-source soft deletion (moving an entire source to Trash) is supported. Deleting partial objects (pages, paragraphs, lines, sentences, words, figures, tables, slices, nodes, or edges) is not supported, so no changes were made. Specify an exact source ID or title to soft-delete a whole source.')
-          : (isZh
             ? '自动去重不支持自定义保留或附加限定条件，未执行任何删除。如需自动清理已确认的重复资料（每组保留最早一份），请直接发送「删除重复资料」；如需删除特定某份，请单独指定该资料 ID（如「删除 SRC-02」）。'
-            : 'Automatic duplicate cleanup does not support custom retention rules or extra scope qualifiers, so no changes were made. Send "delete duplicate sources" to keep the earliest confirmed copy per group, or specify a single source ID directly (e.g. "delete SRC-02").');
+            : 'Automatic duplicate cleanup does not support custom retention rules or extra scope qualifiers, so no changes were made. Send "delete duplicate sources" to keep the earliest confirmed copy per group, or specify a single source ID directly (e.g. "delete SRC-02").')
+          : blockedDeleteGuard.kind === 'unmatched_restore'
+            ? (isZh
+              ? '当前仅支持整份资料恢复，不支持局部对象、多个目标或附加限定后缀，未执行任何恢复。请使用标准恢复指令，如「撤销删除」「恢复 SRC-01」「恢复《完整标题》」。'
+              : 'Only whole-source restore is supported. Partial objects, multiple targets, and extra suffixes are not supported, so no changes were made. Use a standard restore command such as "undo delete", "restore source SRC-01", or "restore \"Exact Title\"".')
+            : (isZh
+              ? '当前仅支持整份资料软删除（移至回收站），不支持删除局部对象、多个目标或附加限定后缀，未执行任何删除。请使用标准整份指令，如「删除 SRC-01」「删除《完整标题》」「把《完整标题》这份资料删掉」。'
+              : 'Only whole-source soft deletion (moving an entire source to Trash) is supported. Partial objects, multiple targets, and extra suffixes are not supported, so no changes were made. Use a whole-source command such as "delete source SRC-01" or "delete \"Exact Title\"".');
         await finalize({ stage: request.stage, text });
         return;
       }
@@ -2058,8 +2062,9 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
 
         if (sourceLifecycle.kind === 'delete_source') {
           const active = ws0.sources;
-          const hint = sourceLifecycle.targetHint?.trim() || '';
-          if (!hint) {
+          const targetMode = sourceLifecycle.targetMode;
+          const targetValue = sourceLifecycle.targetValue?.trim() || '';
+          if (!targetMode || !targetValue) {
             const list = active
               .slice(0, 8)
               .map((s) => isZh
@@ -2074,17 +2079,14 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             await finalize({ stage: request.stage, text });
             return;
           }
-          const hl = hint.toLowerCase();
-          const stemOf = (fn: string) => fn.replace(/\.[^./\\]+$/, '').toLowerCase();
-          const exactId = active.filter((s) => s.id.toLowerCase() === hl);
-          const exactName = exactId.length
-            ? exactId
-            : active.filter((s) => s.title.toLowerCase() === hl || s.filename.toLowerCase() === hl || stemOf(s.filename) === hl);
-          const matches = exactName.length ? exactName : active.filter((s) => s.title.toLowerCase().includes(hl) || s.filename.toLowerCase().includes(hl));
+          const valLower = targetValue.toLowerCase();
+          const matches = targetMode === 'id'
+            ? active.filter((s) => s.id.toLowerCase() === valLower)
+            : active.filter((s) => s.title.trim().toLowerCase() === valLower);
           if (matches.length === 0) {
             const text = isZh
-              ? `未找到匹配「${hint}」的活跃资料，未执行任何删除。`
-              : `No active source matched "${hint}". No changes were made.`;
+              ? `未找到匹配「${targetValue}」的活跃资料，未执行任何删除。`
+              : `No active source matched "${targetValue}". No changes were made.`;
             await finalize({ stage: request.stage, text });
             return;
           }
@@ -2096,8 +2098,8 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
                 : `- "${m.title}" (${m.id}, ${m.filename})`)
               .join('\n');
             const text = isZh
-              ? `「${hint}」匹配到 ${matches.length} 份资料，请指定更明确的资料 ID 或完整标题（未执行任何删除）：\n${list}`
-              : `"${hint}" matched ${matches.length} active sources. Please specify an exact source ID or full title (no changes made):\n${list}`;
+              ? `「${targetValue}」匹配到 ${matches.length} 份资料，请指定更明确的资料 ID 或完整标题（未执行任何删除）：\n${list}`
+              : `"${targetValue}" matched ${matches.length} active sources. Please specify an exact source ID or full title (no changes made):\n${list}`;
             await finalize({ stage: request.stage, text });
             return;
           }
@@ -2134,8 +2136,11 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
             const res = await restoreSourceInDb(
               db,
               projectId,
-              sourceLifecycle.sourceIdHint ?? null,
-              { query: sourceLifecycle.targetHint ?? null },
+              sourceLifecycle.targetMode === 'id' ? sourceLifecycle.targetValue : null,
+              {
+                query: sourceLifecycle.targetMode === 'title' ? sourceLifecycle.targetValue : null,
+                targetMode: sourceLifecycle.targetMode,
+              },
             );
             const summary = isZh
               ? `已恢复「${res.title}」（${res.sourceId}）：恢复 ${res.sliceCount} 条摘录、${res.restoredNodeCount} 个关联实体节点和 ${res.restoredEdgeCount} 条关系。`
@@ -2153,7 +2158,7 @@ export function createSidekickOrchestrator(deps: SidekickOrchestratorDeps): Side
               err instanceof SourceRestoreBatchMismatchError ||
               err instanceof TrashEmptyError
             ) {
-              const targetLabel = sourceLifecycle.sourceIdHint ?? sourceLifecycle.targetHint ?? '';
+              const targetLabel = sourceLifecycle.targetValue ?? '';
               const text = err instanceof TrashEmptyError
                 ? (isZh ? '回收站为空，没有可恢复的已删除资料。' : 'Trash is empty; there are no deleted sources to restore.')
                 : err instanceof SourceNotTrashedError
