@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import React from 'react';
+import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ModelOnboardingStatus } from '../../domain/apiTypes';
 import {
@@ -12,9 +12,11 @@ import {
   formatVersionTag,
   getDesktopUpdaterBridge,
   resolveMenuRequestTransition,
+  resolveUpdateErrorRecoveryMode,
   sanitizePlainReleaseNotes,
   shouldShowTopBarUpdateButton,
   useDesktopUpdater,
+  type DesktopQuitAndInstallResult,
   type DesktopUpdateState,
   type DesktopUpdaterBridge,
 } from '../../domain/desktopUpdater';
@@ -407,4 +409,712 @@ describe('FieldNotes #21 — Desktop Auto-Updater Domain & UI', () => {
       assert.doesNotMatch(src, /text-\[var\(--(?:success|danger|tension)\)\]/, `${rel}: non-text semantic token`);
     }
   });
+
+  it('7. resolveUpdateErrorRecoveryMode classifies relaunch, retry_install, retry_check, and none accurately', () => {
+    assert.equal(resolveUpdateErrorRecoveryMode(null), 'none');
+    assert.equal(resolveUpdateErrorRecoveryMode(undefined), 'none');
+    assert.equal(resolveUpdateErrorRecoveryMode(makeUpdateState({ status: 'idle' })), 'none');
+    assert.equal(resolveUpdateErrorRecoveryMode(makeUpdateState({ status: 'downloaded', errorPhase: 'install', canRelaunchApp: true })), 'none');
+    assert.equal(resolveUpdateErrorRecoveryMode(makeUpdateState({ status: 'available' })), 'none');
+
+    // Async/sync native install error after backend stopped -> relaunch
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(
+        makeUpdateState({ status: 'error', errorPhase: 'install', canRelaunchApp: true }),
+      ),
+      'relaunch',
+    );
+    // Install error when backend was NOT stopped -> cannot claim relaunch, falls back to retry_check
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(
+        makeUpdateState({ status: 'error', errorPhase: 'install', canRelaunchApp: false }),
+      ),
+      'retry_check',
+    );
+    // Shutdown error before native install -> retry_install
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(
+        makeUpdateState({ status: 'error', errorPhase: 'shutdown', canRelaunchApp: false }),
+      ),
+      'retry_install',
+    );
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(
+        makeUpdateState({ status: 'error', errorPhase: 'shutdown' }),
+      ),
+      'retry_install',
+    );
+    // Check / download / null errorPhase -> retry_check
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(makeUpdateState({ status: 'error', errorPhase: 'check' })),
+      'retry_check',
+    );
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(makeUpdateState({ status: 'error', errorPhase: 'download' })),
+      'retry_check',
+    );
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(makeUpdateState({ status: 'error', errorPhase: null })),
+      'retry_check',
+    );
+    assert.equal(
+      resolveUpdateErrorRecoveryMode(makeUpdateState({ status: 'error' })),
+      'retry_check',
+    );
+  });
+
+  it('8. DesktopUpdateModal renders bilingual recovery UI for async install failure & shutdown failure with single primary CTA', () => {
+    // Async install failure (relaunch)
+    for (const locale of ['zh', 'en'] as const) {
+      const html = renderWithProviders(React.createElement(DesktopUpdateModal, { locale }), {
+        locale,
+        initialModalOpen: true,
+        initialState: makeUpdateState({
+          status: 'error',
+          errorSource: 'manual',
+          errorPhase: 'install',
+          canRelaunchApp: true,
+          errorMessage: 'Cannot update while running on a read-only volume',
+        }),
+      });
+      assert.match(html, /data-testid="desktop-update-error"/);
+      assert.ok(html.includes('Cannot update while running on a read-only volume'));
+      assert.ok(html.includes(locale === 'en' ? 'Update install failed' : '安装未能完成'));
+      assert.ok(
+        html.includes(
+          locale === 'en'
+            ? 'The local service has already stopped.'
+            : '本地服务已停止',
+        ),
+      );
+      assert.match(html, /data-testid="desktop-update-relaunch-btn"/);
+      assert.ok(html.includes(locale === 'en' ? 'Relaunch FieldNotes' : '重启原应用'));
+      assert.match(html, /data-testid="desktop-update-release-page-btn"/);
+      assert.ok(html.includes(locale === 'en' ? 'View release page' : '查看发布页'));
+      assert.match(html, /data-testid="desktop-update-close-btn"/);
+      assert.match(html, /data-testid="desktop-update-footer-close-btn"/);
+      assert.equal(html.includes('disabled=""'), false, 'close & relaunch buttons must be enabled');
+      assert.equal((html.match(/bg-\[var\(--accent\)\]/g) ?? []).length, 1);
+      assert.equal(html.includes('font-mono'), false);
+    }
+
+    // Shutdown failure (retry_install)
+    for (const locale of ['zh', 'en'] as const) {
+      const html = renderWithProviders(React.createElement(DesktopUpdateModal, { locale }), {
+        locale,
+        initialModalOpen: true,
+        initialState: makeUpdateState({
+          status: 'error',
+          errorSource: 'manual',
+          errorPhase: 'shutdown',
+          canRelaunchApp: false,
+          errorMessage: 'Database close timed out',
+        }),
+      });
+      assert.match(html, /data-testid="desktop-update-error"/);
+      assert.ok(html.includes('Database close timed out'));
+      assert.ok(html.includes(locale === 'en' ? 'Could not stop local service' : '未能安全关闭本地服务'));
+      assert.match(html, /data-testid="desktop-update-retry-install-btn"/);
+      assert.ok(html.includes(locale === 'en' ? 'Retry install' : '重试安装'));
+      assert.match(html, /data-testid="desktop-update-release-page-btn"/);
+      assert.ok(html.includes(locale === 'en' ? 'View release page' : '查看发布页'));
+      assert.equal(html.includes('disabled=""'), false, 'close & retry install buttons must be enabled');
+      assert.equal((html.match(/bg-\[var\(--accent\)\]/g) ?? []).length, 1);
+    }
+  });
+
+  it('9. SidekickModelSetupCard footer surfaces install/shutdown error recovery copy cleanly in ZH & EN', () => {
+    const cases: Array<{
+      state: DesktopUpdateState;
+      zhStatus: string;
+      enStatus: string;
+      zhBtn: string;
+      enBtn: string;
+    }> = [
+      {
+        state: makeUpdateState({
+          status: 'error',
+          errorSource: 'manual',
+          errorPhase: 'install',
+          canRelaunchApp: true,
+          errorMessage: 'read-only volume',
+        }),
+        zhStatus: '安装失败，需重启原应用',
+        enStatus: 'Install failed — relaunch required',
+        zhBtn: '查看恢复选项',
+        enBtn: 'Recovery options',
+      },
+      {
+        state: makeUpdateState({
+          status: 'error',
+          errorSource: 'manual',
+          errorPhase: 'shutdown',
+          canRelaunchApp: false,
+          errorMessage: 'db locked',
+        }),
+        zhStatus: '关闭本地服务失败，未安装',
+        enStatus: 'Service stop failed — not installed',
+        zhBtn: '查看详情',
+        enBtn: 'View details',
+      },
+    ];
+
+    for (const c of cases) {
+      for (const locale of ['zh', 'en'] as const) {
+        const html = renderWithProviders(
+          React.createElement(SidekickModelSetupCard, { modelStatus: makeModelStatus() }),
+          { locale, initialState: c.state },
+        );
+        assert.match(html, /data-testid="desktop-updater-settings-footer"/);
+        assert.match(html, /text-\[var\(--danger-text\)\]/);
+        assert.ok(html.includes(locale === 'en' ? c.enStatus : c.zhStatus));
+        assert.ok(html.includes(locale === 'en' ? c.enBtn : c.zhBtn));
+        const visible = html.replace(/<[^>]+>/g, ' ');
+        assert.equal(/\bslots?\b/i.test(visible), false);
+        assert.equal(/槽位/.test(visible), false);
+        assert.equal(html.includes('font-mono'), false);
+      }
+    }
+  });
+
+  it('10. Live async recovery: error push after quitAndInstall({ ok: true }) clears installing, enables controls, avoids checkForUpdates, and Relaunch calls quitAndInstall()', async () => {
+    await withMiniDomEnvironment(async (container) => {
+      let currentState = makeUpdateState({
+        status: 'downloaded',
+        availableVersion: '0.2.0',
+      });
+      const listeners = new Set<(state: DesktopUpdateState) => void>();
+      const pushState = (next: DesktopUpdateState) => {
+        currentState = next;
+        for (const fn of listeners) fn(next);
+      };
+
+      let checkCalls = 0;
+      let quitAndInstallCalls = 0;
+      let nextQuitResult: DesktopQuitAndInstallResult = { ok: true };
+
+      const bridge: DesktopUpdaterBridge = {
+        getState: async () => currentState,
+        checkForUpdates: async () => {
+          checkCalls += 1;
+          return currentState;
+        },
+        downloadUpdate: async () => currentState,
+        quitAndInstall: async () => {
+          quitAndInstallCalls += 1;
+          return nextQuitResult;
+        },
+        dismissVersion: async () => currentState,
+        openReleasePage: async () => ({ ok: true }),
+        onStateChange: (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+      };
+
+      const { createRoot } = await import('react-dom/client');
+      const mountDiv = container.ownerDocument.createElement('div');
+      container.appendChild(mountDiv);
+      const root = createRoot(mountDiv as unknown as Element);
+
+      try {
+        await act(async () => {
+          root.render(
+            React.createElement(ThemeProvider, {
+              initialMode: 'light',
+              initialSystemDark: false,
+              children: React.createElement(LocaleProvider, {
+                locale: 'en',
+                setLocale: noop,
+                children: React.createElement(DesktopUpdaterProvider, {
+                  bridge,
+                  initialState: currentState,
+                  initialModalOpen: true,
+                  children: React.createElement(
+                    React.Fragment,
+                    null,
+                    React.createElement(SidekickModelSetupCard, { modelStatus: makeModelStatus() }),
+                    React.createElement(DesktopUpdateModal, { locale: 'en' }),
+                  ),
+                }),
+              }),
+            }),
+          );
+        });
+
+        // 1. User clicks Restart & install -> bridge.quitAndInstall resolves { ok: true } -> installing=true
+        const installBtn = mountDiv.querySelector('[data-testid="desktop-update-install-btn"]');
+        assert.ok(installBtn);
+        await act(async () => {
+          installBtn.click();
+        });
+        assert.equal(quitAndInstallCalls, 1);
+
+        const closeBtnInstalling = mountDiv.querySelector('[data-testid="desktop-update-close-btn"]');
+        const installBtnInstalling = mountDiv.querySelector('[data-testid="desktop-update-install-btn"]');
+        assert.equal(closeBtnInstalling?.disabled, true);
+        assert.equal(installBtnInstalling?.disabled, true);
+        assert.ok(installBtnInstalling?.textContent.includes('Restarting…'));
+
+        // 2. Async native install error pushed via onStateChange -> installing MUST reset to false
+        await act(async () => {
+          pushState(
+            makeUpdateState({
+              status: 'error',
+              errorSource: 'manual',
+              errorPhase: 'install',
+              canRelaunchApp: true,
+              errorMessage: 'Cannot update while running on a read-only volume',
+            }),
+          );
+        });
+
+        assert.ok(mountDiv.querySelector('[data-testid="desktop-update-modal"]'), 'modal stays open');
+        assert.ok(
+          mountDiv.querySelector('[data-testid="desktop-update-error"]')?.textContent.includes('read-only volume'),
+        );
+        const closeTop = mountDiv.querySelector('[data-testid="desktop-update-close-btn"]');
+        const closeFooter = mountDiv.querySelector('[data-testid="desktop-update-footer-close-btn"]');
+        const relaunchBtn = mountDiv.querySelector('[data-testid="desktop-update-relaunch-btn"]');
+        assert.equal(closeTop?.disabled, false, 'top-right close button must be enabled');
+        assert.equal(closeFooter?.disabled, false, 'footer close button must be enabled');
+        assert.ok(relaunchBtn, 'relaunch button must be rendered');
+        assert.equal(relaunchBtn.disabled, false, 'relaunch button must be enabled');
+        assert.ok(relaunchBtn.textContent.includes('Relaunch FieldNotes'));
+
+        // 3. Settings footer button opens modal ONLY — MUST NOT call checkForUpdates()
+        const settingsBtn = mountDiv.querySelector('[data-testid="desktop-updater-settings-check-btn"]');
+        assert.ok(settingsBtn);
+        assert.ok(settingsBtn.textContent.includes('Recovery options'));
+        await act(async () => {
+          closeFooter!.click();
+        });
+        assert.equal(mountDiv.querySelector('[data-testid="desktop-update-modal"]'), null, 'modal closed');
+        await act(async () => {
+          settingsBtn.click();
+        });
+        assert.ok(mountDiv.querySelector('[data-testid="desktop-update-modal"]'), 'modal reopened');
+        assert.equal(checkCalls, 0, 'must NOT trigger checkForUpdates when backend stopped');
+
+        // 4. Clicking Relaunch FieldNotes invokes bridge.quitAndInstall() a 2nd time
+        nextQuitResult = { ok: true, action: 'relaunch' };
+        const relaunchBtnAgain = mountDiv.querySelector('[data-testid="desktop-update-relaunch-btn"]');
+        assert.ok(relaunchBtnAgain);
+        await act(async () => {
+          relaunchBtnAgain.click();
+        });
+        assert.equal(quitAndInstallCalls, 2);
+
+        // 5. Shutdown failure push clears installing, and rejected quitAndInstall({ ok: false }) resets installing immediately
+        await act(async () => {
+          pushState(
+            makeUpdateState({
+              status: 'error',
+              errorSource: 'manual',
+              errorPhase: 'shutdown',
+              canRelaunchApp: false,
+              errorMessage: 'Database close failed',
+            }),
+          );
+        });
+        const retryInstallBtn = mountDiv.querySelector('[data-testid="desktop-update-retry-install-btn"]');
+        assert.ok(retryInstallBtn);
+        assert.equal(retryInstallBtn.disabled, false);
+        assert.ok(retryInstallBtn.textContent.includes('Retry install'));
+
+        nextQuitResult = { ok: false, reason: 'shutdown_failed' };
+        await act(async () => {
+          retryInstallBtn.click();
+        });
+        assert.equal(quitAndInstallCalls, 3);
+        const retryInstallBtnAfterFail = mountDiv.querySelector('[data-testid="desktop-update-retry-install-btn"]');
+        assert.equal(retryInstallBtnAfterFail?.disabled, false, 'installing must reset when quitAndInstall returns ok: false');
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
 });
+
+// Minimal DOM shim for live React 19 provider + modal recovery tests (zero external deps).
+function matchesMiniSelector(el: MiniElement, sel: string): boolean {
+  const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/);
+  if (attrMatch) return el.getAttribute(attrMatch[1]!) === attrMatch[2];
+  if (sel.startsWith('.')) return el.classes.has(sel.slice(1));
+  if (sel.startsWith('#')) return el.getAttribute('id') === sel.slice(1);
+  return el.tagName === sel.toUpperCase();
+}
+
+class MiniEvent {
+  type: string;
+  bubbles: boolean;
+  cancelable: boolean;
+  defaultPrevented = false;
+  target: unknown = null;
+  currentTarget: unknown = null;
+  constructor(type: string, init?: { bubbles?: boolean; cancelable?: boolean }) {
+    this.type = type;
+    this.bubbles = Boolean(init?.bubbles);
+    this.cancelable = Boolean(init?.cancelable);
+  }
+  preventDefault() {
+    if (this.cancelable) this.defaultPrevented = true;
+  }
+  stopPropagation() {}
+}
+
+class MiniNode {
+  nodeType: number;
+  ownerDocument: MiniDocument;
+  parentNode: MiniNode | null = null;
+  childNodes: MiniNode[] = [];
+  private listeners = new Map<string, Set<(ev: MiniEvent) => void>>();
+
+  constructor(nodeType: number, ownerDocument: MiniDocument) {
+    this.nodeType = nodeType;
+    this.ownerDocument = ownerDocument;
+  }
+  get nodeName(): string {
+    return '#node';
+  }
+  get firstChild(): MiniNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild(): MiniNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get nextSibling(): MiniNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+  get previousSibling(): MiniNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+  }
+  appendChild(child: MiniNode): MiniNode {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    if (child.nodeType === 11) {
+      for (const n of [...child.childNodes]) this.appendChild(n);
+      return child;
+    }
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore(child: MiniNode, ref: MiniNode | null): MiniNode {
+    if (!ref) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    if (child.nodeType === 11) {
+      for (const n of [...child.childNodes]) this.insertBefore(n, ref);
+      return child;
+    }
+    const idx = this.childNodes.indexOf(ref);
+    if (idx < 0) return this.appendChild(child);
+    child.parentNode = this;
+    this.childNodes.splice(idx, 0, child);
+    return child;
+  }
+  removeChild(child: MiniNode): MiniNode {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  addEventListener(type: string, fn: (ev: MiniEvent) => void) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: (ev: MiniEvent) => void) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev: MiniEvent): boolean {
+    ev.target = this;
+    let cur: MiniNode | null = this;
+    while (cur) {
+      ev.currentTarget = cur;
+      const set = cur.listeners.get(ev.type);
+      if (set) {
+        for (const fn of [...set]) fn(ev);
+      }
+      if (!ev.bubbles) break;
+      cur = cur.parentNode;
+    }
+    return !ev.defaultPrevented;
+  }
+}
+
+class MiniText extends MiniNode {
+  data: string;
+  constructor(data: string, doc: MiniDocument) {
+    super(3, doc);
+    this.data = data;
+  }
+  override get nodeName(): string {
+    return '#text';
+  }
+  get textContent(): string {
+    return this.data;
+  }
+  set textContent(v: string) {
+    this.data = String(v ?? '');
+  }
+  get nodeValue(): string {
+    return this.data;
+  }
+  set nodeValue(v: string) {
+    this.data = String(v ?? '');
+  }
+}
+
+class MiniComment extends MiniNode {
+  data: string;
+  constructor(data: string, doc: MiniDocument) {
+    super(8, doc);
+    this.data = data;
+  }
+  override get nodeName(): string {
+    return '#comment';
+  }
+}
+
+class MiniElement extends MiniNode {
+  tagName: string;
+  attrs = new Map<string, string>();
+  classes = new Set<string>();
+  style: Record<string, string> = {};
+  disabled = false;
+  selected = false;
+  type = '';
+  name = '';
+  _value = '';
+  _checked = false;
+
+  classList = {
+    add: (...tokens: string[]) => tokens.forEach((t) => this.classes.add(t)),
+    remove: (...tokens: string[]) => tokens.forEach((t) => this.classes.delete(t)),
+    toggle: (token: string, force?: boolean) => {
+      const next = force !== undefined ? Boolean(force) : !this.classes.has(token);
+      if (next) this.classes.add(token);
+      else this.classes.delete(token);
+      return next;
+    },
+    contains: (token: string) => this.classes.has(token),
+  };
+
+  constructor(tag: string, doc: MiniDocument) {
+    super(1, doc);
+    this.tagName = tag.toUpperCase();
+  }
+  override get nodeName(): string {
+    return this.tagName;
+  }
+  setAttribute(k: string, v: string) {
+    this.attrs.set(k, String(v));
+    if (k === 'disabled') this.disabled = true;
+    if (k === 'type') this.type = String(v);
+    if (k === 'name') this.name = String(v);
+    if (k === 'value') this._value = String(v);
+    if (k === 'class') this.classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  removeAttribute(k: string) {
+    this.attrs.delete(k);
+    if (k === 'disabled') this.disabled = false;
+    if (k === 'class') this.classes.clear();
+  }
+  getAttribute(k: string): string | null {
+    if (k === 'disabled') return this.disabled ? '' : null;
+    if (k === 'type' && this.type) return this.type;
+    if (k === 'name' && this.name) return this.name;
+    return this.attrs.get(k) ?? null;
+  }
+  hasAttribute(k: string): boolean {
+    return this.getAttribute(k) !== null;
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => (c as { textContent?: string }).textContent ?? '').join('');
+  }
+  set textContent(v: string) {
+    this.childNodes = [];
+    if (v !== '' && v != null) this.appendChild(new MiniText(String(v), this.ownerDocument));
+  }
+  querySelectorAll(sel: string): MiniElement[] {
+    const out: MiniElement[] = [];
+    const walk = (n: MiniNode) => {
+      for (const c of n.childNodes) {
+        if (c instanceof MiniElement) {
+          if (matchesMiniSelector(c, sel)) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel: string): MiniElement | null {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  click() {
+    if (this.disabled) return;
+    this.dispatchEvent(new MiniEvent('click', { bubbles: true, cancelable: true }));
+  }
+  scrollIntoView() {}
+}
+
+class MiniInputElement extends MiniElement {
+  get value(): string {
+    if (this.tagName === 'SELECT') {
+      const selectedOpt = this.querySelectorAll('option').find((o) => o.selected);
+      if (selectedOpt) {
+        return selectedOpt.getAttribute('value') ?? selectedOpt._value ?? selectedOpt.textContent;
+      }
+    }
+    return this._value;
+  }
+  set value(v: string) {
+    this._value = String(v ?? '');
+    if (this.tagName === 'SELECT') {
+      for (const opt of this.querySelectorAll('option')) {
+        opt.selected = (opt.getAttribute('value') ?? opt._value) === this._value;
+      }
+    }
+  }
+  get options(): MiniElement[] {
+    return this.querySelectorAll('option');
+  }
+  get checked(): boolean {
+    return this._checked;
+  }
+  set checked(v: boolean) {
+    this._checked = Boolean(v);
+  }
+}
+
+class MiniIFrameElement extends MiniElement {}
+
+class MiniDocument extends MiniNode {
+  documentElement: MiniElement;
+  body: MiniElement;
+  head: MiniElement;
+  activeElement: unknown = null;
+  defaultView: unknown = null;
+  HTMLIFrameElement = MiniIFrameElement;
+
+  constructor() {
+    super(9, null as unknown as MiniDocument);
+    this.ownerDocument = this;
+    this.documentElement = new MiniElement('html', this);
+    this.head = new MiniElement('head', this);
+    this.body = new MiniElement('body', this);
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+    this.childNodes.push(this.documentElement);
+  }
+  override get nodeName(): string {
+    return '#document';
+  }
+  createElement(tag: string): MiniElement {
+    const lower = tag.toLowerCase();
+    return lower === 'input' || lower === 'textarea' || lower === 'select' || lower === 'option'
+      ? new MiniInputElement(tag, this)
+      : new MiniElement(tag, this);
+  }
+  createElementNS(_ns: string, tag: string): MiniElement {
+    return new MiniElement(tag, this);
+  }
+  createTextNode(t: string): MiniText {
+    return new MiniText(t, this);
+  }
+  createComment(t: string): MiniComment {
+    return new MiniComment(t, this);
+  }
+  createDocumentFragment(): MiniNode {
+    return new MiniNode(11, this);
+  }
+  querySelector(sel: string): MiniElement | null {
+    return this.documentElement.querySelector(sel);
+  }
+  querySelectorAll(sel: string): MiniElement[] {
+    return this.documentElement.querySelectorAll(sel);
+  }
+}
+
+async function withMiniDomEnvironment(fn: (container: MiniElement) => Promise<void>): Promise<void> {
+  const g = globalThis as Record<string, unknown>;
+  const keys = [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLIFrameElement',
+    'HTMLSelectElement',
+    'HTMLTextAreaElement',
+    'Node',
+    'Element',
+    'Event',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ];
+  const prev = new Map<string, { existed: boolean; value: unknown }>();
+  for (const k of keys) {
+    prev.set(k, { existed: Object.prototype.hasOwnProperty.call(g, k), value: g[k] });
+  }
+
+  const doc = new MiniDocument();
+  const win: Record<string, unknown> = {
+    document: doc,
+    navigator: { userAgent: 'node-test' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: (cb: (ts: number) => void) => globalThis.setTimeout(() => cb(Date.now()), 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+    HTMLElement: MiniElement,
+    HTMLInputElement: MiniInputElement,
+    HTMLIFrameElement: MiniIFrameElement,
+    HTMLSelectElement: MiniInputElement,
+    HTMLTextAreaElement: MiniInputElement,
+    Node: MiniNode,
+    Element: MiniElement,
+    Event: MiniEvent,
+  };
+  doc.defaultView = win;
+  Object.assign(g, {
+    window: win,
+    document: doc,
+    HTMLElement: MiniElement,
+    HTMLInputElement: MiniInputElement,
+    HTMLIFrameElement: MiniIFrameElement,
+    HTMLSelectElement: MiniInputElement,
+    HTMLTextAreaElement: MiniInputElement,
+    Node: MiniNode,
+    Element: MiniElement,
+    Event: MiniEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  try {
+    await fn(container);
+  } finally {
+    for (const [k, entry] of prev.entries()) {
+      if (entry.existed) g[k] = entry.value;
+      else delete g[k];
+    }
+  }
+}

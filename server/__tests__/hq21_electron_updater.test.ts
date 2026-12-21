@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createDesktopBackendController } from '../desktop/desktopLifecycle';
 
 const req = createRequire(import.meta.url);
 const REPO_ROOT = process.cwd();
@@ -494,6 +495,7 @@ describe('hq#21 — FieldNotes Desktop Auto-Updater (Electron Main / Preload / S
             getAppPath: () => appRoot,
             requestSingleInstanceLock: () => true,
             on: (ev, fn) => appEmitter.on(ev, fn),
+            once: (ev, fn) => appEmitter.once(ev, fn),
             whenReady: () => whenReadyPromise,
             quit: () => { quitCount += 1; },
           },
@@ -933,6 +935,319 @@ describe('hq#21 — FieldNotes Desktop Auto-Updater (Electron Main / Preload / S
         cwd: REPO_ROOT,
         stdio: 'pipe',
       });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('10. captures async Squirrel.Mac error from real electron-updater MacUpdater through real electron/main.cjs and recovers via controlled relaunch', () => {
+    const tmpDir = fs.mkdtempSync('/tmp/fn-hq21-agy-fix-elec-');
+    try {
+      const fakeAppRoot = path.join(tmpDir, 'app');
+      fs.mkdirSync(path.join(fakeAppRoot, 'dist-cli'), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeAppRoot, 'dist-cli', 'desktop-runtime.mjs'),
+        `
+        export async function createDesktopBackendController() {
+          return {
+            getOrigin: () => 'http://127.0.0.1:43124',
+            async stop(opts) {
+              globalThis.__HQ21_EVENTS__.push('backend:stop:' + Boolean(opts && opts.propagateErrors));
+              await new Promise((r) => setTimeout(r, 10));
+              globalThis.__HQ21_EVENTS__.push('backend:stopped');
+            },
+          };
+        }
+        `,
+        'utf8',
+      );
+
+      const script = `
+        const assert = require('node:assert/strict');
+        const { EventEmitter } = require('node:events');
+        const path = require('node:path');
+        const Module = require('node:module');
+        const mainPath = path.join(${JSON.stringify(REPO_ROOT)}, 'electron', 'main.cjs');
+        const appRoot = ${JSON.stringify(fakeAppRoot)};
+        const userDataDir = ${JSON.stringify(tmpDir)};
+
+        globalThis.__HQ21_EVENTS__ = [];
+        const appEmitter = new EventEmitter();
+        let readyResolve;
+        const whenReadyPromise = new Promise((r) => { readyResolve = r; });
+        let relaunchCount = 0;
+        let quitCount = 0;
+        const broadcastStates = [];
+
+        const nativeUpdater = new EventEmitter();
+        nativeUpdater.setFeedURL = () => {};
+        nativeUpdater.checkForUpdates = () => {
+          globalThis.__HQ21_EVENTS__.push('nativeUpdater:checkForUpdates');
+          setTimeout(() => {
+            nativeUpdater.emit('error', new Error('Cannot update while running on a read-only volume'));
+          }, 15);
+        };
+        nativeUpdater.quitAndInstall = () => {
+          globalThis.__HQ21_EVENTS__.push('nativeUpdater:quitAndInstall');
+        };
+
+        class MockBrowserWindow {
+          constructor() {
+            this.webContents = {
+              on() {},
+              setWindowOpenHandler() {},
+              send(ch, payload) {
+                if (ch === 'fieldnotes:updater:state-changed') {
+                  broadcastStates.push(payload);
+                }
+              },
+              isDestroyed: () => false,
+            };
+          }
+          once() {}
+          on() {}
+          show() {}
+          focus() {}
+          isMinimized() { return false; }
+          isDestroyed() { return false; }
+          setBackgroundColor() {}
+          loadURL() { return Promise.resolve(); }
+          static getAllWindows() { return windows; }
+        }
+        const windows = [];
+
+        const mockElectron = {
+          autoUpdater: nativeUpdater,
+          app: {
+            name: 'FieldNotes',
+            isPackaged: true,
+            getVersion: () => '0.1.5',
+            getLocale: () => 'en-US',
+            getPath: () => userDataDir,
+            getAppPath: () => appRoot,
+            requestSingleInstanceLock: () => true,
+            on: (ev, fn) => appEmitter.on(ev, fn),
+            once: (ev, fn) => appEmitter.once(ev, fn),
+            whenReady: () => whenReadyPromise,
+            relaunch: () => {
+              relaunchCount += 1;
+              globalThis.__HQ21_EVENTS__.push('app:relaunch');
+            },
+            quit: () => {
+              quitCount += 1;
+              globalThis.__HQ21_EVENTS__.push('app:quit');
+              const ev = { prevented: false, preventDefault() { this.prevented = true; } };
+              appEmitter.emit('before-quit', ev);
+              assert.equal(ev.prevented, false, 'before-quit MUST allow exit during relaunch after backend stop');
+              appEmitter.emit('will-quit');
+            },
+          },
+          BrowserWindow: MockBrowserWindow,
+          dialog: { showErrorBox(title, msg) { throw new Error(title + ': ' + msg); } },
+          ipcMain: { handle() {}, on() {} },
+          Menu: { buildFromTemplate: (tpl) => tpl, setApplicationMenu() {} },
+          nativeTheme: { themeSource: 'system', shouldUseDarkColors: false, on() {} },
+          safeStorage: { isEncryptionAvailable: () => false },
+          shell: { openExternal: async () => {} },
+        };
+
+        let realMacUpdater = null;
+        const origLoad = Module._load;
+        Module._load = function(request) {
+          if (request === 'electron') return mockElectron;
+          if (request === 'electron-updater') {
+            const actual = origLoad.apply(this, arguments);
+            if (!realMacUpdater) {
+              realMacUpdater = new actual.MacUpdater(
+                { provider: 'github', owner: 'archiejc', repo: 'Fieldnotes-Agents' },
+              );
+              realMacUpdater.logger = { info() {}, warn() {}, error() {}, debug() {} };
+              // Keep real MacUpdater.quitAndInstall() & nativeUpdater wiring intact; stub only network fetch/download
+              realMacUpdater.checkForUpdates = async () => {
+                realMacUpdater.emit('update-available', { version: '0.2.0' });
+              };
+              realMacUpdater.downloadUpdate = async () => {
+                realMacUpdater.emit('update-downloaded', { version: '0.2.0' });
+              };
+            }
+            return { ...actual, autoUpdater: realMacUpdater };
+          }
+          return origLoad.apply(this, arguments);
+        };
+
+        (async () => {
+          const mainMod = require(mainPath);
+          windows.push(mainMod.createMainWindow('http://127.0.0.1:43124'));
+          readyResolve();
+          await new Promise((r) => setTimeout(r, 40));
+
+          const updater = mainMod.getOrCreateUpdaterController();
+          await updater.checkForUpdates({ manual: true });
+          const attachedErrorListeners = realMacUpdater.listenerCount('error');
+          await updater.downloadUpdate();
+          assert.equal(updater.getState().status, 'downloaded');
+          assert.equal(updater.getState().errorPhase, null);
+          assert.equal(updater.getState().canRelaunchApp, false);
+
+          const installRes = await updater.quitAndInstall();
+          assert.deepEqual(installRes, { ok: true });
+          assert.deepEqual(globalThis.__HQ21_EVENTS__, [
+            'backend:stop:true',
+            'backend:stopped',
+            'nativeUpdater:checkForUpdates',
+          ]);
+          // Listeners MUST still be attached after stopTimers() during install
+          assert.equal(realMacUpdater.listenerCount('error'), attachedErrorListeners, 'error listener MUST remain attached during Squirrel.Mac install');
+
+          // Wait for async Squirrel.Mac error emitted by nativeUpdater
+          await new Promise((r) => setTimeout(r, 40));
+          const errState = updater.getState();
+          assert.equal(errState.status, 'error');
+          assert.equal(errState.errorSource, 'manual');
+          assert.equal(errState.errorPhase, 'install');
+          assert.equal(errState.canRelaunchApp, true);
+          assert.match(errState.errorMessage || '', /read-only volume/i);
+          assert.ok(
+            broadcastStates.some((s) => s.status === 'error' && s.errorPhase === 'install' && s.canRelaunchApp === true),
+            'error state MUST be broadcast to renderer windows',
+          );
+
+          // Calling quitAndInstall() again triggers controlled relaunch, NOT MacUpdater.quitAndInstall()
+          const relaunchRes = await updater.quitAndInstall();
+          assert.deepEqual(relaunchRes, { ok: true, action: 'relaunch' });
+          assert.equal(relaunchCount, 1);
+          assert.equal(quitCount, 1);
+          assert.equal(
+            globalThis.__HQ21_EVENTS__.filter((e) => e === 'nativeUpdater:checkForUpdates').length,
+            1,
+            'MacUpdater.quitAndInstall() MUST NOT be called again during relaunch recovery',
+          );
+          assert.equal(realMacUpdater.listenerCount('error'), attachedErrorListeners - 1, 'will-quit MUST dispose updater error listener');
+          assert.equal(realMacUpdater.listenerCount('update-available'), 0, 'will-quit MUST dispose updater listeners');
+        })().catch((err) => {
+          console.error(err);
+          process.exit(1);
+        });
+      `;
+      execFileSync(process.execPath, ['-e', script], {
+        cwd: REPO_ROOT,
+        stdio: 'pipe',
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('11. propagates PGlite close() rejections in desktopLifecycle.stop({ propagateErrors: true }), never bypasses failed close on retry, and gates autoUpdater.quitAndInstall', async () => {
+    const tmpDir = fs.mkdtempSync('/tmp/fn-hq21-agy-fix-elec-');
+    try {
+      let closeCalls = 0;
+      let closeFrontendCalls = 0;
+      const controller = await createDesktopBackendController({
+        baseDataDir: path.join(tmpDir, 'data-retry'),
+        preferredPort: 0,
+        pollIntervalMs: 0,
+        env: { ...process.env, NODE_ENV: 'production' },
+        discoverFn: async () => null,
+        inspectPgdataLockFn: () => ({ locked: false, holderPid: null, lockId: null }),
+        createAppFn: async () => ({
+          app: (_req: unknown, res: { statusCode: number; end: (s: string) => void }) => {
+            res.statusCode = 200;
+            res.end('ok');
+          },
+          closeFrontend: async () => {
+            closeFrontendCalls += 1;
+          },
+          close: async () => {
+            closeCalls += 1;
+            if (closeCalls <= 2) {
+              throw new Error(`PGlite flush failed #${closeCalls}`);
+            }
+          },
+        }) as unknown as Awaited<ReturnType<typeof import('../app').createApp>>,
+      });
+
+      const mock = new MockAutoUpdater();
+      const updater = createDesktopUpdater({
+        currentVersion: '0.1.5',
+        isPackaged: true,
+        loadAutoUpdater: () => mock,
+        stopBackendBeforeQuit: (opts: { forInstall?: boolean } = {}) =>
+          controller.stop(opts.forInstall ? { propagateErrors: true } : undefined),
+      });
+
+      mock.onCheckImpl = async () => {
+        mock.emit('update-available', { version: '0.2.0' });
+      };
+      mock.onDownloadImpl = async () => {
+        mock.emit('update-downloaded', { version: '0.2.0' });
+      };
+      await updater.checkForUpdates({ manual: true });
+      await updater.downloadUpdate();
+
+      // Attempt 1: close() rejects #1
+      const attempt1 = await updater.quitAndInstall();
+      assert.deepEqual(attempt1, {
+        ok: false,
+        reason: 'shutdown_failed',
+        errorMessage: 'PGlite flush failed #1',
+      });
+      assert.equal(closeCalls, 1);
+      assert.equal(closeFrontendCalls, 1);
+      assert.equal(mock.quitAndInstallCalls.length, 0);
+      assert.equal(updater.getState().status, 'error');
+      assert.equal(updater.getState().errorPhase, 'shutdown');
+      assert.equal(updater.getState().canRelaunchApp, false);
+
+      // Attempt 2: retry MUST call close() a 2nd time (NOT bypassed by stopped=true) and NOT double-close frontend
+      const attempt2 = await updater.quitAndInstall();
+      assert.deepEqual(attempt2, {
+        ok: false,
+        reason: 'shutdown_failed',
+        errorMessage: 'PGlite flush failed #2',
+      });
+      assert.equal(closeCalls, 2);
+      assert.equal(closeFrontendCalls, 1);
+      assert.equal(mock.quitAndInstallCalls.length, 0);
+      assert.equal(updater.getState().status, 'error');
+      assert.equal(updater.getState().errorPhase, 'shutdown');
+      assert.equal(updater.getState().canRelaunchApp, false);
+
+      // Attempt 3: close() resolves on #3 -> ONLY THEN autoUpdater.quitAndInstall(false, true) is invoked once
+      const attempt3 = await updater.quitAndInstall();
+      assert.deepEqual(attempt3, { ok: true });
+      assert.equal(closeCalls, 3);
+      assert.equal(closeFrontendCalls, 1);
+      assert.deepEqual(mock.quitAndInstallCalls, [[false, true]]);
+
+      // Subsequent stop() after successful close is a clean no-op
+      await controller.stop({ propagateErrors: true });
+      assert.equal(closeCalls, 3);
+      updater.dispose();
+
+      // Default stop() without propagateErrors preserves non-throwing graceful behavior
+      let normalCloseCalls = 0;
+      const normalController = await createDesktopBackendController({
+        baseDataDir: path.join(tmpDir, 'data-normal'),
+        preferredPort: 0,
+        pollIntervalMs: 0,
+        env: { ...process.env, NODE_ENV: 'production' },
+        discoverFn: async () => null,
+        inspectPgdataLockFn: () => ({ locked: false, holderPid: null, lockId: null }),
+        createAppFn: async () => ({
+          app: (_req: unknown, res: { statusCode: number; end: (s: string) => void }) => {
+            res.statusCode = 200;
+            res.end('ok');
+          },
+          closeFrontend: async () => {},
+          close: async () => {
+            normalCloseCalls += 1;
+            throw new Error('non-fatal close error');
+          },
+        }) as unknown as Awaited<ReturnType<typeof import('../app').createApp>>,
+      });
+      await assert.doesNotReject(() => normalController.stop());
+      assert.equal(normalCloseCalls, 1);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

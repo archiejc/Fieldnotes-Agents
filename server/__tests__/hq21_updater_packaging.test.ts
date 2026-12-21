@@ -62,16 +62,40 @@ type MergeMod = {
 };
 
 type CiBuildMod = {
+  isFormalReleaseTag(env?: Record<string, string | undefined>): boolean;
   planDesktopBuild(input: {
     platform: 'mac' | 'win';
     arch: 'arm64' | 'x64';
     env: Record<string, string | undefined>;
     configPath?: string | null;
+    requireMacSigning?: boolean;
   }): {
     args: string[];
+    env: Record<string, string | undefined>;
     unsigned: boolean;
     notarized: boolean;
     excludedCanvasArch: string | null;
+    requireMacSigning: boolean;
+  };
+  findPackagedMacAppPath(input: {
+    releaseDir: string;
+    arch: 'arm64' | 'x64';
+  }): string;
+  verifyMacAppSigningAndNotarization(input: {
+    releaseDir: string;
+    arch: 'arm64' | 'x64';
+    expectedTeamId?: string;
+    execFileSyncFn?: (
+      cmd: string,
+      args: string[],
+      opts?: Record<string, unknown>,
+    ) => string | Buffer | { stdout?: string | Buffer; stderr?: string | Buffer };
+    tmpBaseDir?: string;
+  }): {
+    ok: boolean;
+    appPath: string;
+    zipVerified: boolean;
+    teamId: string | null;
   };
   buildMergedElectronBuilderConfig(input: {
     baseConfigPath?: string;
@@ -105,7 +129,7 @@ type CiBuildMod = {
 };
 
 async function withTmpDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await fs.mkdtemp('/tmp/fn-hq21-agy-pkg-');
+  const dir = await fs.mkdtemp('/tmp/fn-hq21-agy-fix-rel-');
   try {
     return await fn(dir);
   } finally {
@@ -798,5 +822,387 @@ describe('hq#21 Desktop Auto-Updater Packaging, Metadata Merge & CI Gate', () =>
       assert.equal(parsedAppUpdate.repo, 'Fieldnotes-Agents');
       assert.equal(parsedAppUpdate.releaseType, 'release');
     });
+  });
+
+  it('7. fails fast on formal release tags with missing macOS signing/notarization credentials while preserving preview/local/Windows fallback', async () => {
+    const ciBuildMod = (await import(
+      pathToFileURL(path.join(REPO_ROOT, 'scripts', 'ci-build-desktop.mjs')).href
+    )) as CiBuildMod;
+
+    const fullMacSecrets = {
+      CSC_LINK: 'base64-dev-id-cert',
+      CSC_KEY_PASSWORD: 'cert-password',
+      APPLE_ID: 'release@example.com',
+      APPLE_APP_SPECIFIC_PASSWORD: 'app-specific-password',
+      APPLE_TEAM_ID: 'ABCDE12345',
+    };
+
+    assert.equal(ciBuildMod.isFormalReleaseTag({ GITHUB_REF: 'refs/tags/v0.1.5' }), true);
+    assert.equal(ciBuildMod.isFormalReleaseTag({ GITHUB_REF: 'refs/tags/v1.0.0-rc.1' }), true);
+    assert.equal(
+      ciBuildMod.isFormalReleaseTag({ FIELDNOTES_REQUIRE_MAC_SIGNING: '1' }),
+      true,
+    );
+    assert.equal(ciBuildMod.isFormalReleaseTag({ GITHUB_REF: 'refs/heads/main' }), false);
+    assert.equal(ciBuildMod.isFormalReleaseTag({ GITHUB_REF: '' }), false);
+    assert.equal(ciBuildMod.isFormalReleaseTag({}), false);
+
+    // Formal tag rejects empty and partial secrets for BOTH arm64 and x64
+    const requiredKeys = Object.keys(fullMacSecrets) as Array<keyof typeof fullMacSecrets>;
+    for (const arch of ['arm64', 'x64'] as const) {
+      assert.throws(
+        () =>
+          ciBuildMod.planDesktopBuild({
+            platform: 'mac',
+            arch,
+            env: { GITHUB_REF: 'refs/tags/v0.1.5' },
+          }),
+        (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          return requiredKeys.every((k) => msg.includes(k));
+        },
+        `Expected empty formal-tag secrets to list all 5 missing creds for mac-${arch}`,
+      );
+
+      for (const omitKey of ['CSC_LINK', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID'] as const) {
+        const partialEnv: Record<string, string | undefined> = {
+          GITHUB_REF: 'refs/tags/v0.1.5',
+          ...fullMacSecrets,
+          [omitKey]: '   ',
+        };
+        assert.throws(
+          () =>
+            ciBuildMod.planDesktopBuild({
+              platform: 'mac',
+              arch,
+              env: partialEnv,
+            }),
+          new RegExp(`missing:.*${omitKey}`),
+          `Expected formal-tag failure when ${omitKey} is blank for mac-${arch}`,
+        );
+      }
+
+      // Full 5 secrets succeed without downgrading
+      const okPlan = ciBuildMod.planDesktopBuild({
+        platform: 'mac',
+        arch,
+        env: { GITHUB_REF: 'refs/tags/v0.1.5', ...fullMacSecrets },
+      });
+      assert.equal(okPlan.unsigned, false);
+      assert.equal(okPlan.notarized, true);
+      assert.equal(okPlan.requireMacSigning, true);
+      assert.equal(okPlan.args.includes('-c.mac.identity=null'), false);
+    }
+
+    // CLI flag --require-mac-signing enforces signing even without GITHUB_REF
+    await assert.rejects(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          try {
+            execFileSync(
+              process.execPath,
+              [
+                path.join(REPO_ROOT, 'scripts', 'ci-build-desktop.mjs'),
+                '--platform=mac',
+                '--arch=arm64',
+                '--dry-run',
+                '--require-mac-signing',
+              ],
+              {
+                cwd: REPO_ROOT,
+                env: {
+                  PATH: process.env.PATH ?? '',
+                  HOME: process.env.HOME ?? '',
+                },
+                stdio: 'pipe',
+              },
+            );
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        }),
+      (err: unknown) => {
+        const stderr = String((err as { stderr?: Buffer | string }).stderr ?? '');
+        return (
+          stderr.includes('CSC_LINK') &&
+          stderr.includes('APPLE_TEAM_ID')
+        );
+      },
+    );
+
+    // Preview / local / workflow_dispatch fallback stays unsigned
+    for (const env of [
+      { GITHUB_REF: 'refs/heads/main' },
+      { GITHUB_REF: '' },
+      { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
+      {},
+    ]) {
+      const previewPlan = ciBuildMod.planDesktopBuild({
+        platform: 'mac',
+        arch: 'arm64',
+        env,
+      });
+      assert.equal(previewPlan.unsigned, true);
+      assert.equal(previewPlan.notarized, false);
+      assert.equal(previewPlan.requireMacSigning, false);
+      assert.ok(previewPlan.args.includes('-c.mac.identity=null'));
+    }
+
+    // Windows x64 remains allowed unsigned even on formal release tags
+    const winTagPlan = ciBuildMod.planDesktopBuild({
+      platform: 'win',
+      arch: 'x64',
+      env: { GITHUB_REF: 'refs/tags/v0.1.5' },
+    });
+    assert.equal(winTagPlan.unsigned, true);
+    assert.equal(winTagPlan.notarized, false);
+    assert.equal(winTagPlan.requireMacSigning, false);
+  });
+
+  it('8. verifies real inner macOS .app signature & notarization (packaged + extracted zip) and rejects ad-hoc, bad team, or tool failures without touching .dmg', async () => {
+    const ciBuildMod = (await import(
+      pathToFileURL(path.join(REPO_ROOT, 'scripts', 'ci-build-desktop.mjs')).href
+    )) as CiBuildMod;
+
+    const validCodesignStderr = [
+      'Executable=/Applications/FieldNotes.app/Contents/MacOS/FieldNotes',
+      'Identifier=com.fieldnotes.desktop',
+      'Format=app bundle with Mach-O thin (arm64)',
+      'Authority=Developer ID Application: FieldNotes Inc (ABCDE12345)',
+      'Authority=Developer ID Certification Authority',
+      'TeamIdentifier=ABCDE12345',
+    ].join('\n');
+
+    await withTmpDir(async (tmpDir) => {
+      // Positive test for mac-arm64 and electron-builder mac/ (x64)
+      for (const spec of [
+        { arch: 'arm64' as const, appSubdir: 'mac-arm64' },
+        { arch: 'x64' as const, appSubdir: 'mac' },
+      ]) {
+        const relDir = path.join(tmpDir, `rel-${spec.arch}`);
+        const appPath = path.join(relDir, spec.appSubdir, 'FieldNotes.app');
+        await fs.mkdir(appPath, { recursive: true });
+        await fs.writeFile(path.join(relDir, `FieldNotes-0.1.5-mac-${spec.arch}.dmg`), 'dmg');
+        await fs.writeFile(path.join(relDir, `FieldNotes-0.1.5-mac-${spec.arch}.zip`), 'zip');
+
+        const calls: Array<{ cmd: string; args: string[] }> = [];
+        const res = ciBuildMod.verifyMacAppSigningAndNotarization({
+          releaseDir: relDir,
+          arch: spec.arch,
+          expectedTeamId: 'ABCDE12345',
+          tmpBaseDir: tmpDir,
+          execFileSyncFn: (cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'ditto') {
+              const extractDir = args[3]!;
+              fsSync.mkdirSync(path.join(extractDir, 'FieldNotes.app'), { recursive: true });
+              return '';
+            }
+            if (cmd === 'codesign' && args[0] === '-dv') {
+              return { stdout: '', stderr: validCodesignStderr };
+            }
+            return '';
+          },
+        });
+
+        assert.equal(res.ok, true);
+        assert.equal(res.appPath, appPath);
+        assert.equal(res.zipVerified, true);
+        assert.equal(res.teamId, 'ABCDE12345');
+
+        // Confirm exact verification sequence on packaged app + ditto + extracted zip app
+        assert.deepEqual(
+          calls.map((c) => `${c.cmd} ${c.args[0]}`),
+          [
+            'codesign --verify',
+            'codesign -dv',
+            'spctl --assess',
+            'xcrun stapler',
+            'ditto -x',
+            'codesign --verify',
+            'codesign -dv',
+            'spctl --assess',
+            'xcrun stapler',
+          ],
+        );
+        assert.ok(calls[0]!.args.includes('--deep'));
+        assert.ok(calls[0]!.args.includes('--strict'));
+        assert.ok(calls[2]!.args.includes('--type'));
+        assert.ok(calls[2]!.args.includes('exec'));
+        assert.ok(calls[3]!.args.includes('validate'));
+        assert.ok(calls[4]!.args.includes('-k'));
+
+        // NEVER run codesign, spctl, or stapler on any .dmg container file
+        for (const call of calls) {
+          for (const arg of call.args) {
+            assert.equal(
+              arg.toLowerCase().endsWith('.dmg'),
+              false,
+              `Verification must not touch outer .dmg container (${call.cmd} ${call.args.join(' ')})`,
+            );
+          }
+        }
+      }
+
+      // Negative test: missing .app bundle
+      const emptyRel = path.join(tmpDir, 'rel-empty');
+      await fs.mkdir(emptyRel, { recursive: true });
+      assert.throws(
+        () =>
+          ciBuildMod.verifyMacAppSigningAndNotarization({
+            releaseDir: emptyRel,
+            arch: 'arm64',
+            execFileSyncFn: () => '',
+            tmpBaseDir: tmpDir,
+          }),
+        /unable to locate packaged macos \.app/i,
+      );
+
+      // Prepare single .app for negative signature / tool checks
+      const negRel = path.join(tmpDir, 'rel-neg');
+      await fs.mkdir(path.join(negRel, 'mac-arm64', 'FieldNotes.app'), { recursive: true });
+
+      // Ad-hoc signature
+      assert.throws(
+        () =>
+          ciBuildMod.verifyMacAppSigningAndNotarization({
+            releaseDir: negRel,
+            arch: 'arm64',
+            expectedTeamId: 'ABCDE12345',
+            tmpBaseDir: tmpDir,
+            execFileSyncFn: (cmd, args) =>
+              cmd === 'codesign' && args[0] === '-dv' ? 'Signature=adhoc\n' : '',
+          }),
+        /ad-hoc/i,
+      );
+
+      // Missing Developer ID Application authority
+      assert.throws(
+        () =>
+          ciBuildMod.verifyMacAppSigningAndNotarization({
+            releaseDir: negRel,
+            arch: 'arm64',
+            expectedTeamId: 'ABCDE12345',
+            tmpBaseDir: tmpDir,
+            execFileSyncFn: (cmd, args) =>
+              cmd === 'codesign' && args[0] === '-dv'
+                ? 'Authority=Apple Development: Test\nTeamIdentifier=ABCDE12345\n'
+                : '',
+          }),
+        /Developer ID Application:/,
+      );
+
+      // Mismatched TeamIdentifier (including prefix mismatch)
+      assert.throws(
+        () =>
+          ciBuildMod.verifyMacAppSigningAndNotarization({
+            releaseDir: negRel,
+            arch: 'arm64',
+            expectedTeamId: 'ABCDE1234',
+            tmpBaseDir: tmpDir,
+            execFileSyncFn: (cmd, args) =>
+              cmd === 'codesign' && args[0] === '-dv' ? validCodesignStderr : '',
+          }),
+        /TeamIdentifier/,
+      );
+
+      // codesign --verify failure
+      assert.throws(
+        () =>
+          ciBuildMod.verifyMacAppSigningAndNotarization({
+            releaseDir: negRel,
+            arch: 'arm64',
+            expectedTeamId: 'ABCDE12345',
+            tmpBaseDir: tmpDir,
+            execFileSyncFn: (cmd, args) => {
+              if (cmd === 'codesign' && args[0] === '--verify') {
+                throw new Error('code object is not signed at all');
+              }
+              return '';
+            },
+          }),
+        /codesign verification failed/i,
+      );
+
+      // spctl failure
+      assert.throws(
+        () =>
+          ciBuildMod.verifyMacAppSigningAndNotarization({
+            releaseDir: negRel,
+            arch: 'arm64',
+            expectedTeamId: 'ABCDE12345',
+            tmpBaseDir: tmpDir,
+            execFileSyncFn: (cmd, args) => {
+              if (cmd === 'codesign' && args[0] === '-dv') return validCodesignStderr;
+              if (cmd === 'spctl') throw new Error('rejected');
+              return '';
+            },
+          }),
+        /spctl verification failed/i,
+      );
+
+      // stapler validate failure
+      assert.throws(
+        () =>
+          ciBuildMod.verifyMacAppSigningAndNotarization({
+            releaseDir: negRel,
+            arch: 'arm64',
+            expectedTeamId: 'ABCDE12345',
+            tmpBaseDir: tmpDir,
+            execFileSyncFn: (cmd, args) => {
+              if (cmd === 'codesign' && args[0] === '-dv') return validCodesignStderr;
+              if (cmd === 'xcrun') throw new Error('does not have a ticket stapled to it');
+              return '';
+            },
+          }),
+        /xcrun verification failed/i,
+      );
+    });
+  });
+
+  it('9. wires GITHUB_REF into release.yml desktop-build and scopes macOS signing/notarization release notes to bundled FieldNotes.app', async () => {
+    const releaseRaw = await fs.readFile(
+      path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'),
+      'utf8',
+    );
+    const releaseDoc = yaml.load(releaseRaw) as {
+      jobs: {
+        'desktop-build': {
+          steps: Array<{
+            name?: string;
+            env?: Record<string, string>;
+            run?: string;
+          }>;
+        };
+        'publish-release': {
+          steps: Array<{
+            name?: string;
+            run?: string;
+          }>;
+        };
+      };
+    };
+
+    const buildStep = releaseDoc.jobs['desktop-build'].steps.find(
+      (s) => s.name === 'Build & stage desktop installer',
+    );
+    assert.ok(buildStep, 'desktop-build must include Build & stage desktop installer step');
+    assert.equal(buildStep.env?.GITHUB_REF, '${{ github.ref }}');
+    assert.equal(
+      buildStep.run?.trim(),
+      'node scripts/ci-build-desktop.mjs --platform=${{ matrix.platform }} --arch=${{ matrix.arch }} --stage-dir=artifacts/desktop',
+    );
+
+    const notesStep = releaseDoc.jobs['publish-release'].steps.find((s) =>
+      s.run?.includes('release-notes.md'),
+    );
+    assert.ok(notesStep);
+    const notes = notesStep.run ?? '';
+    assert.match(notes, /bundled `FieldNotes\.app` inside both the `\.dmg` disk image and `\.zip` auto-update archive is Apple Developer ID signed and notarized/i);
+    assert.match(notes, /outer `\.dmg` container itself is not separately signed or notarized/i);
+    assert.match(notes, /codesign.*spctl.*stapler/i);
+    assert.match(notes, /Windows SmartScreen/i);
+    assert.match(notes, /Built-in desktop auto-updater/i);
   });
 });

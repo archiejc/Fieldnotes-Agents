@@ -93,6 +93,7 @@ jobs:
 
       - name: Build & stage desktop installer
         env:
+          GITHUB_REF: ${{ github.ref }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -167,7 +168,7 @@ jobs:
           - Built-in desktop auto-updater powered by GitHub Releases checks for updates automatically, downloads new versions in-app, and lets you restart to install.
 
           ### Signing & First-Launch Notes
-          - **macOS (`arm64` & `x64`)**: installers and update archives are Apple Developer ID signed and notarized.
+          - **macOS (`arm64` & `x64`)**: the bundled `FieldNotes.app` inside both the `.dmg` disk image and `.zip` auto-update archive is Apple Developer ID signed and notarized (verified before upload with `codesign`, `spctl`, and `stapler`; the outer `.dmg` container itself is not separately signed or notarized).
           - **Windows (`x64` NSIS)**: installer is currently unsigned and may trigger Windows SmartScreen — click **More info -> Run anyway** to proceed.
           EOF
 

@@ -194,24 +194,39 @@ function broadcastUpdaterState(state) {
   }
 }
 
-function stopBackendBeforeQuit() {
+function stopBackendBeforeQuit({ forInstall = false } = {}) {
+  updaterController?.stopTimers?.();
   if (shutdownPromise) {
     return shutdownPromise;
   }
   const ctrl = backendController;
   // Keep before-quit guarded until PGlite has finished flushing.
   shutdownPromise = Promise.resolve()
-    .then(() => ctrl?.stop())
+    .then(() => ctrl?.stop(forInstall ? { propagateErrors: true } : undefined))
     .then(() => {
       isShuttingDown = true;
       backendController = null;
-      updaterController?.dispose();
     })
     .catch((error) => {
-      shutdownPromise = null;
-      throw error;
+      if (forInstall) {
+        isShuttingDown = false;
+        shutdownPromise = null;
+        backendController = ctrl;
+        throw error;
+      }
+      isShuttingDown = true;
+      backendController = null;
     });
   return shutdownPromise;
+}
+
+function relaunchCurrentApp() {
+  if (typeof app.relaunch === 'function') {
+    app.relaunch();
+  }
+  if (typeof app.quit === 'function') {
+    app.quit();
+  }
 }
 
 function getOrCreateUpdaterController() {
@@ -226,6 +241,7 @@ function getOrCreateUpdaterController() {
     writeDismissedVersion: writePersistedDismissedVersionSync,
     onStateChange: broadcastUpdaterState,
     stopBackendBeforeQuit,
+    relaunchCurrentApp,
   });
   return updaterController;
 }
@@ -690,6 +706,10 @@ if (gotLock) {
     void stopBackendBeforeQuit().then(() => app.quit()).catch(() => {
       process.stderr.write('[fieldnotes-desktop] Backend shutdown failed. Quit cancelled.\n');
     });
+  });
+
+  app.on('will-quit', () => {
+    updaterController?.dispose();
   });
 }
 

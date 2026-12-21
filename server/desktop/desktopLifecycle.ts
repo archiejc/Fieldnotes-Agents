@@ -59,7 +59,7 @@ export interface DesktopBackendController {
   getInstanceId(): string;
   isWaitingForHeadlessRelease(): boolean;
   checkExternalHealthNow(): Promise<void>;
-  stop(): Promise<void>;
+  stop(options?: { propagateErrors?: boolean }): Promise<void>;
 }
 
 async function listenLoopback(httpServer: http.Server, preferredPort: number): Promise<number> {
@@ -120,7 +120,17 @@ export async function createDesktopBackendController(options: DesktopBackendCont
   let mode: 'embedded' | 'reused' = 'embedded';
   let currentOrigin = '';
   let currentInstanceId = '';
-  let embeddedHandle: { httpServer: http.Server; appInstance: AppInstance; instanceId: string; port: number } | null = null;
+  let embeddedHandle: {
+    httpServer: http.Server;
+    appInstance: AppInstance;
+    instanceId: string;
+    port: number;
+    httpClosed?: boolean;
+    frontendClosed?: boolean;
+    instanceRemoved?: boolean;
+  } | null = null;
+  let pendingCloseAppInstance: AppInstance | null = null;
+  let stopInFlight: Promise<void> | null = null;
   let reusedTarget: DiscoveredFieldnotesInstance | null = null;
   let waitingForHeadlessRelease = false;
   let healthTimer: NodeJS.Timeout | null = null;
@@ -141,18 +151,41 @@ export async function createDesktopBackendController(options: DesktopBackendCont
     healthTimer.unref?.();
   };
 
-  const stopEmbedded = async () => {
+  const stopEmbedded = async (propagateErrors: boolean) => {
     const active = embeddedHandle;
-    embeddedHandle = null;
-    if (!active) return;
-    removeInstanceRecordIfOwned(baseDataDir, active.instanceId);
-    await new Promise<void>((resolve) => {
-      active.httpServer.close(() => resolve());
-      active.httpServer.closeIdleConnections?.();
-      active.httpServer.closeAllConnections?.();
-    }).catch(() => undefined);
-    await active.appInstance.closeFrontend().catch(() => undefined);
-    await active.appInstance.close().catch(() => undefined);
+    if (active) {
+      if (!active.instanceRemoved) {
+        removeInstanceRecordIfOwned(baseDataDir, active.instanceId);
+        active.instanceRemoved = true;
+      }
+      if (!active.httpClosed) {
+        await new Promise<void>((resolve) => {
+          active.httpServer.close(() => resolve());
+          active.httpServer.closeIdleConnections?.();
+          active.httpServer.closeAllConnections?.();
+        }).catch(() => undefined);
+        active.httpClosed = true;
+      }
+      if (!active.frontendClosed) {
+        await active.appInstance.closeFrontend().catch(() => undefined);
+        active.frontendClosed = true;
+      }
+      pendingCloseAppInstance = active.appInstance;
+      embeddedHandle = null;
+    }
+
+    const appToClose = pendingCloseAppInstance;
+    if (!appToClose) {
+      return;
+    }
+
+    if (propagateErrors) {
+      await appToClose.close();
+      pendingCloseAppInstance = null;
+    } else {
+      await appToClose.close().catch(() => undefined);
+      pendingCloseAppInstance = null;
+    }
   };
 
   const bootEmbeddedLocked = async () => {
@@ -272,13 +305,22 @@ export async function createDesktopBackendController(options: DesktopBackendCont
     getInstanceId: () => currentInstanceId,
     isWaitingForHeadlessRelease: () => waitingForHeadlessRelease,
     checkExternalHealthNow,
-    async stop() {
-      if (stopped) return;
-      stopped = true;
+    async stop(stopOptions?: { propagateErrors?: boolean }) {
+      const propagateErrors = Boolean(stopOptions?.propagateErrors);
+      if (stopped && !pendingCloseAppInstance && !embeddedHandle) return;
+      if (stopInFlight) return stopInFlight;
       waitingForHeadlessRelease = false;
       stopHealthMonitor();
       reusedTarget = null;
-      await stopEmbedded();
+      stopInFlight = (async () => {
+        try {
+          await stopEmbedded(propagateErrors);
+          stopped = true;
+        } finally {
+          stopInFlight = null;
+        }
+      })();
+      return stopInFlight;
     },
   };
 }

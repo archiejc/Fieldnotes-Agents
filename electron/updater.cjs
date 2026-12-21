@@ -206,6 +206,7 @@ function createDesktopUpdater(options = {}) {
     writeDismissedVersion = (v) => v,
     onStateChange = () => {},
     stopBackendBeforeQuit = async () => {},
+    relaunchCurrentApp = () => {},
     setTimeoutFn = setTimeout,
     clearTimeoutFn = clearTimeout,
     setIntervalFn = setInterval,
@@ -232,6 +233,8 @@ function createDesktopUpdater(options = {}) {
     lastCheckedAt: null,
     errorMessage: null,
     errorSource: null,
+    errorPhase: null,
+    canRelaunchApp: false,
     isPackaged: Boolean(isPackaged),
     menuRequestId: 0,
   };
@@ -249,6 +252,8 @@ function createDesktopUpdater(options = {}) {
   let downloadPromise = null;
   let downloadFailureHandled = false;
   let installInProgress = false;
+  let backendStoppedForInstall = false;
+  let relaunchInProgress = false;
 
   function emitState() {
     try {
@@ -268,6 +273,8 @@ function createDesktopUpdater(options = {}) {
       downloadFailureHandled = true;
       state.status = 'error';
       state.errorSource = 'manual';
+      state.errorPhase = 'download';
+      state.canRelaunchApp = false;
       state.errorMessage = sanitizeErrorMessage(err, true);
       state.progress = null;
       emitState();
@@ -281,6 +288,8 @@ function createDesktopUpdater(options = {}) {
     if (manual) {
       state.status = 'error';
       state.errorSource = 'manual';
+      state.errorPhase = 'check';
+      state.canRelaunchApp = false;
       state.errorMessage = sanitizeErrorMessage(err, true);
       state.progress = null;
       if (!validateReleasePageUrl(state.releaseUrl).ok) {
@@ -293,6 +302,8 @@ function createDesktopUpdater(options = {}) {
           ? stateBeforeAutoCheck
           : 'idle';
       state.errorSource = 'auto';
+      state.errorPhase = null;
+      state.canRelaunchApp = false;
       state.errorMessage = sanitizeErrorMessage(err, false);
     }
     emitState();
@@ -325,6 +336,8 @@ function createDesktopUpdater(options = {}) {
         if (state.status !== 'checking') {
           stateBeforeAutoCheck = state.status;
           state.status = 'checking';
+          state.errorPhase = null;
+          state.canRelaunchApp = false;
           emitState();
         }
       },
@@ -340,6 +353,8 @@ function createDesktopUpdater(options = {}) {
         state.lastCheckedAt = now().toISOString();
         state.errorMessage = null;
         state.errorSource = null;
+        state.errorPhase = null;
+        state.canRelaunchApp = false;
         emitState();
       },
       'update-not-available': () => {
@@ -353,6 +368,8 @@ function createDesktopUpdater(options = {}) {
         state.lastCheckedAt = now().toISOString();
         state.errorMessage = null;
         state.errorSource = null;
+        state.errorPhase = null;
+        state.canRelaunchApp = false;
         emitState();
       },
       'download-progress': (progressInfo) => {
@@ -366,6 +383,8 @@ function createDesktopUpdater(options = {}) {
         };
         state.errorMessage = null;
         state.errorSource = null;
+        state.errorPhase = null;
+        state.canRelaunchApp = false;
         emitState();
       },
       'update-downloaded': (info) => {
@@ -395,9 +414,21 @@ function createDesktopUpdater(options = {}) {
         };
         state.errorMessage = null;
         state.errorSource = null;
+        state.errorPhase = null;
+        state.canRelaunchApp = false;
         emitState();
       },
       error: (err) => {
+        if (installInProgress || (state.status === 'downloaded' && backendStoppedForInstall)) {
+          installInProgress = false;
+          state.status = 'error';
+          state.errorSource = 'manual';
+          state.errorPhase = 'install';
+          state.canRelaunchApp = Boolean(backendStoppedForInstall);
+          state.errorMessage = sanitizeErrorMessage(err, true);
+          emitState();
+          return;
+        }
         if (downloadPromise) {
           applyFailure({ err, manual: true, duringDownload: true });
           return;
@@ -411,6 +442,8 @@ function createDesktopUpdater(options = {}) {
         }
         // Unsolicited error outside active manual request: keep non-error status
         state.errorSource = 'auto';
+        state.errorPhase = null;
+        state.canRelaunchApp = false;
         state.errorMessage = sanitizeErrorMessage(err, false);
         emitState();
       },
@@ -426,7 +459,7 @@ function createDesktopUpdater(options = {}) {
     return autoUpdater;
   }
 
-  function clearTimers() {
+  function stopTimers() {
     if (initialTimer !== null) {
       clearTimeoutFn(initialTimer);
       initialTimer = null;
@@ -460,7 +493,7 @@ function createDesktopUpdater(options = {}) {
 
   function dispose() {
     disposed = true;
-    clearTimers();
+    stopTimers();
     detachListeners();
   }
 
@@ -474,6 +507,8 @@ function createDesktopUpdater(options = {}) {
       if (manual) {
         state.status = 'unsupported';
         state.errorSource = null;
+        state.errorPhase = null;
+        state.canRelaunchApp = false;
         state.errorMessage = null;
         state.progress = null;
         emitState();
@@ -481,8 +516,13 @@ function createDesktopUpdater(options = {}) {
       return getState();
     }
 
-    // Never let any check clobber an active download or ready-to-install update
-    if (state.status === 'downloading' || state.status === 'downloaded' || downloadPromise) {
+    // Never let any check clobber an active download, ready-to-install update, or stopped-backend install recovery state
+    if (
+      state.status === 'downloading' ||
+      state.status === 'downloaded' ||
+      downloadPromise ||
+      backendStoppedForInstall
+    ) {
       return getState();
     }
 
@@ -499,6 +539,8 @@ function createDesktopUpdater(options = {}) {
       stateBeforeAutoCheck = state.status;
     }
     state.status = 'checking';
+    state.errorPhase = null;
+    state.canRelaunchApp = false;
     if (manual) {
       state.errorMessage = null;
       state.errorSource = null;
@@ -534,6 +576,9 @@ function createDesktopUpdater(options = {}) {
     if (downloadPromise) {
       return downloadPromise;
     }
+    if (state.status === 'error' && state.errorPhase === 'install' && state.canRelaunchApp) {
+      return getState();
+    }
     if (!state.availableVersion || (state.status !== 'available' && state.status !== 'error')) {
       return getState();
     }
@@ -548,6 +593,8 @@ function createDesktopUpdater(options = {}) {
     };
     state.errorMessage = null;
     state.errorSource = null;
+    state.errorPhase = null;
+    state.canRelaunchApp = false;
     emitState();
 
     downloadPromise = (async () => {
@@ -569,28 +616,74 @@ function createDesktopUpdater(options = {}) {
   }
 
   async function quitAndInstall() {
+    if (
+      state.status === 'error' &&
+      state.errorPhase === 'install' &&
+      state.canRelaunchApp &&
+      backendStoppedForInstall
+    ) {
+      if (relaunchInProgress) {
+        return { ok: true, action: 'relaunch', reason: 'already_relaunching' };
+      }
+      relaunchInProgress = true;
+      try {
+        await relaunchCurrentApp();
+        return { ok: true, action: 'relaunch' };
+      } catch (err) {
+        relaunchInProgress = false;
+        state.errorMessage = sanitizeErrorMessage(err, true);
+        emitState();
+        return { ok: false, reason: 'relaunch_failed', errorMessage: state.errorMessage };
+      }
+    }
+
     if (installInProgress) {
       return { ok: true, reason: 'already_installing' };
     }
-    if (state.status !== 'downloaded') {
+    const isShutdownRetry =
+      state.status === 'error' &&
+      state.errorPhase === 'shutdown' &&
+      Boolean(state.availableVersion);
+    if (state.status !== 'downloaded' && !isShutdownRetry) {
       return { ok: false, reason: 'not_downloaded' };
     }
 
     installInProgress = true;
-    clearTimers();
+    stopTimers();
+
+    if (!backendStoppedForInstall) {
+      try {
+        await stopBackendBeforeQuit({ forInstall: true });
+        backendStoppedForInstall = true;
+      } catch (err) {
+        installInProgress = false;
+        backendStoppedForInstall = false;
+        state.status = 'error';
+        state.errorSource = 'manual';
+        state.errorPhase = 'shutdown';
+        state.canRelaunchApp = false;
+        state.errorMessage = sanitizeErrorMessage(err, true);
+        emitState();
+        return { ok: false, reason: 'shutdown_failed', errorMessage: state.errorMessage };
+      }
+    }
 
     try {
-      await stopBackendBeforeQuit();
       const updater = ensureAutoUpdater();
       if (!updater || typeof updater.quitAndInstall !== 'function') {
         throw new Error('Desktop updater install API is unavailable.');
       }
       updater.quitAndInstall(false, true);
+      if (state.status === 'error' && state.errorPhase === 'install') {
+        return { ok: false, reason: 'install_failed', errorMessage: state.errorMessage };
+      }
       return { ok: true };
     } catch (err) {
       installInProgress = false;
       state.status = 'error';
       state.errorSource = 'manual';
+      state.errorPhase = 'install';
+      state.canRelaunchApp = Boolean(backendStoppedForInstall);
       state.errorMessage = sanitizeErrorMessage(err, true);
       emitState();
       return { ok: false, reason: 'install_failed', errorMessage: state.errorMessage };
@@ -648,6 +741,7 @@ function createDesktopUpdater(options = {}) {
 
   return {
     start,
+    stopTimers,
     dispose,
     getState,
     checkForUpdates,

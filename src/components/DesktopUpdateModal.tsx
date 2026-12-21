@@ -5,9 +5,10 @@ import {
   clampPercent,
   formatByteSize,
   formatVersionTag,
+  resolveUpdateErrorRecoveryMode,
   sanitizePlainReleaseNotes,
   useDesktopUpdater,
-  type DesktopUpdateStatus,
+  type DesktopUpdateState,
 } from '../domain/desktopUpdater';
 
 export interface DesktopUpdateModalProps {
@@ -30,9 +31,9 @@ function formatReleaseDate(raw: string | null | undefined, isEn: boolean): strin
   return d.toLocaleDateString(isEn ? 'en-US' : 'zh-CN', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
-function resolveModalCopy(status: DesktopUpdateStatus, isEn: boolean): { title: string; subtitle: string } {
+function resolveModalCopy(state: DesktopUpdateState, isEn: boolean): { title: string; subtitle: string } {
   const t = (zh: string, en: string) => (isEn ? en : zh);
-  switch (status) {
+  switch (state.status) {
     case 'checking':
       return {
         title: t('正在检查更新', 'Checking for updates'),
@@ -63,11 +64,31 @@ function resolveModalCopy(status: DesktopUpdateStatus, isEn: boolean): { title: 
         title: t('桌面更新说明', 'Desktop updates'),
         subtitle: t('自动更新仅在正式打包的桌面客户端中可用。', 'Automatic updates are only available in packaged desktop builds.'),
       };
-    case 'error':
+    case 'error': {
+      const recoveryMode = resolveUpdateErrorRecoveryMode(state);
+      if (recoveryMode === 'relaunch') {
+        return {
+          title: t('安装未能完成', 'Update install failed'),
+          subtitle: t(
+            '本地服务已停止。请重启原版 FieldNotes 恢复工作，或前往发布页手动下载安装。',
+            'The local service has already stopped. Relaunch FieldNotes to resume working, or download from the release page.',
+          ),
+        };
+      }
+      if (recoveryMode === 'retry_install') {
+        return {
+          title: t('未能安全关闭本地服务', 'Could not stop local service'),
+          subtitle: t(
+            '本地数据关闭失败，尚未开始安装更新。请重试安装或前往发布页下载。',
+            'Local data did not close cleanly, so installation was not started. Retry install or visit the release page.',
+          ),
+        };
+      }
       return {
         title: t('检查更新失败', 'Update check failed'),
         subtitle: t('请检查网络连接后重试，或直接打开版本发布页下载。', 'Check your network connection and retry, or download from the release page.'),
       };
+    }
     default:
       return {
         title: t('软件更新', 'Software update'),
@@ -96,7 +117,8 @@ export function DesktopUpdateModal({ locale }: DesktopUpdateModalProps) {
 
   if (!isAvailable || !modalOpen || !state) return null;
 
-  const { title, subtitle } = resolveModalCopy(state.status, isEn);
+  const { title, subtitle } = resolveModalCopy(state, isEn);
+  const recoveryMode = resolveUpdateErrorRecoveryMode(state);
   const currentTag = formatVersionTag(state.currentVersion) || state.currentVersion;
   const availableTag = formatVersionTag(state.availableVersion);
   const showTargetVersion =
@@ -238,7 +260,11 @@ export function DesktopUpdateModal({ locale }: DesktopUpdateModalProps) {
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span className="min-w-0 break-words">
                 {state.errorMessage?.trim() ||
-                  t('暂时无法获取更新信息，请稍后重试。', 'Unable to fetch update information right now. Please try again later.')}
+                  (recoveryMode === 'relaunch'
+                    ? t('安装更新时发生异常，请重启原应用恢复工作。', 'An error occurred while installing the update. Relaunch FieldNotes to resume working.')
+                    : recoveryMode === 'retry_install'
+                      ? t('关闭本地服务时发生异常，尚未开始安装。', 'An error occurred while stopping the local service. Installation was not started.')
+                      : t('暂时无法获取更新信息，请稍后重试。', 'Unable to fetch update information right now. Please try again later.'))}
               </span>
             </div>
           )}
@@ -405,20 +431,63 @@ export function DesktopUpdateModal({ locale }: DesktopUpdateModalProps) {
                 <button
                   type="button"
                   data-testid="desktop-update-footer-close-btn"
+                  disabled={installing}
                   onClick={closeModal}
                   className={CLS_SECONDARY}
                 >
                   {t('关闭', 'Close')}
                 </button>
-                <button
-                  type="button"
-                  data-testid="desktop-update-retry-btn"
-                  onClick={() => void updater.checkForUpdates()}
-                  className={CLS_PRIMARY}
-                >
-                  <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t('重试', 'Retry')}</span>
-                </button>
+                {recoveryMode === 'relaunch' ? (
+                  <button
+                    type="button"
+                    data-testid="desktop-update-relaunch-btn"
+                    disabled={installing}
+                    onClick={() => void updater.quitAndInstall()}
+                    className={CLS_PRIMARY}
+                  >
+                    {installing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                        <span>{t('正在重启…', 'Relaunching…')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t('重启原应用', 'Relaunch FieldNotes')}</span>
+                      </>
+                    )}
+                  </button>
+                ) : recoveryMode === 'retry_install' ? (
+                  <button
+                    type="button"
+                    data-testid="desktop-update-retry-install-btn"
+                    disabled={installing}
+                    onClick={() => void updater.quitAndInstall()}
+                    className={CLS_PRIMARY}
+                  >
+                    {installing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                        <span>{t('正在重启…', 'Restarting…')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t('重试安装', 'Retry install')}</span>
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="desktop-update-retry-btn"
+                    onClick={() => void updater.checkForUpdates()}
+                    className={CLS_PRIMARY}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('重试', 'Retry')}</span>
+                  </button>
+                )}
               </>
             )}
 

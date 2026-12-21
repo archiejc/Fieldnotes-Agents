@@ -23,7 +23,12 @@ import {
   SIDEKICK_CLI_ORDER, getCliHarnessCompactLabel, getCliHarnessDisplayName,
   isSupportedSidekickCliId, useLocale,
 } from '../domain/i18n';
-import { clampPercent, formatVersionTag, useDesktopUpdater } from '../domain/desktopUpdater';
+import {
+  clampPercent,
+  formatVersionTag,
+  resolveUpdateErrorRecoveryMode,
+  useDesktopUpdater,
+} from '../domain/desktopUpdater';
 import {
   CLS_BADGE_ACCENT, CLS_BADGE_ERR, CLS_BADGE_NEUTRAL, CLS_BADGE_OK,
   CLS_BTN_ACCENT_OUTLINE, CLS_BTN_DANGER, CLS_BTN_SECONDARY, CLS_CARD_OPT,
@@ -2034,6 +2039,9 @@ export function SidekickModelSetupCard({
           uState.status === 'available' ||
           uState.status === 'downloading' ||
           uState.status === 'downloaded';
+        const recoveryMode = resolveUpdateErrorRecoveryMode(uState);
+        const isInstallOrShutdownError =
+          recoveryMode === 'relaunch' || recoveryMode === 'retry_install';
         const statusText = (() => {
           switch (uState.status) {
             case 'checking':
@@ -2055,11 +2063,24 @@ export function SidekickModelSetupCard({
             case 'unsupported':
               return t('Auto-update unavailable in this build', '当前构建不支持自动更新');
             case 'error':
+              if (recoveryMode === 'relaunch') {
+                return t('Install failed — relaunch required', '安装失败，需重启原应用');
+              }
+              if (recoveryMode === 'retry_install') {
+                return t('Service stop failed — not installed', '关闭本地服务失败，未安装');
+              }
               return t('Update check failed', '检查更新失败');
             default:
               return t('Desktop app ready', '桌面端就绪');
           }
         })();
+        const buttonLabel = hasActionableUpdate
+          ? t('View update', '查看更新')
+          : recoveryMode === 'relaunch'
+            ? t('Recovery options', '查看恢复选项')
+            : recoveryMode === 'retry_install'
+              ? t('View details', '查看详情')
+              : t('Check for updates', '检查更新');
         return (
           <div
             data-testid="desktop-updater-settings-footer"
@@ -2088,7 +2109,7 @@ export function SidekickModelSetupCard({
               data-testid="desktop-updater-settings-check-btn"
               disabled={uState.status === 'checking'}
               onClick={() => {
-                if (hasActionableUpdate) {
+                if (hasActionableUpdate || isInstallOrShutdownError) {
                   updater.openModal();
                 } else {
                   updater.openModal();
@@ -2097,7 +2118,7 @@ export function SidekickModelSetupCard({
               }}
               className={CLS_BTN_SECONDARY}
             >
-              {hasActionableUpdate ? t('View update', '查看更新') : t('Check for updates', '检查更新')}
+              {buttonLabel}
             </button>
           </div>
         );

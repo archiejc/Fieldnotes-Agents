@@ -12,6 +12,10 @@ export type DesktopUpdateStatus =
 
 export type DesktopUpdateErrorSource = 'auto' | 'manual' | null;
 
+export type DesktopUpdateErrorPhase = 'check' | 'download' | 'shutdown' | 'install' | null;
+
+export type DesktopUpdateErrorRecoveryMode = 'relaunch' | 'retry_install' | 'retry_check' | 'none';
+
 export interface DesktopUpdateProgress {
   percent: number;
   transferred: number;
@@ -31,15 +35,24 @@ export interface DesktopUpdateState {
   lastCheckedAt: string | null;
   errorMessage: string | null;
   errorSource: DesktopUpdateErrorSource;
+  errorPhase?: DesktopUpdateErrorPhase;
+  canRelaunchApp?: boolean;
   isPackaged: boolean;
   menuRequestId: number;
 }
+
+export type DesktopQuitAndInstallResult = {
+  ok: boolean;
+  action?: 'install' | 'relaunch';
+  reason?: string;
+  errorMessage?: string;
+};
 
 export interface DesktopUpdaterBridge {
   getState: () => Promise<DesktopUpdateState>;
   checkForUpdates: () => Promise<DesktopUpdateState>;
   downloadUpdate: () => Promise<DesktopUpdateState>;
-  quitAndInstall: () => Promise<{ ok: boolean; reason?: string }>;
+  quitAndInstall: () => Promise<DesktopQuitAndInstallResult>;
   dismissVersion: (version: string | null) => Promise<DesktopUpdateState>;
   openReleasePage: (url?: string) => Promise<{ ok: boolean; url?: string; reason?: string }>;
   onStateChange: (listener: (state: DesktopUpdateState) => void) => () => void;
@@ -54,7 +67,7 @@ export interface DesktopUpdaterContextValue {
   closeModal: () => void;
   checkForUpdates: () => Promise<DesktopUpdateState | null>;
   downloadUpdate: () => Promise<DesktopUpdateState | null>;
-  quitAndInstall: () => Promise<{ ok: boolean; reason?: string }>;
+  quitAndInstall: () => Promise<DesktopQuitAndInstallResult>;
   dismissCurrentVersion: () => Promise<DesktopUpdateState | null>;
   openReleasePage: (url?: string) => Promise<{ ok: boolean; url?: string; reason?: string }>;
 }
@@ -97,6 +110,15 @@ export function shouldShowTopBarUpdateButton(state: DesktopUpdateState | null | 
     return state.dismissedVersion !== state.availableVersion;
   }
   return false;
+}
+
+export function resolveUpdateErrorRecoveryMode(
+  state: DesktopUpdateState | null | undefined,
+): DesktopUpdateErrorRecoveryMode {
+  if (!state || state.status !== 'error') return 'none';
+  if (state.errorPhase === 'install' && state.canRelaunchApp === true) return 'relaunch';
+  if (state.errorPhase === 'shutdown') return 'retry_install';
+  return 'retry_check';
 }
 
 export function clampPercent(percent: number): number {
@@ -194,7 +216,7 @@ export function DesktopUpdaterProvider({
   const applyIncomingState = useCallback((nextState: DesktopUpdateState | null | undefined) => {
     if (!nextState || typeof nextState !== 'object') return;
     setState(nextState);
-    if (nextState.status === 'error') {
+    if (nextState.status !== 'downloaded') {
       setInstalling(false);
     }
     const menuTx = resolveMenuRequestTransition(lastMenuRequestIdRef.current, nextState.menuRequestId);
@@ -266,7 +288,7 @@ export function DesktopUpdaterProvider({
     }
   }, [resolvedBridge, applyIncomingState]);
 
-  const quitAndInstall = useCallback(async (): Promise<{ ok: boolean; reason?: string }> => {
+  const quitAndInstall = useCallback(async (): Promise<DesktopQuitAndInstallResult> => {
     if (!resolvedBridge) return { ok: false, reason: 'unavailable' };
     setInstalling(true);
     try {
