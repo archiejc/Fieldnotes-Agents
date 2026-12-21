@@ -619,6 +619,24 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
       const imgJson = await imgRes.json() as { source: { id: string } };
       assert.deepEqual(fs.readFileSync(path.join(realWs, 'sources', 'alley-photo.png')), VALID_PNG_1X1);
 
+      const storage = h.appInstance.blobStorage;
+      const read = storage.readBlobBuffer;
+      try {
+        storage.readBlobBuffer = async () => { throw new Error('temporarily offline'); };
+        for (let i = 0; i < 2; i++) {
+          const sync = await fetch(h.baseUrl + '/api/projects/' + projectId + '/workspace-dir/sync', {
+            method: 'POST', headers: desktopHeaders(),
+          });
+          assert.equal(sync.status, 200);
+          assert.equal((await sync.json() as {removedStaleCount: number}).removedStaleCount, 0);
+          assert.deepEqual(fs.readFileSync(path.join(realWs, 'sources', 'alley-photo.png')), VALID_PNG_1X1);
+          const manifest = JSON.parse(fs.readFileSync(path.join(realWs, '.fieldnotes-mirror.json'), 'utf8'));
+          assert.ok(manifest.entries.some((e: {entityId: string}) => e.entityId === imgJson.source.id));
+        }
+      } finally {
+        storage.readBlobBuffer = read;
+      }
+
       // Upload note source (no blobKey -> .md)
       const noteRes = await fetch(`${h.baseUrl}/api/projects/${projectId}/sources/note`, {
         method: 'POST',
@@ -731,7 +749,7 @@ describe('hq23: Project Workspace Dir Mirror (Scheme B)', () => {
   it('preserves existing snapshot and manifest files when binding a folder', async () => {
     const h = await createLocalHarness();
     try {
-      for (const name of ['fieldnotes-project.json', '.fieldnotes-mirror.json']) {
+      for (const name of ['fieldnotes-project.json', '.fieldnotes-mirror.json', 'sources', 'artifacts']) {
         const workspaceDir = makeTempDir('reserved');
         const file = path.join(workspaceDir, name);
         fs.writeFileSync(file, 'user content');

@@ -214,6 +214,7 @@ async function withProjectMirrorLock<T>(projectId: string, fn: () => Promise<T>)
 
 function normalizeForComparison(p: string): string {
   const resolved = path.resolve(p);
+  if (process.platform === 'darwin') return resolved.normalize('NFC').toLowerCase();
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
@@ -318,7 +319,7 @@ function checkDirectoryWritability(realTarget: string, probeWrite: boolean): voi
 }
 
 function isValidManifestRelPath(relPath: string): boolean {
-  if (!relPath || CONTROL_CHAR_RE.test(relPath) || relPath.includes('..')) return false;
+  if (!relPath || CONTROL_CHAR_RE.test(relPath) || relPath.split('/').some(part => part === '.' || part === '..')) return false;
   return VALID_MANIFEST_RELPATH_RE.test(relPath);
 }
 
@@ -508,14 +509,14 @@ function renderTextSourceMarkdown(
   return Buffer.from(lines.join('\n').trimEnd() + '\n', 'utf8');
 }
 
-function readSafeRegularFileIfInside(fullPath: string, realWorkspaceDir: string): { buffer: Buffer; realPath: string; sizeBytes: number } | null {
+function readSafeRegularFileIfInside(fullPath: string, realWorkspaceDir: string, maxBytes = Infinity): { buffer: Buffer; realPath: string; sizeBytes: number } | null {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(fullPath);
   } catch {
     return null;
   }
-  if (stat.isSymbolicLink() || !stat.isFile()) return null;
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) return null;
   let realPath: string;
   try {
     realPath = fs.realpathSync(fullPath);
@@ -753,6 +754,12 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
   }
 
   function ensureMirrorOwnership(dir: string, projectId?: string) {
+    for (const name of [SOURCES_SUBDIR, ARTIFACTS_SUBDIR]) {
+      const stat = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) {
+        throw new WorkspaceDirError(409, 'WORKSPACE_DIR_CONFLICT', 'A file or link occupies "' + name + '". Choose another folder.');
+      }
+    }
     const manifest = projectId ? readVerifiedManifest(dir, projectId) : null;
     const metadata = path.join(dir, MIRROR_METADATA_FILENAME);
     const exists = (file: string) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false }));
@@ -1165,12 +1172,18 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
       }
 
       if (!bytes) {
+        // Blob availability is independent of the active source lifecycle.
+        const retained = existingEntryByEntity.get(`source:${src.id}`);
+        if (retained) {
+          claimedRelPaths.add(retained.relPath);
+          nextManifestEntries.push(retained);
+        }
         metadataSources.push({
           id: src.id,
           title: src.title,
           filename: src.filename,
           modality: src.modality,
-          mirrorPath: null,
+          mirrorPath: retained?.relPath ?? null,
           contentSha256: src.contentSha256 ?? null,
           updatedAt: src.updatedAt.toISOString(),
         });
@@ -1445,7 +1458,8 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
     walk(realWorkspaceDir, '', 0);
 
     const candidates: WorkspaceDirScanCandidate[] = [];
-    const bufferByRelPath = new Map<string, { buffer: Buffer; mimeType: string; sha256: string }>();
+    const fileByRelPath = new Map<string, { fullPath: string; mimeType: string; sha256: string }>();
+    const mirrorHashes = new Set(Array.from(manifestByRelPath.values(), entry => entry.sha256));
     const seenBatchShas = new Set<string>();
     const counts: WorkspaceDirScanImportCounts = {
       newCount: 0,
@@ -1461,7 +1475,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
           counts.excludedSelfMirrorCount += 1;
           continue;
         }
-        const existingBytes = readSafeRegularFileIfInside(item.fullPath, realWorkspaceDir);
+        const existingBytes = readSafeRegularFileIfInside(item.fullPath, realWorkspaceDir, MAX_SCAN_FILE_BYTES);
         if (existingBytes && computeBufferSha256(existingBytes.buffer) === manifestEntry.sha256) {
           counts.excludedSelfMirrorCount += 1;
           continue;
@@ -1511,7 +1525,7 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
         continue;
       }
 
-      const fileObj = readSafeRegularFileIfInside(item.fullPath, realWorkspaceDir);
+      const fileObj = readSafeRegularFileIfInside(item.fullPath, realWorkspaceDir, MAX_SCAN_FILE_BYTES);
       if (!fileObj) {
         candidates.push({
           relativePath: item.relPath,
@@ -1590,6 +1604,10 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
         continue;
       }
 
+      if (mirrorHashes.has(sha256)) {
+        counts.excludedSelfMirrorCount += 1;
+        continue;
+      }
       if (seenBatchShas.has(sha256)) {
         candidates.push({
           relativePath: item.relPath,
@@ -1613,8 +1631,8 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
         status: 'new',
         sha256,
       });
-      bufferByRelPath.set(item.relPath, {
-        buffer: fileObj.buffer,
+      fileByRelPath.set(item.relPath, {
+        fullPath: item.fullPath,
         mimeType: mimeType.split(';')[0]!.trim().toLowerCase(),
         sha256,
       });
@@ -1640,16 +1658,20 @@ export function createProjectMirrorService(options: CreateProjectMirrorServiceOp
     const skillCtx: SkillExecutionContext = { db, blobStorage, modelRouter, projectId };
 
     for (const cand of toImport) {
-      const payload = bufferByRelPath.get(cand.relativePath);
+      const payload = fileByRelPath.get(cand.relativePath);
       if (!payload) continue;
       const title = path.posix.basename(cand.filename, path.posix.extname(cand.filename)) || cand.filename;
       try {
+        const current = readSafeRegularFileIfInside(payload.fullPath, realWorkspaceDir, MAX_SCAN_FILE_BYTES);
+        if (!current || computeBufferSha256(current.buffer) !== payload.sha256) {
+          throw new Error('The file changed during import. Scan the folder again.');
+        }
         const out = await skillRegistry.getSkill('multimodal-slicer').run(
           {
             filename: cand.filename,
             title,
             mimeType: payload.mimeType,
-            fileBase64: payload.buffer.toString('base64'),
+            fileBase64: current.buffer.toString('base64'),
             contentSha256: payload.sha256,
             duplicatePolicy: 'reject',
             persistMessage: false,
