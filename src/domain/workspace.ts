@@ -624,7 +624,13 @@ export function deriveKnowledgeGraph(state: StudioState, includeSuggested = stat
         id: m.canonicalNodeId, name: m.canonicalName, entityTypeId: et.id, entityTypeName: et.name, color: et.color,
         modalities: [source.modality], sourceIds: [m.sourceId], sliceIds: sliceId ? [sliceId] : [],
         verifiedCount: m.status === 'verified' ? 1 : 0, suggestedCount: m.status === 'suggested' ? 1 : 0, mentions: [m],
-        ...(meta ? { layoutX: meta.layoutX, layoutY: meta.layoutY } : {}),
+        ...(meta ? {
+          layoutX: meta.layoutX,
+          layoutY: meta.layoutY,
+          ...(meta.userLayoutX !== undefined ? { userLayoutX: meta.userLayoutX } : {}),
+          ...(meta.userLayoutY !== undefined ? { userLayoutY: meta.userLayoutY } : {}),
+          ...(meta.layoutPinned !== undefined ? { layoutPinned: meta.layoutPinned } : {}),
+        } : {}),
         ...(meta?.aliases ? { aliases: [...meta.aliases] } : {}),
       });
     }

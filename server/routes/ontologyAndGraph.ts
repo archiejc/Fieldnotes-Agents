@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { Router } from 'express';
-import type { BuildKnowledgeGraphResponse, SwitchLensResponse } from '../../src/domain/apiTypes';
+import type { BuildKnowledgeGraphResponse, GraphNodeLayoutEntry, PatchGraphLayoutResponse, SwitchLensResponse } from '../../src/domain/apiTypes';
+import { canUserAccessProject, type CloudAuthRequest } from '../auth/cloudAuth';
 import { schema, type AppDatabase } from '../db/client';
 import { hydrateWorkspaceState, ProjectNotFoundError, switchProjectLens } from '../db/workspaceHydrator';
 import { isPlainObject, runKgBuildChain, updateProjectStageAndUi } from '../orchestrator/orchShared';
@@ -51,6 +52,127 @@ export function createOntologyAndGraphRouter(deps: OntologyAndGraphRouterDeps): 
   const registry = deps.skillRegistry ?? defaultSkillRegistry;
   let fallbackRouter: ManageableModelRouter | null = null;
   let fallbackBlob: BlobStorageAdapter | null = null;
+
+  router.patch('/projects/:projectId/graph/layout', asyncHandler(async (req, res) => {
+    const { projectId } = req.params;
+    if (!isPlainObject(req.body)) {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Graph layout request body must be a JSON object.');
+    }
+    const body = req.body as Record<string, unknown>;
+    const resetAll = body.resetAll === true;
+    const onlyIfUnset = body.onlyIfUnset === true;
+    if (body.resetAll !== undefined && typeof body.resetAll !== 'boolean') {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "resetAll" must be a boolean.');
+    }
+    if (body.onlyIfUnset !== undefined && typeof body.onlyIfUnset !== 'boolean') {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "onlyIfUnset" must be a boolean.');
+    }
+
+    const cloudUser = (req as CloudAuthRequest).cloudUser;
+    if (cloudUser) {
+      const access = await canUserAccessProject(db, projectId, cloudUser, 'read_write');
+      if (!access.found) throw new ProjectNotFoundError(projectId);
+      if (!access.allowed) {
+        throw new HttpRequestError(403, 'PROJECT_ACCESS_DENIED', 'You do not have permission to access this private project.');
+      }
+    } else {
+      const existing = (await db.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, projectId)).limit(1))[0];
+      if (!existing) throw new ProjectNotFoundError(projectId);
+    }
+
+    if (resetAll) {
+      const cleared = await db
+        .update(schema.canonicalNodes)
+        .set({ userLayoutX: null, userLayoutY: null, layoutPinned: null })
+        .where(eq(schema.canonicalNodes.projectId, projectId))
+        .returning({ id: schema.canonicalNodes.id });
+      const payload: PatchGraphLayoutResponse = { ok: true, updatedCount: cleared.length };
+      res.status(200).json(payload);
+      return;
+    }
+
+    if (!Array.isArray(body.nodes)) {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "nodes" must be an array unless "resetAll" is true.');
+    }
+    if (body.nodes.length > 2000) {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "nodes" cannot exceed 2000 entries per request.');
+    }
+
+    const entries: GraphNodeLayoutEntry[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < body.nodes.length; i += 1) {
+      const item = body.nodes[i];
+      if (!isPlainObject(item)) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', `Field "nodes[${i}]" must be an object.`);
+      }
+      const nodeId = typeof item.nodeId === 'string' ? item.nodeId.trim() : '';
+      if (!nodeId) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', `Field "nodes[${i}].nodeId" must be a non-empty string.`);
+      }
+      const rawX = item.userLayoutX;
+      const rawY = item.userLayoutY;
+      const bothNull = rawX === null && rawY === null;
+      const bothFinite =
+        typeof rawX === 'number' && Number.isFinite(rawX) && Math.abs(rawX) <= 1_000_000 &&
+        typeof rawY === 'number' && Number.isFinite(rawY) && Math.abs(rawY) <= 1_000_000;
+      if (!bothNull && !bothFinite) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', `Field "nodes[${i}]" must have finite numeric userLayoutX/userLayoutY or both null.`);
+      }
+      if (item.layoutPinned !== undefined && item.layoutPinned !== null && typeof item.layoutPinned !== 'boolean') {
+        throw new HttpRequestError(400, 'BAD_REQUEST', `Field "nodes[${i}].layoutPinned" must be a boolean or null.`);
+      }
+      if (seen.has(nodeId)) continue;
+      seen.add(nodeId);
+      entries.push({
+        nodeId,
+        userLayoutX: bothNull ? null : Math.round((rawX as number) * 10) / 10,
+        userLayoutY: bothNull ? null : Math.round((rawY as number) * 10) / 10,
+        ...(item.layoutPinned !== undefined ? { layoutPinned: item.layoutPinned as boolean | null } : {}),
+      });
+    }
+
+    if (entries.length === 0) {
+      const payload: PatchGraphLayoutResponse = { ok: true, updatedCount: 0 };
+      res.status(200).json(payload);
+      return;
+    }
+
+    const updatedCount = await db.transaction(async (tx) => {
+      let count = 0;
+      for (const entry of entries) {
+        const setPayload: {
+          userLayoutX: number | null;
+          userLayoutY: number | null;
+          layoutPinned?: boolean | null;
+        } = {
+          userLayoutX: entry.userLayoutX,
+          userLayoutY: entry.userLayoutY,
+          ...(entry.layoutPinned !== undefined ? { layoutPinned: entry.layoutPinned } : {}),
+        };
+        const whereClause = onlyIfUnset
+          ? and(
+              eq(schema.canonicalNodes.projectId, projectId),
+              eq(schema.canonicalNodes.id, entry.nodeId),
+              isNull(schema.canonicalNodes.userLayoutX),
+              isNull(schema.canonicalNodes.userLayoutY),
+            )
+          : and(
+              eq(schema.canonicalNodes.projectId, projectId),
+              eq(schema.canonicalNodes.id, entry.nodeId),
+            );
+        const updated = await tx
+          .update(schema.canonicalNodes)
+          .set(setPayload)
+          .where(whereClause)
+          .returning({ id: schema.canonicalNodes.id });
+        count += updated.length;
+      }
+      return count;
+    });
+
+    const payload: PatchGraphLayoutResponse = { ok: true, updatedCount };
+    res.status(200).json(payload);
+  }));
 
   router.post('/projects/:projectId/ontology/lens', asyncHandler(async (req, res) => {
     if (!isPlainObject(req.body)) throw new HttpRequestError(400, 'BAD_REQUEST', 'Switch lens request body must be a JSON object.');

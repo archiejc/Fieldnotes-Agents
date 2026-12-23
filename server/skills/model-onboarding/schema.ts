@@ -450,6 +450,9 @@ export const OntologyLensConfigSchema = z.object({
 export const CanonicalNodeMetaSchema = z.object({
   id: z.string(), canonicalName: z.string(), primaryTypeId: z.string(),
   layoutX: z.number(), layoutY: z.number(),
+  userLayoutX: z.number().nullable().optional(),
+  userLayoutY: z.number().nullable().optional(),
+  layoutPinned: z.boolean().nullable().optional(),
   aliases: z.array(z.string()).optional(), description: z.string().optional(),
 });
 

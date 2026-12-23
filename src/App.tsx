@@ -12,7 +12,11 @@ import {
   type OntologyLensId, type PageUpdateNotice, type SliceFocusThemeId,
   type SourceModality, type StageId,
 } from './domain/data';
-import type { DuplicateSourceInfo, ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem, WorkspaceDirScanImportResponse } from './domain/apiTypes';
+import type { DuplicateSourceInfo, GraphNodeLayoutEntry, ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, PatchGraphLayoutRequest, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem, WorkspaceDirScanImportResponse } from './domain/apiTypes';
+import {
+  applyLocalGraphLayoutOverlay, createEmptyGraphLayoutOverlay,
+  type GraphLayoutChangePayload, type LocalGraphLayoutOverlay,
+} from './domain/graphArrange';
 import {
   addCustomNoteSource, addPresetSource, applyCurateFilters, applyOntologyLens,
   applySliceFocusCluster, approveAllHighStakesLeads, approveGraphLead,
@@ -27,7 +31,7 @@ import {
   deleteProject, deleteSource, downloadProjectExport, emptySourceTrash, fetchProjectExport,
   getBootstrap, getMcpInstallGuide, importProjectBackup, ingestSourcePreset,
   isDuplicateSourceError, isModelNotConfiguredError, listProjects, listTrashedSources,
-  patchCuration, rebindSourceBlob, resliceSource, restoreSource, scanImportProjectWorkspaceDir, seedCase04Project,
+  patchCuration, patchGraphLayout, rebindSourceBlob, resliceSource, restoreSource, scanImportProjectWorkspaceDir, seedCase04Project,
   streamSidekick, switchOntologyLens, triggerBrowserDownload, updateProjectVisibility,
   updateProjectWorkspaceDir, uploadSourceFile,
 } from './api/client';
@@ -167,8 +171,14 @@ function normalizeWorkspaceMessages(ws: StudioState, prevSeq = 0): StudioState {
   };
 }
 
-function mergeWorkspacePreservingUi(prev: StudioState, incoming: StudioState, stage = prev.stage): StudioState {
+export function mergeWorkspacePreservingUi(
+  prev: StudioState,
+  incoming: StudioState,
+  stage = prev.stage,
+  layoutOverlay?: LocalGraphLayoutOverlay | null,
+): StudioState {
   const normalized = normalizeWorkspaceMessages(retainProjectFolder(prev, incoming), prev.seq);
+  const canonicalNodes = applyLocalGraphLayoutOverlay(normalized.canonicalNodes, layoutOverlay, normalized.projectId);
   const hasNew = normalized.slices.length > prev.slices.length || normalized.sources.length > prev.sources.length;
   const slices = hasNew
     ? reconcileSlicesAfterLiveUpdate(normalized.slices, normalized.sources, {
@@ -180,7 +190,9 @@ function mergeWorkspacePreservingUi(prev: StudioState, incoming: StudioState, st
       }).reconciledSlices
     : normalized.slices;
   return {
-    ...normalized, slices,
+    ...normalized,
+    ...(canonicalNodes !== undefined ? { canonicalNodes } : {}),
+    slices,
     stage: normalizeWorkspaceStage(stage, incoming as unknown as Record<string, unknown>),
     sourcesSidebarCollapsed: prev.sourcesSidebarCollapsed,
     agentDrawerOpen: prev.agentDrawerOpen,
@@ -188,14 +200,21 @@ function mergeWorkspacePreservingUi(prev: StudioState, incoming: StudioState, st
   };
 }
 
-function mergeWorkspaceWithFinalMessage(prev: StudioState, incoming: StudioState, finalMessage: AgentMessage): StudioState {
+function mergeWorkspaceWithFinalMessage(
+  prev: StudioState,
+  incoming: StudioState,
+  finalMessage: AgentMessage,
+  layoutOverlay?: LocalGraphLayoutOverlay | null,
+): StudioState {
   const base = normalizeWorkspaceMessages(retainProjectFolder(prev, incoming), prev.seq);
+  const canonicalNodes = applyLocalGraphLayoutOverlay(base.canonicalNodes, layoutOverlay, base.projectId);
   const enriched = enrichMessageArtifactMarkdown(base, finalMessage);
   const agentMessages = base.agentMessages.some((m) => m.id === enriched.id)
     ? base.agentMessages.map((m) => (m.id === enriched.id ? enriched : m))
     : [...base.agentMessages, enriched];
   return {
     ...base,
+    ...(canonicalNodes !== undefined ? { canonicalNodes } : {}),
     stage: normalizeWorkspaceStage(enriched.pageUpdate?.stage ?? base.stage, incoming as unknown as Record<string, unknown>),
     seq: computeMonotonicSeq(prev.seq, base.seq, agentMessages),
     agentMessages,
@@ -418,6 +437,17 @@ export default function App() {
   const curationReqSeqRef = useRef(0);
   const lensReqSeqRef = useRef(0);
   const restoredKnownSourceIdsRef = useRef<Set<string>>(new Set());
+  const graphLayoutOverlayRef = useRef<LocalGraphLayoutOverlay>(createEmptyGraphLayoutOverlay());
+  const graphLayoutQueueRef = useRef<{
+    projectId: string;
+    resetAll: boolean;
+    onlyIfUnset: boolean;
+    nodes: Map<string, GraphNodeLayoutEntry>;
+  } | null>(null);
+  const graphLayoutTimerRef = useRef<number | null>(null);
+  const graphLayoutInFlightRef = useRef(0);
+  const failedGraphLayoutRef = useRef<{ projectId: string; req: PatchGraphLayoutRequest } | null>(null);
+  const [graphLayoutSaveError, setGraphLayoutSaveError] = useState<string | null>(null);
   const stageRef = useLatestRef<StageId>(state.stage);
   const showCoverRef = useLatestRef(showCover);
   const addSourceModalOpenRef = useLatestRef(state.addSourceModalOpen);
@@ -463,11 +493,189 @@ export default function App() {
     setBuildGraphNotice(null);
   };
 
+  const buildPendingGraphLayoutRequest = (): { projectId: string; req: PatchGraphLayoutRequest } | null => {
+    const q = graphLayoutQueueRef.current;
+    if (!q) return null;
+    if (q.resetAll) {
+      return { projectId: q.projectId, req: { resetAll: true } };
+    }
+    const nodes = Array.from(q.nodes.values());
+    if (nodes.length === 0) return null;
+    return {
+      projectId: q.projectId,
+      req: {
+        nodes,
+        ...(q.onlyIfUnset ? { onlyIfUnset: true } : {}),
+      },
+    };
+  };
+
+  const dispatchGraphLayoutSave = (targetProjectId: string, req: PatchGraphLayoutRequest, keepalive = false) => {
+    if (!backendConnected) return;
+    if (keepalive && typeof fetch === 'function') {
+      try {
+        void fetch(`/api/projects/${encodeURIComponent(targetProjectId)}/graph/layout`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+          keepalive: true,
+        }).catch(() => {});
+      } catch { /* ignore unload errors */ }
+      return;
+    }
+    graphLayoutInFlightRef.current += 1;
+    void patchGraphLayout(targetProjectId, req)
+      .then(() => {
+        if (failedGraphLayoutRef.current?.projectId === targetProjectId) {
+          failedGraphLayoutRef.current = null;
+          setGraphLayoutSaveError(null);
+        }
+      })
+      .catch(() => {
+        failedGraphLayoutRef.current = { projectId: targetProjectId, req };
+        if (activeProjectIdRef.current === targetProjectId) {
+          setGraphLayoutSaveError(L('Positions not saved yet', '位置还没有保存'));
+        }
+      })
+      .finally(() => {
+        graphLayoutInFlightRef.current = Math.max(0, graphLayoutInFlightRef.current - 1);
+        if (
+          graphLayoutInFlightRef.current === 0 &&
+          !graphLayoutQueueRef.current &&
+          graphLayoutOverlayRef.current.projectId === targetProjectId
+        ) {
+          graphLayoutOverlayRef.current.hasPendingSave = false;
+        }
+      });
+  };
+
+  const flushGraphLayoutSave = (keepalive = false) => {
+    if (graphLayoutTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(graphLayoutTimerRef.current);
+      graphLayoutTimerRef.current = null;
+    }
+    const pending = buildPendingGraphLayoutRequest();
+    graphLayoutQueueRef.current = null;
+    if (!pending) return;
+    dispatchGraphLayoutSave(pending.projectId, pending.req, keepalive);
+  };
+
+  const resetGraphLayoutTracking = (nextProjectId: string | null) => {
+    flushGraphLayoutSave(false);
+    graphLayoutOverlayRef.current = createEmptyGraphLayoutOverlay();
+    graphLayoutOverlayRef.current.projectId = nextProjectId;
+    failedGraphLayoutRef.current = null;
+    setGraphLayoutSaveError(null);
+  };
+
+  const handleCommitGraphLayout = (payload: GraphLayoutChangePayload) => {
+    const pid = activeProjectIdRef.current;
+    if (!pid) return;
+    const overlay = graphLayoutOverlayRef.current;
+    if (overlay.projectId !== pid) {
+      overlay.projectId = pid;
+      overlay.resetAll = false;
+      overlay.nodes.clear();
+    }
+
+    if (payload.resetAll) {
+      overlay.resetAll = true;
+      overlay.nodes.clear();
+    } else {
+      for (const entry of payload.entries) {
+        overlay.nodes.set(entry.nodeId, {
+          userLayoutX: entry.userLayoutX,
+          userLayoutY: entry.userLayoutY,
+          ...(entry.layoutPinned !== undefined ? { layoutPinned: entry.layoutPinned } : {}),
+        });
+      }
+      if (!payload.onlyIfUnset) overlay.resetAll = false;
+    }
+
+    // Update local React state synchronously so Stage 03 & Stage 04 stay immediately consistent
+    setState((prev) => {
+      if (prev.projectId !== pid) return prev;
+      const baseNodes = prev.canonicalNodes ?? [];
+      if (payload.resetAll) {
+        return {
+          ...prev,
+          canonicalNodes: baseNodes.map((n) => {
+            const next = { ...n };
+            delete next.userLayoutX;
+            delete next.userLayoutY;
+            delete next.layoutPinned;
+            return next;
+          }),
+        };
+      }
+      const entryById = new Map(payload.entries.map((e) => [e.nodeId, e]));
+      return {
+        ...prev,
+        canonicalNodes: baseNodes.map((n) => {
+          const upd = entryById.get(n.id);
+          if (!upd) return n;
+          if (payload.onlyIfUnset && typeof n.userLayoutX === 'number' && typeof n.userLayoutY === 'number') {
+            return n;
+          }
+          const next = { ...n };
+          if (upd.userLayoutX === null || upd.userLayoutY === null) {
+            delete next.userLayoutX;
+            delete next.userLayoutY;
+          } else {
+            next.userLayoutX = upd.userLayoutX;
+            next.userLayoutY = upd.userLayoutY;
+          }
+          if (upd.layoutPinned !== undefined) {
+            if (upd.layoutPinned === null) delete next.layoutPinned;
+            else next.layoutPinned = upd.layoutPinned;
+          }
+          return next;
+        }),
+      };
+    });
+
+    if (!backendConnected) return;
+
+    overlay.hasPendingSave = true;
+    const prevQ = graphLayoutQueueRef.current;
+    if (prevQ && prevQ.projectId !== pid) {
+      flushGraphLayoutSave(false);
+    }
+
+    if (payload.resetAll) {
+      graphLayoutQueueRef.current = { projectId: pid, resetAll: true, onlyIfUnset: false, nodes: new Map() };
+    } else {
+      const cur = graphLayoutQueueRef.current;
+      const nextNodes = cur && cur.projectId === pid && !cur.resetAll ? new Map(cur.nodes) : new Map<string, GraphNodeLayoutEntry>();
+      for (const e of payload.entries) nextNodes.set(e.nodeId, e);
+      const onlyIfUnset = Boolean(payload.onlyIfUnset) && (!cur || cur.onlyIfUnset);
+      graphLayoutQueueRef.current = { projectId: pid, resetAll: false, onlyIfUnset, nodes: nextNodes };
+    }
+
+    if (payload.immediate || typeof window === 'undefined') {
+      flushGraphLayoutSave(false);
+      return;
+    }
+    if (graphLayoutTimerRef.current !== null) window.clearTimeout(graphLayoutTimerRef.current);
+    graphLayoutTimerRef.current = window.setTimeout(() => {
+      graphLayoutTimerRef.current = null;
+      flushGraphLayoutSave(false);
+    }, 400);
+  };
+
+  const handleRetrySaveGraphLayout = () => {
+    const failed = failedGraphLayoutRef.current;
+    if (!failed || !backendConnected) return;
+    setGraphLayoutSaveError(null);
+    dispatchGraphLayoutSave(failed.projectId, failed.req, false);
+  };
+
   const transitionActiveProject = (nextProjectId: string | null) => {
     invalidateInFlightProjectRequests();
     setRebindingSourceId(null);
     setRebindError(null);
     if (nextProjectId !== activeProjectIdRef.current) {
+      resetGraphLayoutTracking(nextProjectId);
       setReportVersionKey(null);
       setSidekickPrefill(null);
       setRecentPageUpdate(null);
@@ -588,7 +796,7 @@ export default function App() {
     void run(reqProjectId)
       .then((res) => {
         if (seq !== seqRef.current || isStale(reqEpoch, reqProjectId, res.workspace)) return;
-        setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace));
+        setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage, graphLayoutOverlayRef.current));
       })
       .catch(() => {});
   };
@@ -606,7 +814,9 @@ export default function App() {
   ) => {
     curationReqSeqRef.current += 1;
     const base = normalizeWorkspaceMessages(workspace, state.seq);
-    const nextWs = resetScope ? resetSourcesScope(base, highlightedSliceId) : { ...base, stage: 'sources' as StageId, highlightedSliceId };
+    const overlaidCanonicalNodes = applyLocalGraphLayoutOverlay(base.canonicalNodes, graphLayoutOverlayRef.current, base.projectId);
+    const nextWsBase = overlaidCanonicalNodes !== undefined ? { ...base, canonicalNodes: overlaidCanonicalNodes } : base;
+    const nextWs = resetScope ? resetSourcesScope(nextWsBase, highlightedSliceId) : { ...nextWsBase, stage: 'sources' as StageId, highlightedSliceId };
     setState((prev) => ({
       ...retainProjectFolder(prev, nextWs),
       seq: computeMonotonicSeq(prev.seq, nextWs.seq, nextWs.agentMessages),
@@ -734,6 +944,18 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPageHide = () => flushGraphLayoutSave(true);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      flushGraphLayoutSave(true);
+    };
+  }, [backendConnected]);
+
   useEffect(() => initDriveAuth(() => setDriveConnected(true), () => setDriveConnected(false)), []);
 
   useEffect(() => {
@@ -751,7 +973,7 @@ export default function App() {
         if (payload.workspace) {
           const legacyView = resolveLegacySynthesisViewState(payload.stage ?? payload.workspace.stage, payload.workspace as unknown as Record<string, unknown>);
           if (legacyView.graphPreviewOpen) setSynthesisGraphPreviewDefault(true);
-          setState((prev) => mergeWorkspacePreservingUi(prev, payload.workspace!, legacyView.stage));
+          setState((prev) => mergeWorkspacePreservingUi(prev, payload.workspace!, legacyView.stage, graphLayoutOverlayRef.current));
           syncWorkbenchUrl(activeProjectIdRef.current, legacyView.stage);
         } else if (payload.stage) {
           const legacyView = resolveLegacySynthesisViewState(payload.stage);
@@ -958,7 +1180,7 @@ export default function App() {
             setWorkingState((prev) => (prev ? { ...prev, promptPersisted: hasSubmittedPrompt(p.workspace.agentMessages) } : null));
             const patchedStage = normalizeWorkspaceStage(p.workspace.stage, p.workspace as unknown as Record<string, unknown>);
             setState((prev) => {
-              const m = mergeWorkspacePreservingUi(prev, p.workspace, patchedStage);
+              const m = mergeWorkspacePreservingUi(prev, p.workspace, patchedStage, graphLayoutOverlayRef.current);
               syncSummaryFromWorkspace(m);
               if (m.sources.length !== prev.sources.length) refreshTrashedSources(reqProjectId, reqEpoch);
               return m;
@@ -984,7 +1206,7 @@ export default function App() {
             if (p.message.pageUpdate) showRecentPageUpdate(p.message.pageUpdate);
             const finalStage = normalizeWorkspaceStage(p.message.pageUpdate?.stage ?? p.workspace.stage, p.workspace as unknown as Record<string, unknown>);
             setState((prev) => {
-              const m = mergeWorkspaceWithFinalMessage(prev, p.workspace, p.message);
+              const m = mergeWorkspaceWithFinalMessage(prev, p.workspace, p.message, graphLayoutOverlayRef.current);
               syncSummaryFromWorkspace(m);
               return m;
             });
@@ -1164,7 +1386,7 @@ export default function App() {
           ...res.workspace,
           workspaceDir: res.workspaceDir,
           workspaceDirStatus: res.workspaceDirStatus,
-        }, prev.stage));
+        }, prev.stage, graphLayoutOverlayRef.current));
         setDismissedWorkspaceDirBannerKey(null);
         showRecentPageUpdate({
           stage: stageRef.current,
@@ -1192,7 +1414,7 @@ export default function App() {
           ...res.workspace,
           workspaceDir: null,
           workspaceDirStatus: res.workspaceDirStatus,
-        }, prev.stage));
+        }, prev.stage, graphLayoutOverlayRef.current));
         setDismissedWorkspaceDirBannerKey(null);
         showRecentPageUpdate({
           stage: stageRef.current,
@@ -1242,7 +1464,7 @@ export default function App() {
         setProjects((prev) => prev.map((p) => (p.id === res.project!.id ? { ...p, ...res.project! } : p)));
       }
       if (res.workspace && activeProjectIdRef.current === scanModalProjectId) {
-        setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace!, prev.stage));
+        setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace!, prev.stage, graphLayoutOverlayRef.current));
         syncSummaryFromWorkspace(res.workspace);
       }
       const importedCount = res.imported?.length ?? 0;
@@ -1485,7 +1707,7 @@ export default function App() {
       const res = await deleteSource(reqProjectId, sourceId);
       if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
-      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage, graphLayoutOverlayRef.current));
       syncSummaryFromWorkspace(res.workspace);
       setUndoDeleteBanner({
         sourceId: res.sourceId,
@@ -1522,7 +1744,7 @@ export default function App() {
       const res = await deleteSource(reqProjectId, sourceId, { permanent: true });
       if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
-      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage, graphLayoutOverlayRef.current));
       syncSummaryFromWorkspace(res.workspace);
       setUndoDeleteBanner((curr) => (curr?.sourceId === sourceId ? null : curr));
       refreshTrashedSources(reqProjectId, reqEpoch);
@@ -1562,7 +1784,7 @@ export default function App() {
       const res = await restoreSource(reqProjectId, exactId, expectedDeletedAt);
       if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
-      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage, graphLayoutOverlayRef.current));
       syncSummaryFromWorkspace(res.workspace);
       setUndoDeleteBanner((curr) => (curr?.sourceId === exactId ? null : curr));
       refreshTrashedSources(reqProjectId, reqEpoch);
@@ -1607,7 +1829,7 @@ export default function App() {
       const res = await emptySourceTrash(reqProjectId);
       if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
-      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage, graphLayoutOverlayRef.current));
       syncSummaryFromWorkspace(res.workspace);
       const removedSet = new Set(res.deletedSourceIds);
       setUndoDeleteBanner((curr) => (curr && removedSet.has(curr.sourceId) ? null : curr));
@@ -1662,7 +1884,7 @@ export default function App() {
       const res = await rebindSourceBlob(reqProjectId, sourceId, file);
       if (isStale(reqEpoch, reqProjectId, res.workspace)) return;
       curationReqSeqRef.current += 1;
-      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage));
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, prev.stage, graphLayoutOverlayRef.current));
       setRestoredMissingBlobInfo(res.missingBlobSources.length > 0 ? { projectId: reqProjectId, sources: res.missingBlobSources } : null);
       syncSummaryFromWorkspace(res.workspace);
       showRecentPageUpdate({ stage: stageRef.current, summary: L(`Re-uploaded attachment for "${res.source.title}"`, `已为「${res.source.title}」重新绑定原始附件`) });
@@ -1741,7 +1963,7 @@ export default function App() {
       curationReqSeqRef.current += 1;
       lensReqSeqRef.current += 1;
       const studioWs: StudioState = { ...normalizeWorkspaceMessages(res.workspace, state.seq), stage: 'studio' };
-      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, 'studio'));
+      setState((prev) => mergeWorkspacePreservingUi(prev, res.workspace, 'studio', graphLayoutOverlayRef.current));
       syncProjectUrlParam(reqProjectId, 'studio');
       syncSummaryFromWorkspace(studioWs);
       const g = deriveKnowledgeGraph(studioWs, true);
@@ -1822,6 +2044,7 @@ export default function App() {
   };
 
   const applyStageChange = (stage: StageId, update: (prev: StudioState) => StudioState, syncUrl = true) => {
+    if (stageRef.current === 'studio' && stage !== 'studio') flushGraphLayoutSave(false);
     setState(update);
     if (syncUrl) syncCurStageUrl(stage);
   };
@@ -2047,6 +2270,7 @@ export default function App() {
                     onSelectGraphItem={(id) => setState((prev) => ({ ...prev, selectedGraphItemId: id }))}
                     onChangeCanvasFilter={(next) => setState((prev) => ({ ...prev, graphCanvasFilter: next }))}
                     onInspectSlice={handleInspectSlice} onOpenGoogleDrive={() => setDriveModalOpen(true)} onBuildKnowledgeGraph={(mode) => void handleBuildKnowledgeGraph(mode)}
+                    onCommitGraphLayout={handleCommitGraphLayout} layoutSaveError={graphLayoutSaveError} onRetrySaveLayout={handleRetrySaveGraphLayout}
                     buildingGraph={buildingGraph} buildGraphError={buildGraphError} buildGraphNotice={buildGraphNotice} />
                 )}
                 {displayState.stage === 'synthesis' && (

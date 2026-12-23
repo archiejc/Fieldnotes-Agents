@@ -16,7 +16,7 @@ import type {
   ImportProjectRequest, ImportProjectResponse, ListArtifactsResponse,
   ListProjectsResponse, ListTrashedSourcesResponse, ListUserMcpTokensResponse,
   ModelNotConfiguredHttpError,
-  ModelOnboardingStatus, ParserServiceStatus, ProjectExportBundle,
+  ModelOnboardingStatus, ParserServiceStatus, PatchGraphLayoutRequest, PatchGraphLayoutResponse, ProjectExportBundle,
   ProjectVisibility, RebindSourceBlobResponse, ResetModelsRequest,
   ResetModelsResponse, RestoreSourceResponse, SeedCase04Response, SidekickErrorPayload,
   SidekickMessageFinalPayload, SidekickPageUpdatePayload, SidekickSseEvent,
@@ -978,6 +978,8 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
     getSourceMediaUrl, getBlobUrl,
     switchOntologyLens: (projectId: string, req: SwitchLensRequest | string, opts?: ApiRequestOptions) =>
       sendJson<SwitchLensResponse>('POST', `/api/projects/${enc(projectId)}/ontology/lens`, typeof req === 'string' ? { lensId: req } : req, opts),
+    patchGraphLayout: (projectId: string, req: PatchGraphLayoutRequest, opts?: ApiRequestOptions) =>
+      sendJson<PatchGraphLayoutResponse>('PATCH', `/api/projects/${enc(projectId)}/graph/layout`, req, opts, { Accept: 'application/json' }),
     buildKnowledgeGraph: (projectId: string, req?: BuildKnowledgeGraphRequest, opts?: ApiRequestOptions) =>
       sendJson<BuildKnowledgeGraphResponse>('POST', `/api/projects/${enc(projectId)}/graph/build`, req ?? { mode: 'full', runEpistemicAudit: true }, opts, { Accept: 'application/json' }),
     getModelStatus: (opts?: ApiRequestOptions & { refresh?: boolean }) =>
@@ -1027,7 +1029,7 @@ export const {
   downloadProjectExport, importProjectBackup, checkDuplicateSource, uploadSourceFile, rebindSourceBlob,
   resliceSource, deleteSource, restoreSource, listTrashedSources, emptySourceTrash,
   createSourceNote, ingestSourcePreset, patchCuration, getSourceMediaUrl,
-  getBlobUrl, switchOntologyLens, buildKnowledgeGraph, getModelStatus, getCodexStatus,
+  getBlobUrl, switchOntologyLens, patchGraphLayout, buildKnowledgeGraph, getModelStatus, getCodexStatus,
   getAntigravityAcpStatus, getCliHarnessesStatus, getParserServiceStatus,
   getProvidersStatus, getMcpInstallGuide, upsertModelProvider,
   clearModelProviderCredential, deleteModelProvider, resetModelConfig,

@@ -1407,12 +1407,13 @@ describe('Suite 7 — GraphStudioStage.tsx Server Coordinates, Epistemic Edges &
       }),
     );
 
-    // Server layoutX/layoutY applied to node-lamp-07 (rect x = 312 - 93 = 219, y = 224 - 31 = 193)
+    // Server layoutX/layoutY applied to node-lamp-07 with tightened circle+label hitbox (narrowed from legacy 186x62 to prevent neighbor occlusion)
     assert.match(
       html,
       /data-node-id="node-lamp-07" data-layout-x="312" data-layout-y="224"/,
     );
-    assert.match(html, /<rect x="219" y="193"/);
+    assert.match(html, /data-node-hitbox="true"/);
+    assert.match(html, /data-part="dot" cx="312" cy="224"/);
 
     // Aliases rendered inside Floating Rolodex
     assert.match(html, /data-testid="graph-floating-rolodex"/);

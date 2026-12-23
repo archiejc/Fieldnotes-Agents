@@ -376,8 +376,18 @@ export function validateAndNormalizeBundle(raw: unknown): ProjectExportBundle {
     if (n.mergedIntoId !== undefined && n.mergedIntoId !== null && typeof n.mergedIntoId !== 'string') {
       fail(`Backup bundle "${bp}.mergedIntoId" must be a string or null.`, `${bp}.mergedIntoId`);
     }
+    if (n.userLayoutX !== undefined && n.userLayoutX !== null) reqFin(n.userLayoutX, `${bp}.userLayoutX`);
+    if (n.userLayoutY !== undefined && n.userLayoutY !== null) reqFin(n.userLayoutY, `${bp}.userLayoutY`);
+    if (n.layoutPinned !== undefined && n.layoutPinned !== null && typeof n.layoutPinned !== 'boolean') {
+      fail(`Backup bundle "${bp}.layoutPinned" must be a boolean or null.`, `${bp}.layoutPinned`);
+    }
     const mergedIntoId = typeof n.mergedIntoId === 'string' && n.mergedIntoId.trim() ? n.mergedIntoId.trim() : null;
-    return { ...castObj<BNode>(n), id, primaryTypeId, mergedIntoId };
+    return {
+      ...castObj<BNode>(n), id, primaryTypeId, mergedIntoId,
+      ...(n.userLayoutX !== undefined ? { userLayoutX: n.userLayoutX as number | null } : {}),
+      ...(n.userLayoutY !== undefined ? { userLayoutY: n.userLayoutY as number | null } : {}),
+      ...(n.layoutPinned !== undefined ? { layoutPinned: n.layoutPinned as boolean | null } : {}),
+    };
   });
   canonicalNodes.forEach((n, i) => {
     if (n.mergedIntoId && !nodeIds.has(n.mergedIntoId)) {

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, BookOpen, Check, Copy, ExternalLink, FileText, FolderSync, Network, PanelRight, Sparkles, Wand2, X } from 'lucide-react';
 import { type DataSlice, type GeneratedArtifact, type ProjectSource } from '../domain/data';
 import { extractSliceCitationIds, getReportVersionKey, parseReportOutline, resolveReportSelection, stripLeadingSectionNumber } from '../domain/reportHelpers';
-import { computeAntiOverlapLayout, computeGraphBounds, resolveCanonicalEdgeNature } from '../domain/graphLayout';
+import { computeGraphBounds, resolveCanonicalEdgeNature } from '../domain/graphLayout';
+import { resolveFullGraphCoords } from '../domain/graphArrange';
 import type { DerivedKnowledgeGraph } from '../domain/workspace';
 import { formatExcerptChipLabel, formatSourceSpanCount, useLocale } from '../domain/i18n';
 import { AcademicProse, InlineAcademicText, extractInlineGraphRefIds, type GraphRefLookupItem } from './AcademicContent';
@@ -127,10 +128,15 @@ export function SynthesisReportWorkbench({
 
   const previewGraphLayout = useMemo(() => {
     if (!graphPreviewOpen || graph.nodes.length === 0) return null;
+    const fullResolution = resolveFullGraphCoords(graph.nodes, graph.edges);
     const nodes = graph.nodes.slice(0, 32);
     const allowed = new Set(nodes.map((n) => n.id));
     const edges = graph.edges.filter((e) => allowed.has(e.fromNodeId) && allowed.has(e.toNodeId));
-    const coords = computeAntiOverlapLayout(nodes, edges);
+    const coords = new Map<string, { x: number; y: number }>();
+    for (const n of nodes) {
+      const pt = fullResolution.coords.get(n.id);
+      if (pt) coords.set(n.id, pt);
+    }
     return { nodes, edges, coords, bounds: computeGraphBounds(coords) };
   }, [graphPreviewOpen, graph.nodes, graph.edges]);
 

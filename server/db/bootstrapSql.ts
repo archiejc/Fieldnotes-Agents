@@ -1,4 +1,4 @@
-export const SCHEMA_DDL_VERSION = 4;
+export const SCHEMA_DDL_VERSION = 5;
 
 /** Idempotent PostgreSQL / PGlite bootstrap DDL matching all 20 tables in `server/db/schema.ts`, with pgvector + HNSW cosine indexes. */
 export const BOOTSTRAP_SQL = `
@@ -252,6 +252,9 @@ CREATE TABLE IF NOT EXISTS canonical_nodes (
   description TEXT NOT NULL DEFAULT '',
   layout_x DOUBLE PRECISION NOT NULL,
   layout_y DOUBLE PRECISION NOT NULL,
+  user_layout_x DOUBLE PRECISION,
+  user_layout_y DOUBLE PRECISION,
+  layout_pinned BOOLEAN,
   merged_into_id TEXT REFERENCES canonical_nodes(id) ON DELETE SET NULL,
   embedding vector(768),
   embedding_space_id TEXT,
@@ -259,6 +262,9 @@ CREATE TABLE IF NOT EXISTS canonical_nodes (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE canonical_nodes ADD COLUMN IF NOT EXISTS embedding_space_id TEXT;
+ALTER TABLE canonical_nodes ADD COLUMN IF NOT EXISTS user_layout_x DOUBLE PRECISION;
+ALTER TABLE canonical_nodes ADD COLUMN IF NOT EXISTS user_layout_y DOUBLE PRECISION;
+ALTER TABLE canonical_nodes ADD COLUMN IF NOT EXISTS layout_pinned BOOLEAN;
 UPDATE canonical_nodes
 SET embedding_space_id = 'deterministic-hash-768'
 WHERE embedding_space_id IS NULL AND embedding IS NOT NULL
@@ -431,7 +437,7 @@ BEGIN
     'relationTypes', COALESCE((SELECT json_agg(rt) FROM (SELECT id, name, label, from_type_id, to_type_id, description, is_symmetric, origin FROM ontology_relation_types WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) rt), '[]'::json),
     'lenses', COALESCE((SELECT json_agg(ol) FROM (SELECT id, slug, name, short_label, tagline, description, origin FROM ontology_lenses WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ol), '[]'::json),
     'memberships', COALESCE((SELECT json_agg(ltm) FROM (SELECT id, lens_id, member_kind, entity_type_id, relation_type_id, override_name, override_label, override_description, override_examples, sort_order FROM lens_type_memberships WHERE project_id = p.id ORDER BY sort_order ASC, id ASC) ltm), '[]'::json),
-    'nodes', COALESCE((SELECT json_agg(cn) FROM (SELECT id, canonical_name, aliases, primary_type_id, description, layout_x, layout_y, merged_into_id FROM canonical_nodes WHERE project_id = p.id ORDER BY created_at ASC, id ASC) cn), '[]'::json),
+    'nodes', COALESCE((SELECT json_agg(cn) FROM (SELECT id, canonical_name, aliases, primary_type_id, description, layout_x, layout_y, user_layout_x, user_layout_y, layout_pinned, merged_into_id FROM canonical_nodes WHERE project_id = p.id ORDER BY created_at ASC, id ASC) cn), '[]'::json),
     'mentions', COALESCE((SELECT json_agg(em) FROM (SELECT em.id, em.canonical_node_id, em.canonical_name, em.entity_type_id, em.source_id, em.slice_id, em.anchor_id, em.segment_id, em.region_id, em.locator, em.excerpt, em.confidence, em.rationale, em.status FROM entity_mentions em JOIN sources s ON s.id = em.source_id WHERE em.project_id = p.id AND em.is_staged_preset = FALSE AND s.is_staged_preset = FALSE AND s.deleted_at IS NULL ORDER BY em.created_at ASC, em.id ASC) em), '[]'::json),
     'triples', COALESCE((SELECT json_agg(rel) FROM (SELECT id, relation_type_id, from_node_id, to_node_id, edge_nature, status, trust_tier, evidence_note, judgment_reason, confidence, source_ids FROM relation_triples WHERE project_id = p.id AND is_staged_preset = FALSE AND active = TRUE ORDER BY created_at ASC, id ASC) rel), '[]'::json),
     'tripleSlices', COALESCE((SELECT json_agg(ts) FROM (SELECT ts.id, ts.triple_id, ts.slice_id, ts.source_id, ts.sort_order FROM triple_slices ts JOIN sources s ON s.id = ts.source_id WHERE ts.project_id = p.id AND s.is_staged_preset = FALSE AND s.deleted_at IS NULL ORDER BY ts.sort_order ASC, ts.id ASC) ts), '[]'::json),

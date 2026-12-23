@@ -362,6 +362,7 @@ export interface ProjectExportBundle {
     canonicalNodes: Array<{
       id: string; canonicalName: string; aliases: string[]; primaryTypeId: string;
       description: string; layoutX: number; layoutY: number; mergedIntoId: string | null;
+      userLayoutX?: number | null; userLayoutY?: number | null; layoutPinned?: boolean | null;
     }>;
     mentions: EntityMention[];
     relations: RelationTriple[];
@@ -542,6 +543,21 @@ export interface CurationPatchRequest {
 }
 export interface SwitchLensRequest { lensId: string }
 export interface SwitchLensResponse { workspace: StudioState; elapsedMs: number }
+export interface GraphNodeLayoutEntry {
+  nodeId: string;
+  userLayoutX: number | null;
+  userLayoutY: number | null;
+  layoutPinned?: boolean | null;
+}
+export interface PatchGraphLayoutRequest {
+  resetAll?: boolean;
+  onlyIfUnset?: boolean;
+  nodes?: GraphNodeLayoutEntry[];
+}
+export interface PatchGraphLayoutResponse {
+  ok: true;
+  updatedCount: number;
+}
 export interface BuildKnowledgeGraphRequest {
   mode?: 'full' | 'incremental'; resume?: boolean; runEpistemicAudit?: boolean;
 }

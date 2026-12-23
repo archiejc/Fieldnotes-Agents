@@ -42,6 +42,7 @@ export type OntologyLensConfig = ProjectLensItem;
 export interface CanonicalNodeRecord {
   id: string; canonicalName: string; aliases?: string[]; primaryTypeId: string;
   description?: string; layoutX: number; layoutY: number;
+  userLayoutX?: number | null; userLayoutY?: number | null; layoutPinned?: boolean | null;
 }
 export type CanonicalNodeMeta = CanonicalNodeRecord;
 export interface ModalityCurationMeta {

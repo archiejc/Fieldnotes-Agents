@@ -745,6 +745,9 @@ function assembleStudioStateFromSnapshotRow(projectId: string, snap: Record<stri
   const governed = applyUserGraphOverrides({
     canonicalNodes: rawNodes.map((row) => ({
       id: row.id, canonicalName: row.canonical_name, primaryTypeId: row.primary_type_id, layoutX: Number(row.layout_x), layoutY: Number(row.layout_y),
+      ...(row.user_layout_x !== null && row.user_layout_x !== undefined && Number.isFinite(Number(row.user_layout_x)) ? { userLayoutX: Number(row.user_layout_x) } : {}),
+      ...(row.user_layout_y !== null && row.user_layout_y !== undefined && Number.isFinite(Number(row.user_layout_y)) ? { userLayoutY: Number(row.user_layout_y) } : {}),
+      ...(typeof row.layout_pinned === 'boolean' ? { layoutPinned: row.layout_pinned } : {}),
       ...(row.aliases?.length ? { aliases: [...row.aliases] } : {}),
       ...(row.description ? { description: row.description } : {}),
     })),
@@ -1267,6 +1270,9 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
       canonicalNodes: nodeRows.filter((n) => exportNodeIds.has(n.id)).map((n) => ({
         id: n.id, canonicalName: n.canonicalName, aliases: [...(n.aliases ?? [])], primaryTypeId: n.primaryTypeId,
         description: n.description, layoutX: n.layoutX, layoutY: n.layoutY,
+        ...(n.userLayoutX !== null && n.userLayoutX !== undefined ? { userLayoutX: n.userLayoutX } : {}),
+        ...(n.userLayoutY !== null && n.userLayoutY !== undefined ? { userLayoutY: n.userLayoutY } : {}),
+        ...(typeof n.layoutPinned === 'boolean' ? { layoutPinned: n.layoutPinned } : {}),
         mergedIntoId: n.mergedIntoId && exportNodeIds.has(n.mergedIntoId) ? n.mergedIntoId : null,
       })),
       mentions: ws.mentions, relations: ws.relations,
@@ -1739,6 +1745,8 @@ export async function importProjectBundle(
       id: nodeIdMap.get(n.id)!, projectId: targetProjectId, canonicalName: asStr(n.canonicalName, n.id),
       aliases: asStrArr(n.aliases), primaryTypeId: entityTypeIdMap.get(n.primaryTypeId)!, description: asStr(n.description),
       layoutX: asFin(n.layoutX, 0), layoutY: asFin(n.layoutY, 0),
+      userLayoutX: asOptFin(n.userLayoutX), userLayoutY: asOptFin(n.userLayoutY),
+      layoutPinned: typeof n.layoutPinned === 'boolean' ? n.layoutPinned : null,
       mergedIntoId: null, embedding: null, embeddingSpaceId: null, createdAt: tsAt(2000 + idx), updatedAt: tsAt(2000 + idx),
     })));
     for (const n of bundle.knowledgeGraph.canonicalNodes) {

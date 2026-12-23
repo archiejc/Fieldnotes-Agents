@@ -27,7 +27,9 @@ export interface CanonicalGraphNode {
   id: string; name: string; entityTypeId: string; entityTypeName: string;
   color: EntityColorKey; modalities: SourceModality[]; sourceIds: string[]; sliceIds: string[];
   verifiedCount: number; suggestedCount: number; mentions: EntityMention[];
-  layoutX?: number; layoutY?: number; aliases?: string[];
+  layoutX?: number; layoutY?: number;
+  userLayoutX?: number | null; userLayoutY?: number | null; layoutPinned?: boolean | null;
+  aliases?: string[];
 }
 
 export interface DerivedGraphEdge {
