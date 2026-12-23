@@ -4,7 +4,7 @@ import {
   FolderSync, Loader2, LogOut, RotateCcw, Trash2, X,
 } from 'lucide-react';
 import { MAX_PROJECT_BACKUP_BYTES, type ImportProjectMode, type ImportProjectRequest, type ProjectExportBundle } from '../domain/apiTypes';
-import { CASE_04_PROJECT_ID } from '../domain/data';
+import { isCase04ProjectId } from '../domain/case04Ids';
 import { formatEditorialProjectTitle, useLocale } from '../domain/i18n';
 import {
   DRIVE_ACCENT_NOTICE_CLS, DRIVE_BTN_DANGER, DRIVE_BTN_PRIMARY, DRIVE_BTN_SECONDARY,
@@ -448,7 +448,7 @@ export function GoogleDriveModal({
     }
   };
 
-  const cleanTitle = formatEditorialProjectTitle(projectTitle, isEn, projectId === CASE_04_PROJECT_ID);
+  const cleanTitle = formatEditorialProjectTitle(projectTitle, isEn, isCase04ProjectId(projectId));
   const activeGateError = error || authSnap.error;
   const deliverableCards = [
     {

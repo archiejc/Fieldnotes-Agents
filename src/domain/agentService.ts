@@ -77,15 +77,15 @@ export interface FieldnotesAgentService {
 }
 
 export const isVerifiedRelayCause = (edge: DerivedGraphEdge): boolean =>
-  edge.fromNodeId === 'node-relay-r04' &&
-  edge.toNodeId === 'node-blackout' &&
-  edge.relationTypeId === 'RT-CAUSES' &&
+  case04TemplateId(edge.fromNodeId) === 'node-relay-r04' &&
+  case04TemplateId(edge.toNodeId) === 'node-blackout' &&
+  case04TemplateId(edge.relationTypeId) === 'RT-CAUSES' &&
   edge.status === 'verified' &&
   edge.edgeNature === 'observed' &&
   edge.sliceIds.length > 0;
 
 const isContradictionEdge = (edge: DerivedGraphEdge): boolean =>
-  edge.relationTypeId === 'RT-CONTRADICTS' ||
+  case04TemplateId(edge.relationTypeId) === 'RT-CONTRADICTS' ||
   /CONTRADICT|INVALIDATE|矛盾|证伪/.test(edge.relationName);
 
 const SIGNAL_RULES: ReadonlyArray<readonly [RegExp, string]> = [

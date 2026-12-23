@@ -1,3 +1,4 @@
+import { case04TemplateId } from './case04Ids';
 import type { EdgeNature, GraphCanvasFilter } from './data';
 import type { CanonicalGraphNode, DerivedGraphEdge, DerivedKnowledgeGraph } from './workspace';
 
@@ -252,8 +253,8 @@ export function computeAntiOverlapLayout(
         };
         result.set(node.id, pt);
         usedCoords.push(pt);
-      } else if (Object.prototype.hasOwnProperty.call(CASE_04_FIXED_COORDS, node.id)) {
-        const pt = CASE_04_FIXED_COORDS[node.id]!;
+      } else if (Object.prototype.hasOwnProperty.call(CASE_04_FIXED_COORDS, case04TemplateId(node.id))) {
+        const pt = CASE_04_FIXED_COORDS[case04TemplateId(node.id)]!;
         result.set(node.id, { ...pt });
         usedCoords.push(pt);
       } else {

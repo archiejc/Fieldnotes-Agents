@@ -9,7 +9,7 @@ import {
 import { case04TemplateId } from '../../src/domain/case04Ids';
 import type { CloudAuthRequest } from '../auth/cloudAuth';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
-import { CASE_04_PROJECT_ID, seedCase04 } from '../db/seedCase04';
+import { seedCase04 } from '../db/seedCase04';
 import {
   activateProject, createBlankProject, deleteProject, exportProjectBundle, getActiveProjectId, hydrateWorkspaceState,
   importProjectBundle, invalidateActiveProjectIdCache, listProjects, ProjectBundleValidationError, ProjectNotFoundError, updateProjectVisibility,
@@ -244,15 +244,25 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
   router.post('/projects/seed-case04', asyncHandler(async (req, res) => {
     const cloudUser = getCloudUser(req);
-    const seededRes = await seedCase04(db, { makeActive: true });
-    if (cloudUser && seededRes.seeded) {
-      await db.update(schema.projects).set({ ownerUid: cloudUser.uid, ownerEmail: cloudUser.email, visibility: 'private' }).where(eq(schema.projects.id, CASE_04_PROJECT_ID));
+    const seededRes = await seedCase04(db, {
+      makeActive: true,
+      ...(cloudUser ? { ownerUid: cloudUser.uid, ownerEmail: cloudUser.email, visibility: 'private' as const } : {}),
+    });
+    if (!seededRes.seeded) {
+      await activateProject(db, seededRes.projectId, cloudUser?.uid ?? null);
     }
-    await activateProject(db, CASE_04_PROJECT_ID);
-    const [projects, workspace] = await Promise.all([listProjects(db, cloudUser), hydrateEnrichedWorkspace(db, CASE_04_PROJECT_ID)]);
-    const project = projects.find((p) => p.id === CASE_04_PROJECT_ID);
+    const [projects, workspace] = await Promise.all([
+      listProjects(db, cloudUser),
+      hydrateEnrichedWorkspace(db, seededRes.projectId),
+    ]);
+    const project = projects.find((p) => p.id === seededRes.projectId);
     if (!project) throw new Error('Failed to load Case #04 summary after seeding.');
-    res.status(200).json({ seeded: seededRes.seeded, project, activeProjectId: CASE_04_PROJECT_ID, workspace } satisfies SeedCase04Response);
+    res.status(200).json({
+      seeded: seededRes.seeded,
+      project,
+      activeProjectId: seededRes.projectId,
+      workspace,
+    } satisfies SeedCase04Response);
   }));
 
   router.post('/projects', asyncHandler(async (req, res) => {
@@ -300,7 +310,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   }));
 
   router.post('/projects/:projectId/activate', asyncHandler(async (req, res) => {
-    const activated = await activateProject(db, req.params.projectId);
+    const activated = await activateProject(db, req.params.projectId, getCloudUser(req)?.uid ?? null);
     res.status(200).json({ activeProjectId: activated.activeProjectId, workspace: await enrichWorkspaceNonSeedSlices(db, activated.workspace) } satisfies ActivateProjectResponse);
   }));
 
