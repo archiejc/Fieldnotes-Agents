@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Folder, FolderInput, FolderOpen, FolderSync, Lock, Plus, Search, Users, X } from 'lucide-react';
 import type { ModelOnboardingStatus, ProjectSummary, ProjectVisibility } from '../domain/apiTypes';
-import { CASE_04_PROJECT_ID, CASE_DOSSIER_TITLE, INITIAL_SLICES, INITIAL_SOURCES, type StageId } from '../domain/data';
+import { isCase04ProjectId } from '../domain/case04Ids';
+import { CASE_DOSSIER_TITLE, INITIAL_SLICES, INITIAL_SOURCES, type StageId } from '../domain/data';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
 import { formatShortFolderName, isDesktopProjectFolderAvailable, isWorkspaceDirDisconnected } from '../domain/desktopProjectFolder';
 import { formatEditorialProjectDescription, formatEditorialProjectTitle, useLocale } from '../domain/i18n';
@@ -41,7 +42,7 @@ const MODAL_FIELD_CLS = 'w-full rounded-[6px] border border-[var(--border)] bg-[
 const MODAL_BTN_BASE = 'h-[36px] px-4 rounded-[6px] text-[13px] transition-colors cursor-pointer disabled:bg-[var(--disabled-bg)]'
   + ' disabled:border-[var(--disabled-border)] disabled:text-[var(--disabled-ink)] disabled:opacity-100 disabled:cursor-not-allowed';
 const MODAL_LBL_CLS = 'block text-[12.5px] font-medium text-[var(--ink-body)]';
-const isSampleProject = (p: ProjectSummary) => p.isCase04Seed || p.id === CASE_04_PROJECT_ID;
+const isSampleProject = (p: ProjectSummary) => p.isCase04Seed || isCase04ProjectId(p.id);
 const stopClick = (fn: () => void) => (e: React.MouseEvent) => {
   e.stopPropagation();
   fn();

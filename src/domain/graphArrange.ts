@@ -1,4 +1,5 @@
 import type { GraphNodeLayoutEntry } from './apiTypes';
+import { case04TemplateId } from './case04Ids';
 import type { CanonicalGraphNode, DerivedGraphEdge } from './workspace';
 
 export interface GraphLayoutChangePayload {
@@ -2102,8 +2103,8 @@ export function resolveInitialSmallGraphCoords(
         ? node.layoutX
         : clamp(node.layoutX, CANVAS_MIN_X, CANVAS_MAX_X);
       coords.set(node.id, { x: clampedX, y: clamp(node.layoutY, CANVAS_MIN_Y, CANVAS_MAX_Y) });
-    } else if (Object.prototype.hasOwnProperty.call(FIXED_COORDS_COMPAT, node.id)) {
-      const f = FIXED_COORDS_COMPAT[node.id]!;
+    } else if (Object.prototype.hasOwnProperty.call(FIXED_COORDS_COMPAT, case04TemplateId(node.id))) {
+      const f = FIXED_COORDS_COMPAT[case04TemplateId(node.id)]!;
       coords.set(node.id, { x: clamp(f.x, CANVAS_MIN_X, CANVAS_MAX_X), y: clamp(f.y, CANVAS_MIN_Y, CANVAS_MAX_Y) });
     } else {
       unplaced.push(node);

@@ -6,7 +6,18 @@ export function case04StoredId(templateId: string, namespace: number): string {
   return templateId.replace(/^(SRC|SLC)-/, `$1-CASE04${suffix}-`);
 }
 
+export function case04ScopedId(templateId: string, scope: number): string {
+  if (scope <= 0) return templateId;
+  return `${templateId}--c${scope}`;
+}
+
 // Use only for template lookups. Links, citations, and API calls keep the stored ID.
 export function case04TemplateId(storedId: string): string {
-  return storedId.replace(/^(SRC|SLC)-CASE04(?:_\d+)?-(\d+)$/, '$1-$2');
+  const stripped = storedId.replace(/--c\d+$/, '');
+  return stripped.replace(/^(SRC|SLC)-CASE04(?:_\d+)?-(\d+)$/, '$1-$2');
 }
+
+export function isCase04ProjectId(projectId: string | null | undefined): boolean {
+  return typeof projectId === 'string' && (projectId === 'case-04-east-alley' || /^case-04-east-alley-\d+$/.test(projectId));
+}
+

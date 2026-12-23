@@ -129,7 +129,7 @@ export function reportMarkdownFilename(title: string, versionNo: number): string
   return `${slug || 'fieldnotes-report'}-v${versionNo}.md`;
 }
 
-const CANONICAL_SLICE_ID_RE = /^(?:[A-Za-z0-9]{1,16}-)?SLC-(?:[A-Za-z0-9]{1,16}-)?\d{1,6}$/;
+const CANONICAL_SLICE_ID_RE = /^(?:[A-Za-z0-9]{1,16}-)?SLC-(?:[A-Za-z0-9_]{1,16}-)?\d{1,6}$/;
 const MALFORMED_SL_BRACKET_GROUP_RE = /\[([^\]]*)\]/g;
 const CODE_TOKEN_RE =
   /(?<![A-Za-z0-9_-])((?:[A-Za-z0-9]{1,16}-)?(?:SLC|SL)-[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])/gi;
@@ -321,7 +321,7 @@ export function extractSliceCitationIds(
   const seen = new Set<string>();
   for (const mention of parseExcerptCitationMentions(text)) {
     if (mention.kind === 'code') {
-      if (/^(?:(?:[A-Za-z0-9]{1,16}-)?SLC-(?:[A-Za-z0-9]{1,16}-)?\d{1,6}|SL-(?:[A-Za-z0-9]{1,16}-)?\d{1,6})$/i.test(mention.raw)) {
+      if (/^(?:(?:[A-Za-z0-9]{1,16}-)?SLC-(?:[A-Za-z0-9_]{1,16}-)?\d{1,6}|SL-(?:[A-Za-z0-9_]{1,16}-)?\d{1,6})$/i.test(mention.raw)) {
         seen.add(mention.raw);
       }
     } else if (mention.numericIndex !== null && mention.numericIndex >= 1) {

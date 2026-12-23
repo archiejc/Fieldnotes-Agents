@@ -405,9 +405,18 @@ function localizeSourceEn(src: ProjectSource): ProjectSource {
     title: !zh || src.title === zh.title ? en.title : src.title,
     meta: !zh || src.meta === zh.meta ? en.meta : src.meta,
     summary: !zh || src.summary === zh.summary ? en.summary : src.summary,
-    segments: src.segments?.map((seg) => (en.segments?.[seg.id] ? { ...seg, ...en.segments[seg.id] } : seg)),
-    regions: src.regions?.map((reg) => (en.regions?.[reg.id] ? { ...reg, ...en.regions[reg.id] } : reg)),
-    keyframes: src.keyframes?.map((kf) => (en.keyframes?.[kf.id] ? { ...kf, ...en.keyframes[kf.id] } : kf)),
+    segments: src.segments?.map((seg) => {
+      const enSeg = en.segments?.[case04TemplateId(seg.id)];
+      return enSeg ? { ...seg, ...enSeg } : seg;
+    }),
+    regions: src.regions?.map((reg) => {
+      const enReg = en.regions?.[case04TemplateId(reg.id)];
+      return enReg ? { ...reg, ...enReg } : reg;
+    }),
+    keyframes: src.keyframes?.map((kf) => {
+      const enKf = en.keyframes?.[case04TemplateId(kf.id)];
+      return enKf ? { ...kf, ...enKf } : kf;
+    }),
   };
 }
 
@@ -430,9 +439,10 @@ function localizeSliceEn(sl: DataSlice): DataSlice {
 }
 
 function localizeEntityTypeEn(et: OntologyEntityType, lensKey: 'balanced' | 'safety' | 'audit'): OntologyEntityType {
-  const enEt = CASE_04_EN_LENSES[lensKey]?.entityTypes[et.id] ?? CASE_04_EN_LENSES.balanced.entityTypes[et.id];
+  const tid = case04TemplateId(et.id);
+  const enEt = CASE_04_EN_LENSES[lensKey]?.entityTypes[tid] ?? CASE_04_EN_LENSES.balanced.entityTypes[tid];
   if (!enEt) return et;
-  const zhEt = (ZH_SEED_LENSES_BY_ID.get(lensKey) ?? ZH_SEED_LENSES_BY_ID.get('balanced'))?.entityTypes.find((x) => x.id === et.id);
+  const zhEt = (ZH_SEED_LENSES_BY_ID.get(lensKey) ?? ZH_SEED_LENSES_BY_ID.get('balanced'))?.entityTypes.find((x) => x.id === tid);
   if (zhEt && et.name !== zhEt.name) return et;
   return {
     ...et,
@@ -443,9 +453,10 @@ function localizeEntityTypeEn(et: OntologyEntityType, lensKey: 'balanced' | 'saf
 }
 
 function localizeRelationTypeEn(rt: OntologyRelationType, lensKey: 'balanced' | 'safety' | 'audit'): OntologyRelationType {
-  const enRt = CASE_04_EN_LENSES[lensKey]?.relationTypes[rt.id] ?? CASE_04_EN_LENSES.balanced.relationTypes[rt.id];
+  const tid = case04TemplateId(rt.id);
+  const enRt = CASE_04_EN_LENSES[lensKey]?.relationTypes[tid] ?? CASE_04_EN_LENSES.balanced.relationTypes[tid];
   if (!enRt) return rt;
-  const zhRt = (ZH_SEED_LENSES_BY_ID.get(lensKey) ?? ZH_SEED_LENSES_BY_ID.get('balanced'))?.relationTypes.find((x) => x.id === rt.id);
+  const zhRt = (ZH_SEED_LENSES_BY_ID.get(lensKey) ?? ZH_SEED_LENSES_BY_ID.get('balanced'))?.relationTypes.find((x) => x.id === tid);
   if (zhRt && rt.label !== zhRt.label && rt.name !== zhRt.name) return rt;
   return {
     ...rt, name: enRt.name, label: enRt.label,
@@ -493,8 +504,8 @@ export function synthesizeDeliverableForLocale(
     const present = ids.flatMap((id) => focusedSlices.get(id)?.id ?? []);
     return present.length > 0 ? ` (${present.map((id) => `[${id}]`).join(', ')})` : '';
   };
-  const pickNodes = (ids: string[]) => ids.filter((id) => nodes.some((n) => n.id === id));
-  const pickEdges = (ids: string[]) => edges.filter((e) => ids.includes(e.id)).map((e) => e.id);
+  const pickNodes = (ids: string[]) => nodes.filter((n) => ids.includes(case04TemplateId(n.id))).map((n) => n.id);
+  const pickEdges = (ids: string[]) => edges.filter((e) => ids.includes(case04TemplateId(e.id))).map((e) => e.id);
 
   const evidenceGaps: GeneratedArtifact['evidenceGaps'] = [];
   if (pendingLeads.length > 0) {
@@ -513,7 +524,7 @@ export function synthesizeDeliverableForLocale(
     evidenceGaps.push({ id: 'gap-custom-source', label: 'Add Field Note', detail: 'Append a new on-site observation or interview transcript to Stage 01.', actionType: 'open_add_source', payload: 'modal' });
   }
 
-  const hasContradiction = edges.some((e) => e.status === 'verified' && (e.relationTypeId === 'RT-CONTRADICTS' || /CONTRADICT|INVALIDATE/.test(e.relationName)));
+  const hasContradiction = edges.some((e) => e.status === 'verified' && (case04TemplateId(e.relationTypeId) === 'RT-CONTRADICTS' || /CONTRADICT|INVALIDATE/.test(e.relationName)));
   const hasRelay = edges.some(isVerifiedRelayCause);
   const cabinet = sourcesByTemplate.get('SRC-06');
   const hasCabinet = cabinet?.included && ['SLC-12', 'SLC-13'].every((id) => focusedSlices.get(id)?.sourceId === cabinet.id);
@@ -676,8 +687,9 @@ function localizeCase04EvidenceEn(state: StudioState): StudioState {
   const enThemeBySlug = new Map(CASE_04_EN_THEMES.map((t) => [t.slug, t]));
 
   const canonicalNodes = (state.canonicalNodes ?? CASE_04_INITIAL_NODES).map((node) => {
-    const enNode = CASE_04_EN_NODES_MAP[node.id];
-    const zhNode = ZH_SEED_NODES_BY_ID.get(node.id);
+    const tid = case04TemplateId(node.id);
+    const enNode = CASE_04_EN_NODES_MAP[tid];
+    const zhNode = ZH_SEED_NODES_BY_ID.get(tid);
     if (!enNode || (zhNode && node.canonicalName !== zhNode.canonicalName)) return node;
     return {
       ...node, canonicalName: enNode.canonicalName,
@@ -708,15 +720,17 @@ function localizeCase04EvidenceEn(state: StudioState): StudioState {
     relationTypes: state.relationTypes.map((rt) => localizeRelationTypeEn(rt, lensKey)),
     canonicalNodes,
     mentions: state.mentions.map((m) => {
-      const enM = CASE_04_EN_MENTIONS_MAP[m.id];
-      const zhM = ZH_SEED_MENTIONS_BY_ID.get(m.id);
+      const tid = case04TemplateId(m.id);
+      const enM = CASE_04_EN_MENTIONS_MAP[tid];
+      const zhM = ZH_SEED_MENTIONS_BY_ID.get(tid);
       const name = nodeEnName.get(m.canonicalNodeId) ?? m.canonicalName;
       if (!enM || (zhM && m.excerpt !== zhM.excerpt)) return name !== m.canonicalName ? { ...m, canonicalName: name } : m;
       return { ...m, canonicalName: name, locator: enM.locator, excerpt: enM.excerpt, rationale: enM.rationale };
     }),
     relations: state.relations.map((r) => {
-      const enNote = CASE_04_EN_RELATIONS_NOTES[r.id];
-      const zhR = ZH_SEED_RELATIONS_BY_ID.get(r.id);
+      const tid = case04TemplateId(r.id);
+      const enNote = CASE_04_EN_RELATIONS_NOTES[tid];
+      const zhR = ZH_SEED_RELATIONS_BY_ID.get(tid);
       return enNote && (!zhR || r.evidenceNote === zhR.evidenceNote) ? { ...r, evidenceNote: enNote } : r;
     }),
   };
@@ -742,13 +756,13 @@ const matchesReportText = (art: GeneratedArtifact, orig: GeneratedArtifact): boo
   });
 
 export const isUnmodifiedCase04SeedArtifact = (art: GeneratedArtifact | null | undefined): art is GeneratedArtifact =>
-  Boolean(art && (!art.id || art.id === 'ART-CASE04-V1') && (art.versionNo ?? 1) === 1 && matchesReportText(art, getSeedReportTranslations().zh));
+  Boolean(art && (!art.id || case04TemplateId(art.id) === 'ART-CASE04-V1') && (art.versionNo ?? 1) === 1 && matchesReportText(art, getSeedReportTranslations().zh));
 
 export function localizeStudioStateForLocale(state: StudioState, locale: AppLocale): StudioState {
   if (!(state.isCase04Seed ?? (state.projectId === CASE_04_PROJECT_ID))) return state;
   const welcome = INITIAL_AGENT_MESSAGES[0]!;
   const agentMessages = state.agentMessages.map((msg) =>
-    msg.role === 'agent' && msg.id === welcome.id && msg.text === welcome.text
+    msg.role === 'agent' && case04TemplateId(msg.id) === welcome.id && msg.text === welcome.text
       ? {
           ...msg,
           text: locale === 'en'

@@ -10,6 +10,7 @@ import {
   type SourceModality, type SourcesSubPageId, type StageId, type VerificationStatus,
 } from './data';
 import type { AppLocale } from './i18n';
+import { case04TemplateId } from './case04Ids';
 import { computeSliceDistribution } from './distribution';
 import {
   simulatedAgentService,
@@ -581,7 +582,7 @@ export function isMentionInFocusedSlice(
 
 function inferDefaultEdgeNature(triple: RelationTriple, relationName: string): EdgeNature {
   if (triple.edgeNature) return triple.edgeNature;
-  if (triple.relationTypeId === 'RT-CONTRADICTS' || /CONTRADICT|INVALIDATE|矛盾|证伪/.test(relationName)) return 'tension';
+  if (case04TemplateId(triple.relationTypeId) === 'RT-CONTRADICTS' || /CONTRADICT|INVALIDATE|矛盾|证伪/.test(relationName)) return 'tension';
   if (triple.status === 'suggested' || triple.trustTier === 'high_stakes') return 'hypothesis';
   return 'observed';
 }
@@ -928,8 +929,8 @@ export function sendAgentMessage(
       return attach({ ...state, graphCanvasFilter: null }, `已取消子图高亮，当前完整展示全部 ${fullGraph.nodes.length} 个实体与 ${fullGraph.edges.length} 条关联。`, { pageUpdate: { stage: 'studio', summary: '已取消子图高亮' } });
     }
     if (/\b(tensions?|hypothes(?:is|es)|dashed|contradict\w*|conflicts?)\b|冲突|假设|虚线|矛盾|张力/i.test(text)) {
-      const target = fullGraph.edges.find((e) => e.id === 'REL-05') ?? fullGraph.edges.find((e) => e.trustTier === 'high_stakes' || e.status === 'suggested');
-      const count = fullGraph.edges.filter((e) => e.trustTier === 'high_stakes' || e.status === 'suggested' || e.relationTypeId === 'RT-CONTRADICTS' || /CONTRADICT|矛盾/.test(e.relationName)).length;
+      const target = fullGraph.edges.find((e) => case04TemplateId(e.id) === 'REL-05') ?? fullGraph.edges.find((e) => e.trustTier === 'high_stakes' || e.status === 'suggested');
+      const count = fullGraph.edges.filter((e) => e.trustTier === 'high_stakes' || e.status === 'suggested' || case04TemplateId(e.relationTypeId) === 'RT-CONTRADICTS' || /CONTRADICT|矛盾/.test(e.relationName)).length;
       return attach(
         { ...state, graphCanvasFilter: { kind: 'edgeNature', nature: 'hypothesis' }, selectedGraphItemId: target?.id ?? state.selectedGraphItemId },
         `已在图谱上高亮 ${count} 条张力/假设关联（琥珀色虚线），并在右侧证据档案中打开`

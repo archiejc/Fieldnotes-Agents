@@ -3,8 +3,11 @@ import { describe, it } from 'node:test';
 import express from 'express';
 import request from 'supertest';
 import { createDatabase, schema } from '../../db/client';
-import { createBlankProject } from '../../db/workspaceHydrator';
+import { createBlankProject, ingestCase04Preset } from '../../db/workspaceHydrator';
+import { localizeStudioStateForLocale } from '../../../src/domain/case04En';
+import { resolveInitialSmallGraphCoords } from '../../../src/domain/graphArrange';
 import { createWorkspaceEventBus } from '../../events/workspaceBus';
+import { createOntologyAndGraphRouter } from '../../routes/ontologyAndGraph';
 import { createProjectsRouter } from '../../routes/projects';
 import { createMcpRouter } from '../../routes/mcp';
 import { LocalFsBlobStorage } from '../../storage/blobStorage';
@@ -69,6 +72,13 @@ async function buildTestApp(env: Record<string, string | undefined>) {
       blobStorage,
       modelRouter: STUB_MODEL_ROUTER,
       env,
+    }),
+  );
+  api.use(
+    createOntologyAndGraphRouter({
+      db: dbCtx.db,
+      blobStorage,
+      modelRouter: STUB_MODEL_ROUTER,
     }),
   );
   api.use(
@@ -241,4 +251,123 @@ describe('Cloud Auth Multi-Tenant Isolation & Personal MCP Tokens', () => {
       await dbCtx.close();
     }
   });
+
+  it('3. seeds isolated private Case #04 sample copies per user with full EN/ZH, preset, and delete support', async () => {
+    const { app, dbCtx } = await buildTestApp({
+      FIELDNOTES_AUTH_MODE: 'firebase',
+      FIELDNOTES_ADMIN_EMAIL: 'admin@example.com',
+      FIELDNOTES_PUBLIC_URL: 'https://fieldnotes-ai.cloud.run',
+    });
+    try {
+      // Alice seeds first -> gets canonical case-04-east-alley
+      const aliceSeed = await request(app)
+        .post('/api/projects/seed-case04')
+        .set('Authorization', 'Bearer tok-alice')
+        .expect(200);
+      assert.equal(aliceSeed.body.seeded, true);
+      assert.equal(aliceSeed.body.activeProjectId, 'case-04-east-alley');
+      assert.equal(aliceSeed.body.project.ownerUid, 'uid-alice');
+      assert.equal(aliceSeed.body.project.visibility, 'private');
+      assert.equal(aliceSeed.body.project.isCase04Seed, true);
+
+      // Bob seeds second -> gets distinct private copy case-04-east-alley-2 (no 500!)
+      const bobSeed = await request(app)
+        .post('/api/projects/seed-case04')
+        .set('Authorization', 'Bearer tok-bob')
+        .expect(200);
+      const bobProjectId = bobSeed.body.activeProjectId as string;
+      assert.equal(bobSeed.body.seeded, true);
+      assert.equal(bobProjectId, 'case-04-east-alley-2');
+      assert.equal(bobSeed.body.project.ownerUid, 'uid-bob');
+      assert.equal(bobSeed.body.project.visibility, 'private');
+      assert.equal(bobSeed.body.project.isCase04Seed, true);
+      assert.equal(bobSeed.body.workspace.sources.length, 5);
+      assert.equal(bobSeed.body.workspace.slices.length, 11);
+      assert.equal(bobSeed.body.workspace.canonicalNodes.length, 7);
+      assert.equal(bobSeed.body.workspace.relations.length, 6);
+      assert.ok(bobSeed.body.workspace.generatedArtifact);
+
+      // Concurrent / repeated seed by Bob is idempotent and returns his same project
+      const [bobRepeat1, bobRepeat2] = await Promise.all([
+        request(app).post('/api/projects/seed-case04').set('Authorization', 'Bearer tok-bob').expect(200),
+        request(app).post('/api/projects/seed-case04').set('Authorization', 'Bearer tok-bob').expect(200),
+      ]);
+      assert.equal(bobRepeat1.body.seeded, false);
+      assert.equal(bobRepeat1.body.activeProjectId, bobProjectId);
+      assert.equal(bobRepeat2.body.seeded, false);
+      assert.equal(bobRepeat2.body.activeProjectId, bobProjectId);
+
+      // Strict per-user isolation
+      const bobProjects = await request(app).get('/api/projects').set('Authorization', 'Bearer tok-bob').expect(200);
+      assert.deepEqual(bobProjects.body.projects.map((p: { id: string }) => p.id), [bobProjectId]);
+      await request(app).get('/api/projects/case-04-east-alley/workspace').set('Authorization', 'Bearer tok-bob').expect(403);
+
+      const aliceProjects = await request(app).get('/api/projects').set('Authorization', 'Bearer tok-alice').expect(200);
+      assert.deepEqual(aliceProjects.body.projects.map((p: { id: string }) => p.id), ['case-04-east-alley']);
+      await request(app).get(`/api/projects/${bobProjectId}/workspace`).set('Authorization', 'Bearer tok-alice').expect(403);
+
+      // Third user (Admin) gets case-04-east-alley-3
+      const adminSeed = await request(app)
+        .post('/api/projects/seed-case04')
+        .set('Authorization', 'Bearer tok-admin')
+        .expect(200);
+      assert.equal(adminSeed.body.seeded, true);
+      assert.equal(adminSeed.body.activeProjectId, 'case-04-east-alley-3');
+
+      // English localization works on Bob's scoped copy
+      const bobEn = localizeStudioStateForLocale(bobSeed.body.workspace, 'en');
+      assert.equal(bobEn.sources[0].shortTitle, 'Municipal Repair Log');
+      assert.notEqual(bobEn.slices[0].headline, bobSeed.body.workspace.slices[0].headline);
+      assert.notEqual(bobEn.canonicalNodes![0].canonicalName, bobSeed.body.workspace.canonicalNodes[0].canonicalName);
+      assert.notEqual(bobEn.relations[0].evidenceNote, bobSeed.body.workspace.relations[0].evidenceNote);
+      assert.notEqual(bobEn.generatedArtifact!.title, bobSeed.body.workspace.generatedArtifact.title);
+      assert.match(bobEn.agentMessages[0].text, /Hi, I’m Sidekick/);
+      assert.ok(bobEn.sources[0].segments?.[0]?.text.includes('Work Order #WO-612'));
+
+      // Preset ingestion on Bob's copy does not affect Alice's copy
+      const presetRes = await ingestCase04Preset(dbCtx.db, bobProjectId, 'PRESET-IMG-RELAY', { stayOnStage: false });
+      assert.equal(presetRes.alreadyIngested, false);
+      assert.equal(presetRes.workspace.sources.length, 6);
+      const aliceWs = await request(app).get('/api/projects/case-04-east-alley/workspace').set('Authorization', 'Bearer tok-alice').expect(200);
+      assert.equal(aliceWs.body.workspace.sources.length, 5);
+
+      // Scoped Case #04 nodes support graph layout persistence + FIXED_COORDS fallback + multi-tenant isolation
+      const bobScopedNodeId = bobSeed.body.workspace.canonicalNodes[0].id as string;
+      const fallbackCoords = resolveInitialSmallGraphCoords([{ id: bobScopedNodeId }]);
+      assert.ok(fallbackCoords.has(bobScopedNodeId));
+      await request(app)
+        .patch(`/api/projects/${bobProjectId}/graph/layout`)
+        .set('Authorization', 'Bearer tok-alice')
+        .send({ nodes: [{ nodeId: bobScopedNodeId, userLayoutX: 320, userLayoutY: 210, layoutPinned: true }] })
+        .expect(403);
+      const bobLayoutRes = await request(app)
+        .patch(`/api/projects/${bobProjectId}/graph/layout`)
+        .set('Authorization', 'Bearer tok-bob')
+        .send({ nodes: [{ nodeId: bobScopedNodeId, userLayoutX: 320, userLayoutY: 210, layoutPinned: true }] })
+        .expect(200);
+      assert.equal(bobLayoutRes.body.updatedCount, 1);
+      const bobAfterLayout = await request(app)
+        .get(`/api/projects/${bobProjectId}/workspace`)
+        .set('Authorization', 'Bearer tok-bob')
+        .expect(200);
+      const updatedNode = (bobAfterLayout.body.workspace.canonicalNodes as Array<{ id: string; userLayoutX?: number; userLayoutY?: number; layoutPinned?: boolean }>)
+        .find((n) => n.id === bobScopedNodeId);
+      assert.equal(updatedNode?.userLayoutX, 320);
+      assert.equal(updatedNode?.userLayoutY, 210);
+      assert.equal(updatedNode?.layoutPinned, true);
+
+      // Deleting Bob's copy leaves Alice intact and allows Bob to re-seed cleanly
+      await request(app).delete(`/api/projects/${bobProjectId}`).set('Authorization', 'Bearer tok-bob').expect(200);
+      const aliceAfter = await request(app).get('/api/projects/case-04-east-alley/workspace').set('Authorization', 'Bearer tok-alice').expect(200);
+      assert.equal(aliceAfter.body.workspace.sources.length, 5);
+
+      const bobReseed = await request(app).post('/api/projects/seed-case04').set('Authorization', 'Bearer tok-bob').expect(200);
+      assert.equal(bobReseed.body.seeded, true);
+      assert.equal(bobReseed.body.activeProjectId, 'case-04-east-alley-2');
+      assert.equal(bobReseed.body.workspace.sources.length, 5);
+    } finally {
+      await dbCtx.close();
+    }
+  });
 });
+

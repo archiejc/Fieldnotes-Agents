@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowUpRight, BookOpen, Check, ChevronDown, Download, Folder, FolderInput, FolderOpen, FolderSync, LayoutGrid, Network, PanelRightClose, PanelRightOpen, Plus, Shapes, Trash2, Unlink } from 'lucide-react';
 import { CASE_04_PROJECT_ID, CASE_DOSSIER_TITLE, type StageId } from '../domain/data';
 import type { ModelOnboardingStatus, ProjectSummary, ProjectWorkspaceDirStatus } from '../domain/apiTypes';
+import { isCase04ProjectId } from '../domain/case04Ids';
 import { CASE_04_EN_PROJECT_TITLE } from '../domain/case04En';
 import { formatShortFolderName, isWorkspaceDirDisconnected } from '../domain/desktopProjectFolder';
 import { formatEditorialProjectTitle, getStagesForLocale, useLocale } from '../domain/i18n';
@@ -91,17 +92,18 @@ export function TopNav({
 
   const resolvedProjectId = activeProjectId ?? projects?.find((p) => p.isActive)?.id ?? projects?.[0]?.id ?? CASE_04_PROJECT_ID;
   const activeSummary = projects?.find((p) => p.id === resolvedProjectId) ?? null;
+  const isResolvedSample = activeSummary?.isCase04Seed ?? isCase04ProjectId(resolvedProjectId);
   const resolvedWorkspaceDir = activeWorkspaceDir !== undefined ? activeWorkspaceDir : (activeSummary?.workspaceDir ?? null);
   const resolvedWorkspaceDirStatus = activeWorkspaceDirStatus ?? activeSummary?.workspaceDirStatus;
   const activeFolderDisconnected = Boolean(resolvedWorkspaceDir) && isWorkspaceDirDisconnected(resolvedWorkspaceDirStatus);
   const resolvedFolderName = formatShortFolderName(resolvedWorkspaceDir);
   const resolvedProjectTitle = formatEditorialProjectTitle(
     activeProjectTitle ?? activeSummary?.title ?? t(CASE_DOSSIER_TITLE, CASE_04_EN_PROJECT_TITLE),
-    isEn, resolvedProjectId === CASE_04_PROJECT_ID,);
+    isEn, isResolvedSample,);
   const isSynthesisStage = stage === 'synthesis';
   const projectItems: ReadonlyArray<Pick<ProjectSummary, 'id' | 'title'> & Partial<ProjectSummary>> = projects && projects.length > 0
       ? projects
-      : [{ id: resolvedProjectId, title: resolvedProjectTitle, isActive: true, isCase04Seed: resolvedProjectId === CASE_04_PROJECT_ID }];
+      : [{ id: resolvedProjectId, title: resolvedProjectTitle, isActive: true, isCase04Seed: isResolvedSample }];
   const canDeleteProjects = Boolean(onDeleteProject);
   const openSettings = () => (onOpenModelSetup ?? onOpenPluginConnect)?.();
 
@@ -232,7 +234,7 @@ export function TopNav({
                 <div role="listbox" aria-label={t('可用研究项目', 'Available projects')} className="max-h-[220px] overflow-y-auto fn-scroll space-y-1">
                   {projectItems.map((proj) => {
                     const isCurrent = proj.id === resolvedProjectId;
-                    const isSample = Boolean(proj.isCase04Seed || proj.id === CASE_04_PROJECT_ID);
+                    const isSample = Boolean(proj.isCase04Seed || isCase04ProjectId(proj.id));
                     const displayTitle = formatEditorialProjectTitle(proj.title, isEn, isSample);
                     const counts = countLabel(proj);
                     return (

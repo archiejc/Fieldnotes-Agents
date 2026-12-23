@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
-import { CASE_04_PROJECT_ID } from '../domain/data';
+import { isCase04ProjectId } from '../domain/case04Ids';
 import { formatEditorialProjectTitle, useLocale } from '../domain/i18n';
 
 export interface DeleteProjectConfirmModalProps {
@@ -46,7 +46,7 @@ export function DeleteProjectConfirmModal({
   }, [open]);
 
   if (!open) return null;
-  const cleanTitle = formatEditorialProjectTitle(projectTitle, isEn, projectId === undefined ? undefined : projectId === CASE_04_PROJECT_ID);
+  const cleanTitle = formatEditorialProjectTitle(projectTitle, isEn, projectId === undefined ? undefined : isCase04ProjectId(projectId));
   const onKeyDown = (event: React.KeyboardEvent<HTMLDialogElement>) => {
     if (event.key !== 'Tab') return;
     const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled');

@@ -898,7 +898,11 @@ export async function ingestCase04Preset(
       .where(scope(schema.dataSlices))
       .returning({ id: schema.dataSlices.id, sortOrder: schema.dataSlices.sortOrder });
     await tx.update(schema.entityMentions).set({ isStagedPreset: false, updatedAt: now }).where(scope(schema.entityMentions));
-    await tx.update(schema.relationTriples).set({ isStagedPreset: false, active: true, updatedAt: now }).where(scope(schema.relationTriples));
+    const promotedRels = await tx.update(schema.relationTriples)
+      .set({ isStagedPreset: false, active: true, updatedAt: now })
+      .where(scope(schema.relationTriples))
+      .returning({ id: schema.relationTriples.id, createdAt: schema.relationTriples.createdAt });
+    promotedRels.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
     const leadNotice = presetDef.relations.length > 0 ? ` and ${presetDef.relations.length} new lead(s)` : '';
     const prevSel = project.uiStateJson?.selectedGraphItemId ?? null;
     await tx.update(schema.projects).set({
@@ -907,7 +911,7 @@ export async function ingestCase04Preset(
         ...(project.uiStateJson ?? {}), sourcesSubPage: presetDef.source.modality, sourceFilterId: null,
         curateModalityFilter: null, curateContentCategoryFilter: null, curateSignalFilterId: null,
         highlightedSliceId: promoted.sort((a, b) => a.sortOrder - b.sortOrder)[0]?.id ?? null,
-        selectedGraphItemId: stayInStudio ? (presetDef.relations[0]?.id ?? prevSel) : prevSel,
+        selectedGraphItemId: stayInStudio ? (promotedRels[0]?.id ?? presetDef.relations[0]?.id ?? prevSel) : prevSel,
         activeSliceTheme: 'all', activeThemeSlug: 'all', addSourceModalOpen: false,
         notice: `Curated ${presetDef.source.title} into ${presetDef.slices.length} new slice(s)${leadNotice}.`,
       },
@@ -1126,7 +1130,11 @@ export async function createBlankProject(
   const projectId = input.id?.trim() || slugifyProjectId(cleanTitle);
   const now = new Date();
   const inserted = await runProjectMutation(db, async (tx) => {
-    await tx.update(schema.projects).set({ isActive: false });
+    if (input.ownerUid?.trim()) {
+      await tx.update(schema.projects).set({ isActive: false }).where(eq(schema.projects.ownerUid, input.ownerUid.trim()));
+    } else {
+      await tx.update(schema.projects).set({ isActive: false });
+    }
     const [created] = await tx.insert(schema.projects).values({
       id: projectId, title: cleanTitle, description: (input.description ?? '').trim(), caseDossierTitle: cleanTitle,
       isCase04Seed: false, isActive: true, activeStage: 'sources', activeLensId: null,
@@ -1142,11 +1150,19 @@ export async function createBlankProject(
   return { project, workspace };
 }
 
-export async function activateProject(db: AppDatabase, projectId: string): Promise<{ activeProjectId: string; workspace: StudioState }> {
+export async function activateProject(
+  db: AppDatabase,
+  projectId: string,
+  ownerUid?: string | null,
+): Promise<{ activeProjectId: string; workspace: StudioState }> {
   await runProjectMutation(db, async (tx) => {
     const [existing] = await tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, projectId));
     if (!existing) throw new ProjectNotFoundError(projectId);
-    await tx.update(schema.projects).set({ isActive: false });
+    if (ownerUid?.trim()) {
+      await tx.update(schema.projects).set({ isActive: false }).where(eq(schema.projects.ownerUid, ownerUid.trim()));
+    } else {
+      await tx.update(schema.projects).set({ isActive: false });
+    }
     await tx.update(schema.projects).set({ isActive: true, updatedAt: new Date() }).where(eq(schema.projects.id, projectId));
   });
   return { activeProjectId: projectId, workspace: await hydrateWorkspaceState(db, projectId) };
