@@ -1100,7 +1100,7 @@ export function GraphStudioStage({
         snapshotCoords: snapshot,
         liveCoords: new Map(snapshot),
         prevMovedIds: new Set(),
-        dragState: { lastSignX: new Map() },
+        dragState: { lastSignX: new Map(), lastSignY: new Map(), prevPos: new Map(), exitDir: new Map() },
       };
       return;
     }

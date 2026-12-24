@@ -553,10 +553,13 @@ export interface PatchGraphLayoutRequest {
   resetAll?: boolean;
   onlyIfUnset?: boolean;
   nodes?: GraphNodeLayoutEntry[];
+  clientSessionId?: string;
+  clientSeq?: number;
 }
 export interface PatchGraphLayoutResponse {
   ok: true;
   updatedCount: number;
+  staleIgnored?: boolean;
 }
 export interface BuildKnowledgeGraphRequest {
   mode?: 'full' | 'incremental'; resume?: boolean; runEpistemicAudit?: boolean;

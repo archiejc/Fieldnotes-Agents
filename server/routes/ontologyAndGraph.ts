@@ -52,6 +52,38 @@ export function createOntologyAndGraphRouter(deps: OntologyAndGraphRouterDeps): 
   const registry = deps.skillRegistry ?? defaultSkillRegistry;
   let fallbackRouter: ManageableModelRouter | null = null;
   let fallbackBlob: BlobStorageAdapter | null = null;
+  // Bounded per-(projectId, clientSessionId) monotonic sequence guard + per-project write serialization
+  const MAX_TRACKED_LAYOUT_SESSIONS = 2048;
+  const lastLayoutSeqBySession = new Map<string, number>();
+  const layoutProjectWriteTail = new Map<string, Promise<void>>();
+
+  const recordAppliedLayoutSeq = (sessionKey: string, seq: number) => {
+    if (lastLayoutSeqBySession.has(sessionKey)) lastLayoutSeqBySession.delete(sessionKey);
+    lastLayoutSeqBySession.set(sessionKey, seq);
+    if (lastLayoutSeqBySession.size > MAX_TRACKED_LAYOUT_SESSIONS) {
+      const oldest = lastLayoutSeqBySession.keys().next().value;
+      if (oldest !== undefined) lastLayoutSeqBySession.delete(oldest);
+    }
+  };
+
+  const runSerializedProjectLayoutWrite = async <T>(projectId: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = layoutProjectWriteTail.get(projectId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const nextTail = prev.then(() => gate);
+    layoutProjectWriteTail.set(projectId, nextTail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (layoutProjectWriteTail.get(projectId) === nextTail) {
+        layoutProjectWriteTail.delete(projectId);
+      }
+    }
+  };
 
   router.patch('/projects/:projectId/graph/layout', asyncHandler(async (req, res) => {
     const { projectId } = req.params;
@@ -68,6 +100,21 @@ export function createOntologyAndGraphRouter(deps: OntologyAndGraphRouterDeps): 
       throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "onlyIfUnset" must be a boolean.');
     }
 
+    let clientSessionId: string | null = null;
+    let clientSeq: number | null = null;
+    if (body.clientSessionId !== undefined && body.clientSessionId !== null) {
+      if (typeof body.clientSessionId !== 'string' || !body.clientSessionId.trim() || body.clientSessionId.length > 128) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "clientSessionId" must be a non-empty string (<= 128 chars).');
+      }
+      clientSessionId = body.clientSessionId.trim();
+    }
+    if (body.clientSeq !== undefined && body.clientSeq !== null) {
+      if (typeof body.clientSeq !== 'number' || !Number.isSafeInteger(body.clientSeq) || body.clientSeq < 1) {
+        throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "clientSeq" must be a positive integer.');
+      }
+      clientSeq = body.clientSeq;
+    }
+
     const cloudUser = (req as CloudAuthRequest).cloudUser;
     if (cloudUser) {
       const access = await canUserAccessProject(db, projectId, cloudUser, 'read_write');
@@ -80,28 +127,23 @@ export function createOntologyAndGraphRouter(deps: OntologyAndGraphRouterDeps): 
       if (!existing) throw new ProjectNotFoundError(projectId);
     }
 
-    if (resetAll) {
-      const cleared = await db
-        .update(schema.canonicalNodes)
-        .set({ userLayoutX: null, userLayoutY: null, layoutPinned: null })
-        .where(eq(schema.canonicalNodes.projectId, projectId))
-        .returning({ id: schema.canonicalNodes.id });
-      const payload: PatchGraphLayoutResponse = { ok: true, updatedCount: cleared.length };
-      res.status(200).json(payload);
-      return;
-    }
-
-    if (!Array.isArray(body.nodes)) {
+    const hasNodesField = body.nodes !== undefined;
+    if (!resetAll && !Array.isArray(body.nodes)) {
       throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "nodes" must be an array unless "resetAll" is true.');
     }
-    if (body.nodes.length > 2000) {
+    if (hasNodesField && !Array.isArray(body.nodes)) {
+      throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "nodes" must be an array when provided.');
+    }
+
+    const rawNodes = Array.isArray(body.nodes) ? body.nodes : [];
+    if (rawNodes.length > 2000) {
       throw new HttpRequestError(400, 'BAD_REQUEST', 'Field "nodes" cannot exceed 2000 entries per request.');
     }
 
     const entries: GraphNodeLayoutEntry[] = [];
     const seen = new Set<string>();
-    for (let i = 0; i < body.nodes.length; i += 1) {
-      const item = body.nodes[i];
+    for (let i = 0; i < rawNodes.length; i += 1) {
+      const item = rawNodes[i];
       if (!isPlainObject(item)) {
         throw new HttpRequestError(400, 'BAD_REQUEST', `Field "nodes[${i}]" must be an object.`);
       }
@@ -131,47 +173,70 @@ export function createOntologyAndGraphRouter(deps: OntologyAndGraphRouterDeps): 
       });
     }
 
-    if (entries.length === 0) {
-      const payload: PatchGraphLayoutResponse = { ok: true, updatedCount: 0 };
-      res.status(200).json(payload);
-      return;
-    }
-
-    const updatedCount = await db.transaction(async (tx) => {
-      let count = 0;
-      for (const entry of entries) {
-        const setPayload: {
-          userLayoutX: number | null;
-          userLayoutY: number | null;
-          layoutPinned?: boolean | null;
-        } = {
-          userLayoutX: entry.userLayoutX,
-          userLayoutY: entry.userLayoutY,
-          ...(entry.layoutPinned !== undefined ? { layoutPinned: entry.layoutPinned } : {}),
-        };
-        const whereClause = onlyIfUnset
-          ? and(
-              eq(schema.canonicalNodes.projectId, projectId),
-              eq(schema.canonicalNodes.id, entry.nodeId),
-              isNull(schema.canonicalNodes.userLayoutX),
-              isNull(schema.canonicalNodes.userLayoutY),
-            )
-          : and(
-              eq(schema.canonicalNodes.projectId, projectId),
-              eq(schema.canonicalNodes.id, entry.nodeId),
-            );
-        const updated = await tx
-          .update(schema.canonicalNodes)
-          .set(setPayload)
-          .where(whereClause)
-          .returning({ id: schema.canonicalNodes.id });
-        count += updated.length;
+    const result = await runSerializedProjectLayoutWrite(projectId, async (): Promise<PatchGraphLayoutResponse> => {
+      const sessionKey = clientSessionId && clientSeq !== null ? `${projectId}:${clientSessionId}` : null;
+      if (sessionKey && clientSeq !== null) {
+        const lastApplied = lastLayoutSeqBySession.get(sessionKey) ?? 0;
+        if (clientSeq <= lastApplied) {
+          return { ok: true, updatedCount: 0, staleIgnored: true };
+        }
       }
-      return count;
+
+      if (!resetAll && entries.length === 0) {
+        if (sessionKey && clientSeq !== null) recordAppliedLayoutSeq(sessionKey, clientSeq);
+        return { ok: true, updatedCount: 0 };
+      }
+
+      const updatedCount = await db.transaction(async (tx) => {
+        let count = 0;
+        if (resetAll) {
+          const cleared = await tx
+            .update(schema.canonicalNodes)
+            .set({ userLayoutX: null, userLayoutY: null, layoutPinned: null })
+            .where(eq(schema.canonicalNodes.projectId, projectId))
+            .returning({ id: schema.canonicalNodes.id });
+          count = cleared.length;
+        }
+        if (entries.length > 0) {
+          let nodeUpdated = 0;
+          for (const entry of entries) {
+            const setPayload: {
+              userLayoutX: number | null;
+              userLayoutY: number | null;
+              layoutPinned?: boolean | null;
+            } = {
+              userLayoutX: entry.userLayoutX,
+              userLayoutY: entry.userLayoutY,
+              ...(entry.layoutPinned !== undefined ? { layoutPinned: entry.layoutPinned } : {}),
+            };
+            const whereClause = onlyIfUnset && !resetAll
+              ? and(
+                  eq(schema.canonicalNodes.projectId, projectId),
+                  eq(schema.canonicalNodes.id, entry.nodeId),
+                  isNull(schema.canonicalNodes.userLayoutX),
+                  isNull(schema.canonicalNodes.userLayoutY),
+                )
+              : and(
+                  eq(schema.canonicalNodes.projectId, projectId),
+                  eq(schema.canonicalNodes.id, entry.nodeId),
+                );
+            const updated = await tx
+              .update(schema.canonicalNodes)
+              .set(setPayload)
+              .where(whereClause)
+              .returning({ id: schema.canonicalNodes.id });
+            nodeUpdated += updated.length;
+          }
+          count = resetAll ? Math.max(count, nodeUpdated) : nodeUpdated;
+        }
+        return count;
+      });
+
+      if (sessionKey && clientSeq !== null) recordAppliedLayoutSeq(sessionKey, clientSeq);
+      return { ok: true, updatedCount };
     });
 
-    const payload: PatchGraphLayoutResponse = { ok: true, updatedCount };
-    res.status(200).json(payload);
+    res.status(200).json(result);
   }));
 
   router.post('/projects/:projectId/ontology/lens', asyncHandler(async (req, res) => {

@@ -24,6 +24,14 @@ export interface NodeBox {
 export interface DragNudgeState {
   /** Tracks last horizontal push sign per node to avoid left/right flip jitter near centerlines. */
   lastSignX: Map<string, 1 | -1>;
+  /** Tracks last vertical push sign per node to avoid top/bottom flip jitter near centerlines. */
+  lastSignY?: Map<string, 1 | -1>;
+  /** Tracks last dominant push axis per node to avoid single-pixel X/Y axis flicker at exact center overlap. */
+  lastAxis?: Map<string, 'x' | 'y'>;
+  /** Tracks previous-frame position per deflected Ring-1/Ring-2 node for smooth frame-to-frame continuity. */
+  prevPos?: Map<string, NodeCoord>;
+  /** Tracks locked horizontal escape side when a Ring-2 node smoothly glides out of a vertical column pinch. */
+  exitDir?: Map<string, 1 | -1>;
 }
 
 export interface TwoRingNudgeResult {
@@ -48,6 +56,7 @@ export interface FullGraphCoordResolution {
 const DEFAULT_PAD_X = 12;
 const DEFAULT_PAD_Y = 10;
 const FLIP_DEADZONE_X = 14;
+const FLIP_DEADZONE_Y = 10;
 
 export const FIXED_COORDS_COMPAT: Record<string, NodeCoord> = {
   'node-lin': { x: 150, y: 100 },
@@ -178,14 +187,21 @@ function resolvePushOut(
   dragState?.lastSignX.set(moverId, signX);
 
   let signY: 1 | -1;
-  if (absDy < 1e-3) {
-    signY = hashPair(moverId, anchorId) >= 0.5 ? 1 : -1;
+  if (absDy < FLIP_DEADZONE_Y) {
+    const prevY = dragState?.lastSignY?.get(moverId);
+    if (prevY) signY = prevY;
+    else if (absDy < 1e-3) signY = hashPair(moverId, anchorId) >= 0.5 ? 1 : -1;
+    else signY = rawDy >= 0 ? 1 : -1;
   } else {
     signY = rawDy >= 0 ? 1 : -1;
   }
+  dragState?.lastSignY?.set(moverId, signY);
 
-  // Coincident centers: deterministic radial push out to clear box
-  if (Math.hypot(rawDx, rawDy) < 1e-2) {
+  // Coincident centers: when we have no prior drag trajectory, push out along a deterministic angle.
+  // When continuing an active drag (prevPos exists), keep sliding along the established axis
+  // so passing through rawDy === 0 never triggers a sudden cross-axis teleport.
+  const hasActiveHistory = Boolean(dragState?.prevPos?.has(moverId));
+  if (Math.hypot(rawDx, rawDy) < 1e-2 && !hasActiveHistory) {
     const angle = hashPair(anchorId, moverId) * Math.PI * 2;
     const ux = Math.cos(angle);
     const uy = Math.sin(angle);
@@ -195,15 +211,296 @@ function resolvePushOut(
     return { x: round1(anchorX + ux * scale), y: round1(anchorY + uy * scale) };
   }
 
-  // Push along minimum-translation direction with gentle diagonal feel when near corners
+  // Push along minimum-translation direction (with hysteresis near diagonal/center to prevent 1px X/Y flicker)
   const normOvX = ovX / minDx;
   const normOvY = ovY / minDy;
-  if (normOvX <= normOvY) {
+  const prevAxis = dragState?.lastAxis?.get(moverId);
+  let chooseX: boolean;
+  if (prevAxis && Math.abs(normOvX - normOvY) < 0.08) {
+    chooseX = prevAxis === 'x';
+  } else {
+    chooseX = normOvX <= normOvY;
+  }
+  dragState?.lastAxis?.set(moverId, chooseX ? 'x' : 'y');
+
+  if (chooseX) {
     const targetX = anchorX + signX * (minDx + 0.5);
     return { x: round1(targetX), y: round1(moverY) };
   }
   const targetY = (anchorY + anchorBox.cyOff) + signY * (minDy + 0.5) - moverBox.cyOff;
   return { x: round1(moverX), y: round1(targetY) };
+}
+
+type ObstacleBox = { id: string; x: number; y: number; box: NodeBox };
+
+function findContinuousLocalSpot(params: {
+  anchorX: number;
+  anchorY: number;
+  snapPt: NodeCoord;
+  prevPt?: NodeCoord;
+  targetBox: NodeBox;
+  obstacles: ReadonlyArray<ObstacleBox>;
+  seedKey: string;
+  padX: number;
+  padY: number;
+}): NodeCoord {
+  const { anchorX, anchorY, snapPt, prevPt, targetBox, obstacles, seedKey, padX, padY } = params;
+  const tightX = Math.min(padX, 5);
+  const tightY = Math.min(padY, 5);
+
+  const isClear = (cx: number, cy: number, px: number, py: number) =>
+    !obstacles.some((o) => boxesOverlap(cx, cy, targetBox, o.x, o.y, o.box, px, py));
+
+  if (isClear(anchorX, anchorY, padX, padY)) {
+    return { x: round1(anchorX), y: round1(anchorY) };
+  }
+
+  const scoreCandidate = (cx: number, cy: number): number => {
+    const dSnap = Math.hypot(cx - snapPt.x, cy - snapPt.y);
+    const dAnchor = Math.hypot(cx - anchorX, cy - anchorY);
+    if (prevPt) {
+      const dPrev = Math.hypot(cx - prevPt.x, cy - prevPt.y);
+      return dPrev * 3.0 + dSnap * 0.55 + dAnchor * 0.3;
+    }
+    return dSnap * 1.15 + dAnchor * 0.55;
+  };
+
+  // Continuity lock: if previous frame's displaced spot is still completely clear of all obstacles,
+  // strongly prefer staying near it (or gently drifting toward anchor along clear local steps)
+  // rather than flipping to the far side of the canvas on a 1px pointer move.
+  if (prevPt && isClear(prevPt.x, prevPt.y, tightX, tightY)) {
+    let bestX = round1(prevPt.x);
+    let bestY = round1(prevPt.y);
+    let bestScore = scoreCandidate(bestX, bestY);
+    const dxToA = anchorX - prevPt.x;
+    const dyToA = anchorY - prevPt.y;
+    const distToA = Math.hypot(dxToA, dyToA);
+    if (distToA > 0.5) {
+      for (const step of [4, 10, 18]) {
+        const frac = Math.min(1, step / distToA);
+        const cx = round1(prevPt.x + dxToA * frac);
+        const cy = round1(prevPt.y + dyToA * frac);
+        if (isClear(cx, cy, tightX, tightY)) {
+          const sc = scoreCandidate(cx, cy);
+          if (sc < bestScore) {
+            bestScore = sc;
+            bestX = cx;
+            bestY = cy;
+          }
+        }
+      }
+    }
+    return { x: bestX, y: bestY };
+  }
+
+  const refX = prevPt ? prevPt.x : snapPt.x;
+  const refY = prevPt ? prevPt.y : snapPt.y;
+
+  const searchLocal = (px: number, py: number, maxRadius: number): NodeCoord | null => {
+    let best: { x: number; y: number; score: number } | null = null;
+    const consider = (cx: number, cy: number) => {
+      const rx = round1(cx);
+      const ry = round1(cy);
+      if (Math.hypot(rx - refX, ry - refY) > maxRadius + 24) return;
+      if (!isClear(rx, ry, px, py)) return;
+      const sc = scoreCandidate(rx, ry);
+      if (best === null || sc < best.score) best = { x: rx, y: ry, score: sc };
+    };
+
+    // 1. Exact AABB boundary-tangent slides against nearby obstacles
+    const ySeeds = prevPt ? [prevPt.y, snapPt.y, anchorY] : [snapPt.y, anchorY];
+    const xSeeds = prevPt ? [prevPt.x, snapPt.x, anchorX] : [snapPt.x, anchorX];
+    for (const obs of obstacles) {
+      if (Math.hypot(obs.x - refX, obs.y - refY) > maxRadius + 160) continue;
+      const minDx = targetBox.halfW + obs.box.halfW + px + 0.6;
+      const minDy = targetBox.halfH + obs.box.halfH + py + 0.6;
+      const obsCy = obs.y + obs.box.cyOff;
+      const topY = obsCy - minDy - targetBox.cyOff;
+      const botY = obsCy + minDy - targetBox.cyOff;
+      const leftX = obs.x - minDx;
+      const rightX = obs.x + minDx;
+      for (const sy of ySeeds) {
+        consider(leftX, sy);
+        consider(rightX, sy);
+      }
+      for (const sx of xSeeds) {
+        consider(sx, topY);
+        consider(sx, botY);
+      }
+      consider(leftX, topY);
+      consider(rightX, topY);
+      consider(leftX, botY);
+      consider(rightX, botY);
+    }
+
+    // 2. Fine local polar rings around ref (prevPt ?? snapPt)
+    const baseAngle = hashPair(seedKey, 'local-spot') * Math.PI * 2;
+    const radii = [12, 24, 38, 56, 78, 104, 134, 168, 206];
+    const angleSteps = 24;
+    for (const rad of radii) {
+      if (rad > maxRadius) break;
+      for (let k = 0; k < angleSteps; k += 1) {
+        const a = baseAngle + (k / angleSteps) * Math.PI * 2;
+        consider(refX + Math.cos(a) * rad, refY + Math.sin(a) * rad);
+      }
+      if (best !== null && rad >= 104) break;
+    }
+
+    const found = best as { x: number; y: number; score: number } | null;
+    return found ? { x: found.x, y: found.y } : null;
+  };
+
+  // Tier A: local neighborhood with full comfort padding
+  const localFull = searchLocal(padX, padY, 210);
+  if (localFull) return localFull;
+
+  // Tier B: local neighborhood with tight visual clearance (>= 5px gap, strictly 0 visual overlap)
+  const localTight = searchLocal(tightX, tightY, 240);
+  if (localTight) return localTight;
+
+  // Tier C: continuity-scored expanding search from ref with tight clearance (last resort if 4-sided solid wall)
+  const baseAngle = hashPair(seedKey, 'free-spot') * Math.PI * 2;
+  const angleSteps = 24;
+  const stepR = Math.max(20, Math.min(targetBox.halfW, targetBox.halfH) * 0.72);
+  for (let ring = 1; ring <= 48; ring += 1) {
+    const rad = ring * stepR;
+    let best: { x: number; y: number; score: number } | null = null;
+    for (let k = 0; k < angleSteps; k += 1) {
+      const a = baseAngle + (k / angleSteps) * Math.PI * 2;
+      const cx = round1(refX + Math.cos(a) * rad * 1.15);
+      const cy = round1(refY + Math.sin(a) * rad * 0.9);
+      if (!isClear(cx, cy, tightX, tightY)) continue;
+      const sc = scoreCandidate(cx, cy);
+      if (!best || sc < best.score) best = { x: cx, y: cy, score: sc };
+    }
+    if (best) return { x: best.x, y: best.y };
+  }
+
+  return { x: round1(refX + targetBox.width + tightX), y: round1(refY) };
+}
+
+/**
+ * Computes a smooth horizontal pre-pinch glide when a Ring-2 node is compressed vertically
+ * between a moving Ring-1 node and a stationary Ring-3+ (or pinned) obstacle in the same column.
+ * As the vertical air gap narrows from `comfortSlack` to `pinchSlack`, the Ring-2 node glides
+ * smoothly sideways (~4-6px per 1px pointer step) into the open adjacent gutter while remaining
+ * strictly overlap-free on every single frame.
+ */
+function trySmoothVerticalCorridorGlide(params: {
+  id: string;
+  snapPt: NodeCoord;
+  box: NodeBox;
+  nearestR1: ObstacleBox;
+  blockers: ReadonlyArray<ObstacleBox>;
+  padX: number;
+  padY: number;
+  dragState?: DragNudgeState;
+}): NodeCoord | null {
+  const { id, snapPt, box, nearestR1, blockers, padX, padY, dragState } = params;
+  const tightX = Math.min(padX, 5);
+  const tightY = Math.min(padY, 5);
+
+  const sameColX = Math.abs(snapPt.x - nearestR1.x) < box.halfW + nearestR1.box.halfW * 0.75;
+  if (!sameColX) return null;
+
+  const dyFromR1 = (snapPt.y + box.cyOff) - (nearestR1.y + nearestR1.box.cyOff);
+  const pushSignY: 1 | -1 = dyFromR1 >= 0 ? 1 : -1;
+
+  let wall: ObstacleBox | null = null;
+  let bestWallDist = Infinity;
+  for (const obs of blockers) {
+    if (obs.id === nearestR1.id) continue;
+    if (Math.abs(obs.x - snapPt.x) >= box.halfW + obs.box.halfW + tightX) continue;
+    const obsDy = (obs.y + obs.box.cyOff) - (snapPt.y + box.cyOff);
+    if (pushSignY > 0 ? obsDy <= 0 : obsDy >= 0) continue;
+    const dist = Math.abs(obsDy);
+    if (dist < bestWallDist) {
+      bestWallDist = dist;
+      wall = obs;
+    }
+  }
+  if (!wall) return null;
+
+  const topLim = pushSignY > 0 ? nearestR1.y + nearestR1.box.bottomH : wall.y + wall.box.bottomH;
+  const botLim = pushSignY > 0 ? wall.y - wall.box.topH : nearestR1.y - nearestR1.box.topH;
+  const airGap = botLim - topLim;
+  const slack = airGap - box.height;
+  const comfortSlack = 2 * padY + 12;
+  const pinchSlack = 2 * tightY + 2;
+
+  const isClear = (cx: number, cy: number) =>
+    !blockers.some((o) => boxesOverlap(cx, cy, box, o.x, o.y, o.box, tightX, tightY));
+
+  const midY = round1((topLim + botLim) / 2 - box.cyOff);
+
+  if (slack >= comfortSlack) {
+    const desiredY = pushSignY > 0
+      ? Math.max(snapPt.y, topLim + padY + box.topH + 0.5)
+      : Math.min(snapPt.y, botLim - padY - box.bottomH - 0.5);
+    const clampedY = pushSignY > 0
+      ? Math.min(desiredY, botLim - tightY - box.bottomH - 0.5)
+      : Math.max(desiredY, topLim + tightY + box.topH + 0.5);
+    if (isClear(snapPt.x, clampedY)) {
+      return { x: round1(snapPt.x), y: round1(clampedY) };
+    }
+    return null;
+  }
+
+  const minClearDx = Math.max(nearestR1.box.halfW, wall.box.halfW) + box.halfW + tightX + 1;
+  const maxScanDx = minClearDx + box.width + 72;
+  const exitY = round1(clamp(midY, snapPt.y - 26, snapPt.y + 26));
+
+  const findExitOnSide = (dir: 1 | -1): { x: number; y: number; dist: number } | null => {
+    for (let dx = minClearDx; dx <= maxScanDx; dx += 4) {
+      const candX = round1(snapPt.x + dir * dx);
+      for (const candY of [exitY, snapPt.y, midY]) {
+        if (!isClear(candX, candY)) continue;
+        return { x: candX, y: round1(candY), dist: dx };
+      }
+    }
+    return null;
+  };
+
+  const lockedDir = dragState?.exitDir?.get(id);
+  const leftExit = findExitOnSide(-1);
+  const rightExit = findExitOnSide(1);
+  let chosenDir: 1 | -1 | null = null;
+  let chosenExit: { x: number; y: number; dist: number } | null = null;
+
+  if (lockedDir === -1 && leftExit) {
+    chosenDir = -1;
+    chosenExit = leftExit;
+  } else if (lockedDir === 1 && rightExit) {
+    chosenDir = 1;
+    chosenExit = rightExit;
+  } else if (leftExit && rightExit) {
+    if (Math.abs(leftExit.dist - rightExit.dist) > 2) {
+      chosenDir = leftExit.dist < rightExit.dist ? -1 : 1;
+    } else {
+      chosenDir = hashPair(id, nearestR1.id) >= 0.5 ? 1 : -1;
+    }
+    chosenExit = chosenDir === -1 ? leftExit : rightExit;
+  } else if (leftExit) {
+    chosenDir = -1;
+    chosenExit = leftExit;
+  } else if (rightExit) {
+    chosenDir = 1;
+    chosenExit = rightExit;
+  }
+
+  if (!chosenExit || !chosenDir) return null;
+  dragState?.exitDir?.set(id, chosenDir);
+
+  const t = clamp((comfortSlack - slack) / Math.max(1, comfortSlack - pinchSlack), 0, 1);
+  const gx = round1(snapPt.x + t * (chosenExit.x - snapPt.x));
+  const gy = t < 1 ? round1(midY + t * (chosenExit.y - midY)) : chosenExit.y;
+  if (isClear(gx, gy)) {
+    return { x: gx, y: gy };
+  }
+  if (t >= 0.65 && isClear(chosenExit.x, chosenExit.y)) {
+    return { x: chosenExit.x, y: chosenExit.y };
+  }
+  return null;
 }
 
 function findNearestFreeSpot(
@@ -273,6 +570,13 @@ export function computeTwoRingNudge(params: {
     padY = DEFAULT_PAD_Y,
   } = params;
 
+  if (dragState) {
+    if (!dragState.lastSignY) dragState.lastSignY = new Map();
+    if (!dragState.lastAxis) dragState.lastAxis = new Map();
+    if (!dragState.prevPos) dragState.prevPos = new Map();
+    if (!dragState.exitDir) dragState.exitDir = new Map();
+  }
+
   const coords = new Map<string, NodeCoord>();
   for (const [id, pt] of snapshotCoords.entries()) {
     coords.set(id, { x: pt.x, y: pt.y });
@@ -321,9 +625,19 @@ export function computeTwoRingNudge(params: {
     if (!pushed) continue;
     let fx = pushed.x;
     let fy = pushed.y;
-    // Keep Ring-1 node clear of pinned nodes & dragged node
+    // Keep Ring-1 node clear of pinned nodes & dragged node using continuity-anchored local solver
     if (fixedObstacles.some((obs) => boxesOverlap(fx, fy, box, obs.x, obs.y, obs.box, padX, padY))) {
-      const safe = findNearestFreeSpot(fx, fy, box, fixedObstacles, `${draggedId}:${id}`, padX, padY);
+      const safe = findContinuousLocalSpot({
+        anchorX: fx,
+        anchorY: fy,
+        snapPt,
+        prevPt: dragState?.prevPos?.get(id),
+        targetBox: box,
+        obstacles: fixedObstacles,
+        seedKey: `${draggedId}:${id}`,
+        padX,
+        padY,
+      });
       fx = safe.x;
       fy = safe.y;
     }
@@ -346,8 +660,19 @@ export function computeTwoRingNudge(params: {
           const pushedB = resolvePushOut(b.x, b.y, b.box, a.x, a.y, a.box, b.id, a.id, padX, padY);
           if (!pushedB) continue;
           const blockers = [...fixedObstacles, ...ring1List.filter((item) => item.id !== b.id)];
+          const snapB = snapshotCoords.get(b.id) ?? { x: b.x, y: b.y };
           const safe = blockers.some((obs) => boxesOverlap(pushedB.x, pushedB.y, b.box, obs.x, obs.y, obs.box, padX, padY))
-            ? findNearestFreeSpot(pushedB.x, pushedB.y, b.box, blockers, `${a.id}:${b.id}`, padX, padY)
+            ? findContinuousLocalSpot({
+                anchorX: pushedB.x,
+                anchorY: pushedB.y,
+                snapPt: snapB,
+                prevPt: dragState?.prevPos?.get(b.id),
+                targetBox: b.box,
+                obstacles: blockers,
+                seedKey: `${a.id}:${b.id}`,
+                padX,
+                padY,
+              })
             : pushedB;
           b.x = safe.x;
           b.y = safe.y;
@@ -403,22 +728,74 @@ export function computeTwoRingNudge(params: {
           nearestR1 = r1;
         }
       }
-      const pushed = resolvePushOut(
-        snapPt.x, snapPt.y, box,
-        nearestR1.x, nearestR1.y, nearestR1.box,
-        id, nearestR1.id, padX, padY,
-      );
-      let fx = pushed?.x ?? snapPt.x;
-      let fy = pushed?.y ?? snapPt.y;
-      if (ring2Blockers.some((obs) => boxesOverlap(fx, fy, box, obs.x, obs.y, obs.box, padX, padY))) {
-        const safe = findNearestFreeSpot(fx, fy, box, ring2Blockers, `r2:${id}`, padX, padY);
-        fx = safe.x;
-        fy = safe.y;
+
+      // First try smooth continuous corridor glide (eliminates sudden jumps in crowded columns)
+      const glided = trySmoothVerticalCorridorGlide({
+        id,
+        snapPt,
+        box,
+        nearestR1,
+        blockers: ring2Blockers,
+        padX,
+        padY,
+        dragState,
+      });
+
+      let fx: number;
+      let fy: number;
+      if (glided) {
+        fx = glided.x;
+        fy = glided.y;
+      } else {
+        const pushed = resolvePushOut(
+          snapPt.x, snapPt.y, box,
+          nearestR1.x, nearestR1.y, nearestR1.box,
+          id, nearestR1.id, padX, padY,
+        );
+        fx = pushed?.x ?? snapPt.x;
+        fy = pushed?.y ?? snapPt.y;
+        const tightX = Math.min(padX, 5);
+        const tightY = Math.min(padY, 5);
+        if (ring2Blockers.some((obs) => boxesOverlap(fx, fy, box, obs.x, obs.y, obs.box, tightX, tightY))) {
+          const safe = findContinuousLocalSpot({
+            anchorX: fx,
+            anchorY: fy,
+            snapPt,
+            prevPt: dragState?.prevPos?.get(id),
+            targetBox: box,
+            obstacles: ring2Blockers,
+            seedKey: `r2:${id}`,
+            padX,
+            padY,
+          });
+          fx = safe.x;
+          fy = safe.y;
+        }
       }
       ring2Ids.add(id);
       coords.set(id, { x: fx, y: fy });
       if (fx !== snapPt.x || fy !== snapPt.y) movedIds.add(id);
       ring2Blockers.push({ id, x: fx, y: fy, box });
+    }
+  }
+
+  // Update per-frame continuity memory (and clear nodes that returned home on pass-through)
+  if (dragState?.prevPos) {
+    for (const id of Array.from(dragState.prevPos.keys())) {
+      if (!ring1Ids.has(id) && !ring2Ids.has(id)) {
+        dragState.prevPos.delete(id);
+        dragState.exitDir?.delete(id);
+        dragState.lastSignY?.delete(id);
+        dragState.lastAxis?.delete(id);
+      }
+    }
+    for (const id of ring1Ids) {
+      const pt = coords.get(id);
+      if (pt) dragState.prevPos.set(id, { x: pt.x, y: pt.y });
+    }
+    for (const id of ring2Ids) {
+      const pt = coords.get(id);
+      if (pt) dragState.prevPos.set(id, { x: pt.x, y: pt.y });
     }
   }
 
@@ -472,6 +849,8 @@ export function resolveDropCoords(params: {
 
   // Final overlap-free safety pass on movable drop set ({draggedId} U Ring1 U Ring2)
   // against ALL other nodes (including stationary Ring-3+ & pinned nodes, which NEVER move).
+  const tightX = Math.min(padX, 5);
+  const tightY = Math.min(padY, 5);
   const checkOrder = [
     ...Array.from(nudge.ring2Ids).sort((a, b) => a.localeCompare(b)),
     ...Array.from(nudge.ring1Ids).sort((a, b) => a.localeCompare(b)),
@@ -486,11 +865,21 @@ export function resolveDropCoords(params: {
       const ob = boxes.get(otherId);
       if (ob) obstacles.push({ id: otherId, x: otherPt.x, y: otherPt.y, box: ob });
     }
-    if (obstacles.some((obs) => boxesOverlap(pt.x, pt.y, box, obs.x, obs.y, obs.box, padX, padY))) {
-      const safe = findNearestFreeSpot(pt.x, pt.y, box, obstacles, `drop-clear:${id}`, padX, padY);
+    if (obstacles.some((obs) => boxesOverlap(pt.x, pt.y, box, obs.x, obs.y, obs.box, tightX, tightY))) {
+      const snapPt = snapshotCoords.get(id) ?? pt;
+      const safe = findContinuousLocalSpot({
+        anchorX: pt.x,
+        anchorY: pt.y,
+        snapPt,
+        prevPt: pt,
+        targetBox: box,
+        obstacles,
+        seedKey: `drop-clear:${id}`,
+        padX,
+        padY,
+      });
       nudge.coords.set(id, safe);
-      const snapPt = snapshotCoords.get(id);
-      if (!snapPt || safe.x !== snapPt.x || safe.y !== snapPt.y) nudge.movedIds.add(id);
+      if (!snapshotCoords.get(id) || safe.x !== snapPt.x || safe.y !== snapPt.y) nudge.movedIds.add(id);
     }
   }
 
@@ -1162,9 +1551,9 @@ export function arrangeByCategory(params: {
   }
 
   // Compute physical coordinates: split tall columns (>8 nodes) into side-by-side double columns (or multi-subcol for huge graphs)
-  const colGap = 86;
+  const colGap = 126;
   const subColGap = 28;
-  const rowGap = 24;
+  const rowGap = 28;
 
   interface ColumnPlan {
     typeId: string;

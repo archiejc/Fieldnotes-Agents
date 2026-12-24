@@ -446,7 +446,7 @@ export default function App() {
   if (graphLayoutSyncRef.current === null) {
     graphLayoutSyncRef.current = new GraphLayoutSyncQueue({
       debounceMs: 400,
-      sendPatch: async (targetProjectId: string, req: PatchGraphLayoutRequest, opts?: { keepalive?: boolean }) => {
+      sendPatch: async (targetProjectId: string, req: PatchGraphLayoutRequest, opts?: { keepalive?: boolean; signal?: AbortSignal }) => {
         if (!backendConnectedRef.current) return;
         if (opts?.keepalive && typeof fetch === 'function') {
           try {
@@ -459,7 +459,7 @@ export default function App() {
           } catch { /* ignore unload errors */ }
           return;
         }
-        await patchGraphLayout(targetProjectId, req);
+        await patchGraphLayout(targetProjectId, req, opts?.signal ? { signal: opts.signal } : undefined);
       },
       onErrorStateChange: (targetProjectId, hasError) => {
         if (activeProjectIdRef.current !== targetProjectId) return;

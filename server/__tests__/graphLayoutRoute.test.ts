@@ -175,4 +175,90 @@ describe('PATCH /api/projects/:projectId/graph/layout & backup compatibility', (
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('[P0 A & P0 B] supports atomic { resetAll: true, nodes: [...] } in one PATCH and ignores stale out-of-order clientSeq writes', async () => {
+    const tmpDir = makeTempDir('fn-graph-layout-seq-');
+    const server = await createApp({ dataDir: tmpDir, enableFrontend: false });
+    try {
+      await request(server.app).post('/api/projects/seed-case04').expect(200);
+
+      // Seed initial custom positions on 3 nodes
+      await request(server.app)
+        .patch(`/api/projects/${CASE_04_PROJECT_ID}/graph/layout`)
+        .send({
+          clientSessionId: 'sess-alpha',
+          clientSeq: 1,
+          nodes: [
+            { nodeId: 'node-lin', userLayoutX: 111, userLayoutY: 222, layoutPinned: true },
+            { nodeId: 'node-east-alley', userLayoutX: 333, userLayoutY: 444, layoutPinned: false },
+            { nodeId: 'node-lamp-07', userLayoutX: 555, userLayoutY: 666, layoutPinned: true },
+          ],
+        })
+        .expect(200);
+
+      // P0 A: Atomic { resetAll: true, nodes: [...] } clears untouched node-lamp-07 while writing node-lin & node-east-alley in 1 transaction
+      const atomicRes = await request(server.app)
+        .patch(`/api/projects/${CASE_04_PROJECT_ID}/graph/layout`)
+        .send({
+          clientSessionId: 'sess-alpha',
+          clientSeq: 2,
+          resetAll: true,
+          nodes: [
+            { nodeId: 'node-lin', userLayoutX: 700.5, userLayoutY: 310.5, layoutPinned: true },
+            { nodeId: 'node-east-alley', userLayoutX: 820, userLayoutY: 410, layoutPinned: null },
+          ],
+        })
+        .expect(200);
+      assert.equal(atomicRes.body.ok, true);
+      assert.ok(atomicRes.body.updatedCount >= 2);
+
+      const wsAfterAtomic = await hydrateWorkspaceState(server.dbCtx.db, CASE_04_PROJECT_ID);
+      assert.equal(wsAfterAtomic.canonicalNodes!.find((n) => n.id === 'node-lin')!.userLayoutX, 700.5);
+      assert.equal(wsAfterAtomic.canonicalNodes!.find((n) => n.id === 'node-lin')!.layoutPinned, true);
+      assert.equal(wsAfterAtomic.canonicalNodes!.find((n) => n.id === 'node-east-alley')!.userLayoutX, 820);
+      assert.equal(wsAfterAtomic.canonicalNodes!.find((n) => n.id === 'node-lamp-07')!.userLayoutX, undefined, 'resetAll portion must clear nodes omitted from post-reset payload');
+
+      // P0 B: Simulate keepalive clientSeq=4 arriving BEFORE a slow delayed clientSeq=3 for the same clientSessionId
+      const newerRes = await request(server.app)
+        .patch(`/api/projects/${CASE_04_PROJECT_ID}/graph/layout`)
+        .send({
+          clientSessionId: 'sess-alpha',
+          clientSeq: 4,
+          nodes: [{ nodeId: 'node-lin', userLayoutX: 496.1, userLayoutY: 543.5 }],
+        })
+        .expect(200);
+      assert.deepEqual(newerRes.body, { ok: true, updatedCount: 1 });
+
+      // Delayed older request clientSeq=3 arrives late -> MUST be ignored without overwriting DB!
+      const staleRes = await request(server.app)
+        .patch(`/api/projects/${CASE_04_PROJECT_ID}/graph/layout`)
+        .send({
+          clientSessionId: 'sess-alpha',
+          clientSeq: 3,
+          nodes: [{ nodeId: 'node-lin', userLayoutX: 590.7, userLayoutY: 564.1 }],
+        })
+        .expect(200);
+      assert.deepEqual(staleRes.body, { ok: true, updatedCount: 0, staleIgnored: true });
+
+      const wsAfterStale = await hydrateWorkspaceState(server.dbCtx.db, CASE_04_PROJECT_ID);
+      const finalLin = wsAfterStale.canonicalNodes!.find((n) => n.id === 'node-lin')!;
+      assert.equal(finalLin.userLayoutX, 496.1, 'Stale late clientSeq=3 MUST NOT overwrite newer clientSeq=4');
+      assert.equal(finalLin.userLayoutY, 543.5);
+      assert.equal(finalLin.layoutPinned, true, 'Existing layoutPinned must remain intact');
+
+      // Different clientSessionId starts its own sequence cleanly (e.g., after page reload)
+      const newSessRes = await request(server.app)
+        .patch(`/api/projects/${CASE_04_PROJECT_ID}/graph/layout`)
+        .send({
+          clientSessionId: 'sess-beta',
+          clientSeq: 1,
+          nodes: [{ nodeId: 'node-lin', userLayoutX: 510, userLayoutY: 520 }],
+        })
+        .expect(200);
+      assert.deepEqual(newSessRes.body, { ok: true, updatedCount: 1 });
+    } finally {
+      await server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

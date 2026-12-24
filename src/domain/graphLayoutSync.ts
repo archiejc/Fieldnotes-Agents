@@ -19,16 +19,31 @@ interface ProjectSyncBucket {
   resetGen: number;
   dirtyNodes: Map<string, DirtyNodeFields>;
   inFlight: boolean;
+  inFlightController: AbortController | null;
   needsReflush: boolean;
   hasFailed: boolean;
+  clientSeq: number;
+  lastKeepaliveGen: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
 export interface GraphLayoutSyncQueueOptions {
   debounceMs?: number;
-  sendPatch: (projectId: string, req: PatchGraphLayoutRequest, opts?: { keepalive?: boolean }) => Promise<void>;
+  clientSessionId?: string;
+  sendPatch: (
+    projectId: string,
+    req: PatchGraphLayoutRequest,
+    opts?: { keepalive?: boolean; signal?: AbortSignal },
+  ) => Promise<void>;
   onErrorStateChange?: (projectId: string, hasError: boolean) => void;
   onIdleStateChange?: (projectId: string, hasPendingOrInFlight: boolean) => void;
+}
+
+function createClientSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 /**
@@ -46,6 +61,7 @@ export interface GraphLayoutSyncQueueOptions {
  */
 export class GraphLayoutSyncQueue {
   private readonly debounceMs: number;
+  private readonly clientSessionId: string;
   private readonly sendPatch: GraphLayoutSyncQueueOptions['sendPatch'];
   private readonly onErrorStateChange?: GraphLayoutSyncQueueOptions['onErrorStateChange'];
   private readonly onIdleStateChange?: GraphLayoutSyncQueueOptions['onIdleStateChange'];
@@ -53,9 +69,14 @@ export class GraphLayoutSyncQueue {
 
   constructor(opts: GraphLayoutSyncQueueOptions) {
     this.debounceMs = opts.debounceMs ?? 400;
+    this.clientSessionId = opts.clientSessionId ?? createClientSessionId();
     this.sendPatch = opts.sendPatch;
     this.onErrorStateChange = opts.onErrorStateChange;
     this.onIdleStateChange = opts.onIdleStateChange;
+  }
+
+  getClientSessionId(): string {
+    return this.clientSessionId;
   }
 
   private getOrCreateBucket(projectId: string): ProjectSyncBucket {
@@ -66,8 +87,11 @@ export class GraphLayoutSyncQueue {
         resetGen: 0,
         dirtyNodes: new Map(),
         inFlight: false,
+        inFlightController: null,
         needsReflush: false,
         hasFailed: false,
+        clientSeq: 0,
+        lastKeepaliveGen: 0,
         timer: null,
       };
       this.buckets.set(projectId, bucket);
@@ -90,6 +114,7 @@ export class GraphLayoutSyncQueue {
       bucket.gen += 1;
       bucket.resetGen = bucket.gen;
       bucket.dirtyNodes.clear();
+      bucket.lastKeepaliveGen = 0;
     } else {
       for (const entry of payload.entries) {
         const prev = bucket.dirtyNodes.get(entry.nodeId) ?? {};
@@ -108,6 +133,7 @@ export class GraphLayoutSyncQueue {
             gen: bucket.gen,
             onlyIfUnset: incomingOnlyIfUnset,
           };
+          bucket.lastKeepaliveGen = 0;
         }
 
         if (entry.layoutPinned !== undefined) {
@@ -116,6 +142,7 @@ export class GraphLayoutSyncQueue {
             value: entry.layoutPinned,
             gen: bucket.gen,
           };
+          bucket.lastKeepaliveGen = 0;
         }
 
         if (next.coords || next.pinned) {
@@ -154,17 +181,6 @@ export class GraphLayoutSyncQueue {
     sentCoordsGen: Map<string, number>;
     sentPinnedGen: Map<string, number>;
   } | null {
-    if (bucket.resetGen > 0) {
-      return {
-        req: { resetAll: true },
-        sentResetGen: bucket.resetGen,
-        sentCoordsGen: new Map(),
-        sentPinnedGen: new Map(),
-      };
-    }
-
-    if (bucket.dirtyNodes.size === 0) return null;
-
     const entries: GraphNodeLayoutEntry[] = [];
     const sentCoordsGen = new Map<string, number>();
     const sentPinnedGen = new Map<string, number>();
@@ -186,6 +202,20 @@ export class GraphLayoutSyncQueue {
       if (fields.pinned !== undefined) {
         sentPinnedGen.set(nodeId, fields.pinned.gen);
       }
+    }
+
+    if (bucket.resetGen > 0) {
+      // Atomic folding (P0 A): bundle resetAll together with any post-reset nodes (e.g., rapid Undo
+      // right after Reset) into ONE atomic PATCH so neither unload nor reload can observe a half-reset state.
+      return {
+        req: {
+          resetAll: true,
+          ...(entries.length > 0 ? { nodes: entries } : {}),
+        },
+        sentResetGen: bucket.resetGen,
+        sentCoordsGen,
+        sentPinnedGen,
+      };
     }
 
     if (entries.length === 0) return null;
@@ -211,11 +241,27 @@ export class GraphLayoutSyncQueue {
     }
 
     if (opts?.keepalive) {
-      // On pagehide/beforeunload, best-effort fire keepalive with all currently unconfirmed dirty state
+      // On pagehide/beforeunload: deduplicate identical unload bursts and abort any stale in-flight
+      // regular fetch before dispatching one atomic keepalive PATCH with a strictly newer clientSeq.
+      if (!this.hasDirty(bucket)) return;
+      if (bucket.lastKeepaliveGen === bucket.gen) return;
       const snap = this.buildRequestSnapshot(bucket);
       if (!snap) return;
+
+      if (bucket.inFlightController) {
+        bucket.inFlightController.abort();
+        bucket.inFlightController = null;
+      }
+
+      bucket.clientSeq += 1;
+      const seq = bucket.clientSeq;
+      bucket.lastKeepaliveGen = bucket.gen;
       try {
-        await this.sendPatch(projectId, snap.req, { keepalive: true });
+        await this.sendPatch(
+          projectId,
+          { ...snap.req, clientSessionId: this.clientSessionId, clientSeq: seq },
+          { keepalive: true },
+        );
       } catch {
         // Unload keepalive failures are ignored
       }
@@ -235,10 +281,22 @@ export class GraphLayoutSyncQueue {
 
     bucket.inFlight = true;
     bucket.needsReflush = false;
+    bucket.clientSeq += 1;
+    const seq = bucket.clientSeq;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    bucket.inFlightController = controller;
     this.notifyIdle(projectId, bucket);
 
     try {
-      await this.sendPatch(projectId, snap.req, { keepalive: false });
+      await this.sendPatch(
+        projectId,
+        { ...snap.req, clientSessionId: this.clientSessionId, clientSeq: seq },
+        { keepalive: false, signal: controller?.signal },
+      );
+
+      if (bucket.inFlightController === controller) {
+        bucket.inFlightController = null;
+      }
 
       // Generation-accurate acknowledgement: ONLY clear fields whose gen <= sentGen
       if (snap.sentResetGen > 0 && bucket.resetGen <= snap.sentResetGen) {
@@ -268,6 +326,15 @@ export class GraphLayoutSyncQueue {
         this.onErrorStateChange?.(projectId, false);
       }
     } catch {
+      if (bucket.inFlightController === controller) {
+        bucket.inFlightController = null;
+      }
+      if (controller?.signal.aborted) {
+        // Deliberately aborted by keepalive unload handover; do not surface a false error banner
+        bucket.inFlight = false;
+        this.notifyIdle(projectId, bucket);
+        return;
+      }
       // Preserve ALL unconfirmed dirty fields in bucket.dirtyNodes / resetGen!
       bucket.hasFailed = true;
       this.onErrorStateChange?.(projectId, true);

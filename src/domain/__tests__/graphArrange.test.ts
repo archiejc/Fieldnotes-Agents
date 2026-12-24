@@ -568,4 +568,208 @@ describe('graphArrange.ts — Deterministic 2-ring nudge, arrange modes, increme
     // NO pair of nodes (especially Ring-2 vs stationary Ring-3) may overlap after drop!
     assertZeroOverlaps(nodes, dropped.coords);
   });
+
+  it('14. [P0 A] Reset -> rapid Undo -> keepalive/flush folds into ONE atomic { resetAll: true, nodes: [...42] } PATCH preserving all coords & pins', async () => {
+    const dispatched: Array<{ req: PatchGraphLayoutRequest; keepalive?: boolean }> = [];
+    const queue = new GraphLayoutSyncQueue({
+      debounceMs: 400,
+      clientSessionId: 'sess-p0a',
+      sendPatch: async (_pid, req, opts) => {
+        dispatched.push({ req, keepalive: opts?.keepalive });
+      },
+    });
+
+    // Step 1: User clicks "恢复最初排布" (resetAll queued in 400ms debounce window)
+    queue.enqueue('proj-42', { resetAll: true, entries: [] });
+
+    // Step 2: 120ms later (<400ms), user clicks "撤销" restoring all 42 nodes + 1 pinned node
+    await new Promise((r) => setTimeout(r, 40));
+    const undoEntries = Array.from({ length: 42 }, (_, i) => ({
+      nodeId: `node-${i}`,
+      userLayoutX: 120 + (i % 7) * 140,
+      userLayoutY: 90 + Math.floor(i / 7) * 95,
+      layoutPinned: i === 5 ? true : null,
+    }));
+    queue.enqueue('proj-42', { entries: undoEntries });
+
+    // Step 3: User reloads immediately (beforeunload + pagehide trigger flushAll({ keepalive: true }))
+    await queue.flushAll({ keepalive: true });
+    // Duplicate pagehide burst without new edits must be deduplicated
+    await queue.flushAll({ keepalive: true });
+
+    assert.equal(dispatched.length, 1, 'beforeunload + pagehide should send exactly 1 deduplicated atomic keepalive PATCH');
+    assert.equal(dispatched[0]!.keepalive, true);
+    assert.equal(dispatched[0]!.req.resetAll, true, 'Atomic PATCH must include resetAll: true');
+    assert.equal(dispatched[0]!.req.nodes?.length, 42, 'Atomic PATCH must carry all 42 restored undo nodes');
+    assert.equal(dispatched[0]!.req.nodes?.find((n) => n.nodeId === 'node-5')?.layoutPinned, true, 'Pinned flag must survive rapid Reset->Undo->Unload');
+    assert.equal(dispatched[0]!.req.clientSessionId, 'sess-p0a');
+    assert.equal(dispatched[0]!.req.clientSeq, 1);
+    queue.clearTimers();
+  });
+
+  it('15. [P0 B] keepalive aborts slow in-flight PATCH #1, bumps monotonic clientSeq to #2, and deduplicates repeat unload events', async () => {
+    const log: Array<{ seq: number; keepalive: boolean; x: number; aborted: boolean }> = [];
+    const errors: boolean[] = [];
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+
+    const queue = new GraphLayoutSyncQueue({
+      debounceMs: 20,
+      clientSessionId: 'sess-p0b',
+      onErrorStateChange: (_pid, hasErr) => errors.push(hasErr),
+      sendPatch: async (_pid, req, opts) => {
+        const rec = {
+          seq: req.clientSeq ?? -1,
+          keepalive: Boolean(opts?.keepalive),
+          x: req.nodes?.[0]?.userLayoutX ?? -1,
+          aborted: false,
+        };
+        log.push(rec);
+        if (!opts?.keepalive) {
+          opts?.signal?.addEventListener('abort', () => {
+            rec.aborted = true;
+          });
+          await slowGate;
+          if (opts?.signal?.aborted) {
+            throw new Error('AbortError');
+          }
+        }
+      },
+    });
+
+    // Drag #1 starts slow in-flight PATCH (seq=1)
+    queue.enqueue('proj-unload', {
+      entries: [{ nodeId: 'n-1', userLayoutX: 590.7, userLayoutY: 564.1 }],
+      immediate: true,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(log.length, 1);
+    assert.equal(log[0]!.seq, 1);
+
+    // Drag #2 while seq=1 is in flight, followed immediately by beforeunload + pagehide keepalive
+    queue.enqueue('proj-unload', {
+      entries: [{ nodeId: 'n-1', userLayoutX: 496.1, userLayoutY: 543.5 }],
+    });
+    await queue.flushAll({ keepalive: true });
+    await queue.flushAll({ keepalive: true }); // pagehide duplicate -> must dedup
+
+    assert.equal(log.length, 2, 'Should emit exactly one keepalive PATCH (seq=2) after in-flight seq=1');
+    assert.equal(log[0]!.aborted, true, 'Slow in-flight PATCH #1 must be aborted on keepalive');
+    assert.equal(log[1]!.keepalive, true);
+    assert.equal(log[1]!.seq, 2, 'Keepalive PATCH must carry strictly higher monotonic clientSeq');
+    assert.equal(log[1]!.x, 496.1, 'Keepalive PATCH must carry latest drag #2 coordinate');
+
+    // Settle aborted #1: must NOT raise a false save-error banner
+    releaseSlow();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(errors, [], 'Aborted in-flight request during unload must not trigger error state');
+    queue.clearTimers();
+  });
+
+  it('16. [P1 C] crowded 42-entity category column 1px-step sweep moves Ring-2 smoothly without hundred-pixel jumps, keeps Ring-3+ fixed, and drops overlap-free', () => {
+    const types: Array<[string, string]> = [
+      ['ET-ACTOR', '行动主体'],
+      ['ET-PLACE', '空间场所'],
+      ['ET-DEVICE', '基础设施'],
+      ['ET-WORKORDER', '夜巡工单'],
+    ];
+    const names = [
+      '新街口路口照明设备', '幕府山夜巡工单', '秦淮河夜巡工单', '清凉山夜巡工单',
+      '夫子庙商圈巡检', '玄武湖东岸路段', '紫金山南麓通道', '鼓楼广场照明桩',
+      '建邺区河西管网', '雨花台值班站', '栖霞山巡逻队', '江宁东山变电箱',
+    ];
+    const nodes: CanonicalGraphNode[] = Array.from({ length: 42 }, (_, i) => {
+      const [tid, tname] = types[i % 4]!;
+      return makeNode(`c42-${i}`, `${names[i % names.length]}${i >= 12 ? i : ''}`, tid, tname);
+    });
+    const edges: DerivedGraphEdge[] = Array.from({ length: 41 }, (_, i) =>
+      makeEdge(`e42-${i}`, `c42-${i}`, `c42-${i + 1}`, '关联'),
+    );
+    const metrics = computeGraphNodeMetrics({ nodes, edges });
+    const boxes = buildNodeBoxes(nodes, metrics);
+    const arranged = arrangeByCategory({ nodes, edges, pinnedCoords: new Map(), metrics });
+
+    // Group arranged nodes by column X
+    const byCol = new Map<number, Array<{ id: string; x: number; y: number }>>();
+    for (const n of nodes) {
+      const pt = arranged.coords.get(n.id)!;
+      const key = Math.round(pt.x);
+      if (!byCol.has(key)) byCol.set(key, []);
+      byCol.get(key)!.push({ id: n.id, x: pt.x, y: pt.y });
+    }
+    const cols = Array.from(byCol.entries()).sort((a, b) => a[0] - b[0]);
+    const dragId = cols[0]![1][0]!.id;
+
+    // Test every middle column with >= 4 stacked rows
+    for (let c = 1; c < cols.length - 1; c += 1) {
+      const col = cols[c]![1].sort((a, b) => a.y - b.y);
+      if (col.length < 4) continue;
+      const r1 = col[1]!;
+      const r2 = col[2]!;
+      const r3 = col[3]!;
+      const dragState: DragNudgeState = { lastSignX: new Map(), lastSignY: new Map(), lastAxis: new Map(), prevPos: new Map(), exitDir: new Map() };
+      let prevR2 = arranged.coords.get(r2.id)!;
+      let maxR2Step = 0;
+
+      for (let dy = -95; dy <= 0; dy += 1) {
+        const res = computeTwoRingNudge({
+          draggedId: dragId,
+          targetX: r1.x,
+          targetY: r1.y + dy,
+          snapshotCoords: arranged.coords,
+          boxes,
+          pinnedIds: new Set(),
+          dragState,
+        });
+        const curR2 = res.coords.get(r2.id)!;
+        const curR3 = res.coords.get(r3.id)!;
+        assert.deepEqual(curR3, { x: r3.x, y: r3.y }, `Ring-3 ${r3.id} must stay strictly fixed at dy=${dy}`);
+        const step = Math.hypot(curR2.x - prevR2.x, curR2.y - prevR2.y);
+        if (step > maxR2Step) maxR2Step = step;
+        // Ring-2 must not overlap any other node during live drag either
+        for (const other of nodes) {
+          if (other.id === r2.id) continue;
+          const op = res.coords.get(other.id)!;
+          assert.equal(
+            boxesOverlap(curR2.x, curR2.y, boxes.get(r2.id)!, op.x, op.y, boxes.get(other.id)!, 4, 4),
+            false,
+            `Ring-2 ${r2.id} must not overlap ${other.id} at col ${c} dy=${dy}`,
+          );
+        }
+        prevR2 = curR2;
+      }
+
+      assert.ok(
+        maxR2Step <= 25,
+        `Col ${c}: Ring-2 max 1px-step displacement must be smooth (<=25px), got ${maxR2Step.toFixed(1)}px`,
+      );
+
+      // Verify drop right above r1 settles overlap-free with Ring-3 still at 0 displacement
+      const dropped = resolveDropCoords({
+        draggedId: dragId,
+        targetX: r1.x,
+        targetY: r1.y - 10,
+        snapshotCoords: arranged.coords,
+        boxes,
+        pinnedIds: new Set(),
+        dragState,
+      });
+      assert.deepEqual(dropped.coords.get(r3.id), { x: r3.x, y: r3.y });
+      assertZeroOverlaps(nodes, dropped.coords);
+
+      // Pass-through return home
+      const away = computeTwoRingNudge({
+        draggedId: dragId,
+        targetX: r1.x,
+        targetY: r1.y - 260,
+        snapshotCoords: arranged.coords,
+        boxes,
+        pinnedIds: new Set(),
+        dragState,
+      });
+      assert.deepEqual(away.coords.get(r2.id), { x: r2.x, y: r2.y }, 'Ring-2 must return home on pass-through');
+    }
+  });
 });
