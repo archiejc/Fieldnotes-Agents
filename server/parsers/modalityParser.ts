@@ -14,6 +14,16 @@ export { PPStructureV3DocumentParser };
 
 export interface ModalityParseInput { projectId: string; sourceId: string; title: string; filename: string; mimeType: string; modality?: SourceModality; buffer?: Buffer; localPath?: string; textContent?: string; dateRecorded?: string }
 export interface ParsedAnchorDraft { id: string; anchorKind: SourceAnchorKind; pageNo: number | null; locator: string; startSec: number | null; endSec: number | null; bboxJson: AnchorBBoxJson | null; speaker: string | null; rawText: string; structuredPayloadJson: AnchorStructuredPayloadJson | null; sortOrder: number }
+export interface PdfExtractionStats {
+  totalPages: number;
+  renderedPages: number;
+  extractedPages: number;
+  emptyPages: number[];
+  failedPages: Array<{ pageNo: number; reason: string }>;
+  retriedPages: number[];
+  locallyBackfilledPages: number[];
+  blockCount: number;
+}
 export interface ModalityParseResult {
   modality: SourceModality; mimeType: string; summary: string; meta: string; dateRecorded: string;
   durationSec: number | null; waveform: number[] | null; anchors: ParsedAnchorDraft[];
@@ -21,6 +31,7 @@ export interface ModalityParseResult {
   provenance?: 'pp_structure_v3_docker' | 'pp_structure_v3_gpu' | 'pp_structure_v3_remote' | 'local_vlm_openai' | 'host_cli_vision' | 'builtin_local' | 'hybrid_vlm' | string;
   parserMode?: string; accelerator?: string; elapsedMs?: number; fallbackUsed?: boolean;
   fallbackOccurred?: boolean; fallbackReason?: string | null; attemptedChain?: string[]; actualParserSource?: string;
+  pdfExtractionStats?: PdfExtractionStats;
 }
 export interface ModalityParserContext { modelRouter: ModelRouterInterface; emitStep?: (stepLabel: string) => void; signal?: AbortSignal }
 export interface ModalityParserDescriptor { modality: SourceModality; mimeType: string; filename: string; hasBinaryBuffer: boolean }

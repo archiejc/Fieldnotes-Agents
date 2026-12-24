@@ -1338,7 +1338,7 @@ async function findCollidingIds(tx: AppDatabase, table: IdTable, candidateIds: s
   return colliding;
 }
 
-async function insertInChunks<T extends PgTable>(
+export async function insertInChunks<T extends PgTable>(
   tx: AppDatabase,
   table: T,
   rows: ReadonlyArray<T['$inferInsert']>,

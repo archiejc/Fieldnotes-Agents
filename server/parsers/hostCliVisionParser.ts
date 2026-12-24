@@ -13,7 +13,7 @@ import {
   type VisionCliProtocol,
 } from '../providers/cliHarnessRegistry';
 import { CodexCliProviderAdapter } from '../providers/codexCliProvider';
-import type { ModalityParseInput, ModalityParserContext } from './modalityParser';
+import type { ModalityParseInput, ModalityParserContext, PdfExtractionStats } from './modalityParser';
 import { clampInt, isDisabledFlagValue } from './parserShared';
 import {
   detectAvailablePdfRenderers,
@@ -46,7 +46,7 @@ export interface HostCliVisionParseOptions {
   timeoutMs?: number; modelId?: string; signal?: AbortSignal; forceRenderBackend?: PdfRenderBackend;
 }
 export type HostCliVisionParseResult =
-  | { ok: true; blocks: PPStructureLayoutBlock[]; numPages: number; harnessId: CliHarnessId; protocol: VisionCliProtocol; elapsedMs: number; provenance: 'host_cli_vision'; renderBackend: PdfRenderBackend }
+  | { ok: true; blocks: PPStructureLayoutBlock[]; numPages: number; harnessId: CliHarnessId; protocol: VisionCliProtocol; elapsedMs: number; provenance: 'host_cli_vision'; renderBackend: PdfRenderBackend; pdfExtractionStats?: PdfExtractionStats }
   | { ok: false; reason: string; harnessId: CliHarnessId | null; elapsedMs: number };
 export interface HostCliVisionRawProbe { harnesses: VisionCliHarnessInfo[]; renderers: PdfRendererAvailability }
 export interface HostCliVisionStatusExtras { harnessId?: CliHarnessId; precomputedHarnesses?: ReadonlyArray<CliHarnessStatus>; precomputedRenderers?: PdfRendererAvailability }

@@ -17,7 +17,8 @@ import { getLocalVlmStatus, parsePdfWithLocalVlm, type LocalVlmParseOptions } fr
 import {
   GeminiModalityParseSchema, GeminiNativeModalityParser, inferSourceModality, normalizeBBox0To100,
   type GeminiModalityParsePayload, type ModalityParseInput, type ModalityParseResult,
-  type ModalityParserAdapter, type ModalityParserContext, type ModalityParserDescriptor, type ParsedAnchorDraft,
+  type ModalityParserAdapter, type ModalityParserContext, type ModalityParserDescriptor,
+  type ParsedAnchorDraft, type PdfExtractionStats,
 } from './modalityParser';
 import {
   BOILERPLATE_HEADER_FOOTER_RE, DISABLED_PARSER_VALUES, EQUATION_TRAILER_RE, EXPLICIT_FIGURE_NUM_RE,
@@ -40,8 +41,6 @@ export interface PositionedPdfLine { pageNo: number; text: string; x: number; y:
 export interface PPStructureLayoutBlock { pageNo: number; kind: SourceAnchorKind; sectionTitle: string | null;
   locator: string; bbox: Box | null; rawText: string; structuredPayload: AnchorStructuredPayloadJson | null }
 
-const MAX_PP_ANCHORS_PER_DOCUMENT = 42;
-export const MAX_SCANNED_PAGE_FIGURES = 20;
 const TARGET_PROSE_MIN_CHARS = 480;
 const TARGET_PROSE_MAX_CHARS = 1120;
 
@@ -674,7 +673,7 @@ export function extractPPStructureBlocksFromPages(
   const proseBlocks: PPStructureLayoutBlock[] = [];
   let activeSection: string | null = 'Overview & Abstract';
   let reachedReferences = false;
-  let tableSeq = 0, formulaSeq = 0, figureSeq = 0, footnoteSeq = 0, sectionParaSeq = 0, emittedFullPageFigures = 0;
+  let tableSeq = 0, formulaSeq = 0, figureSeq = 0, footnoteSeq = 0, sectionParaSeq = 0;
 
   for (let pageIdx = 0; pageIdx < pagesLines.length; pageIdx++) {
     const rawPageLines = pagesLines[pageIdx]!;
@@ -804,14 +803,11 @@ export function extractPPStructureBlocksFromPages(
     };
 
     if (isScannedOrImageSlidePage(rawPageLines, rawFullImgBoxes, rawImgBoxes, pageNo, rawVecBoxes)) {
-      if (emittedFullPageFigures < MAX_SCANNED_PAGE_FIGURES) {
-        emittedFullPageFigures += 1;
-        figureSeq += 1;
-        const shortTitle = joinPdfProseStrings(rawPageLines.map((l) => l.text.trim()).filter(Boolean)).slice(0, 600);
-        const caption = shortTitle ? `Page ${pageNo}: ${shortTitle}` : `Scanned Visual Page #${pageNo}`;
-        visualBoxByStructuralIndex.set(structuralBlocks.length, rawFullImgBoxes[0]!);
-        structuralBlocks.push(makeFigureBlock(pageNo, activeSection, `#${figureSeq}`, rawFullImgBoxes[0]!, caption));
-      }
+      figureSeq += 1;
+      const shortTitle = joinPdfProseStrings(rawPageLines.map((l) => l.text.trim()).filter(Boolean)).slice(0, 600);
+      const caption = shortTitle ? `Page ${pageNo}: ${shortTitle}` : `Scanned Visual Page #${pageNo}`;
+      visualBoxByStructuralIndex.set(structuralBlocks.length, rawFullImgBoxes[0]!);
+      structuralBlocks.push(makeFigureBlock(pageNo, activeSection, `#${figureSeq}`, rawFullImgBoxes[0]!, caption));
       continue;
     }
 
@@ -1101,11 +1097,10 @@ export function extractPPStructureBlocksFromPages(
         claimedVisualBoxes.push(ib);
       }
     }
-    if (!reachedReferences && isTextlessPage && emittedFullPageFigures < MAX_SCANNED_PAGE_FIGURES) {
+    if (!reachedReferences && isTextlessPage) {
       const unclaimedVecs = getSignificantUncaptionedVectorBoxes(rawVecBoxes, claimedVecIndices)
         .filter((vb) => !claimedVisualBoxes.some((cf) => bboxesOverlapSignificantly(vb, cf)));
       if (unclaimedVecs.length > 0) {
-        emittedFullPageFigures += 1;
         figureSeq += 1;
         const shortTitle = joinPdfProseStrings(rawPageLines.map((l) => l.text.trim()).filter(Boolean)).slice(0, 180);
         const cap = shortTitle ? `Page ${pageNo}: ${shortTitle}` : `Vector Diagram Page #${pageNo}`;
@@ -1122,27 +1117,12 @@ export function extractPPStructureBlocksFromPages(
   const demotedFromStructural = dedupedStructural.filter((b) => b.kind === 'paragraph');
   const keptStructural = [
     ...dedupedStructural.filter((b) => b.kind === 'table'),
-    ...dedupedStructural.filter((b) => b.kind === 'formula').slice(0, 8),
-    ...dedupedStructural.filter((b) => b.kind === 'figure').slice(0, emittedFullPageFigures > 0 ? MAX_SCANNED_PAGE_FIGURES : 10),
-    ...dedupedStructural.filter((b) => b.kind === 'footnote').slice(0, 4),
+    ...dedupedStructural.filter((b) => b.kind === 'formula'),
+    ...dedupedStructural.filter((b) => b.kind === 'figure'),
+    ...dedupedStructural.filter((b) => b.kind === 'footnote'),
   ];
-  const remainingProseBudget = Math.max(12, MAX_PP_ANCHORS_PER_DOCUMENT - keptStructural.length);
   const coalesced = coalesceAcademicProseBlocks([...proseBlocks, ...demotedFromStructural]);
-  const keptProse = coalesced.length <= remainingProseBudget
-    ? coalesced
-    : Array.from({ length: remainingProseBudget }, (_, i) => {
-        const s = Math.floor((i * coalesced.length) / remainingProseBudget);
-        const e = Math.max(s + 1, Math.floor(((i + 1) * coalesced.length) / remainingProseBudget));
-        const grp = coalesced.slice(s, e);
-        const primary = grp[0]!;
-        const same = grp.filter((g) => g.pageNo === primary.pageNo || (Boolean(primary.sectionTitle) && g.sectionTitle === primary.sectionTitle));
-        return {
-          ...primary,
-          bbox: same.every((g) => g.pageNo === primary.pageNo) ? unionBBox(same.map((g) => g.bbox)) : primary.bbox,
-          rawText: joinPdfProseStrings(same.map((g) => g.rawText)).slice(0, 1550),
-        };
-      });
-  return sortPPStructureBlocks([...keptStructural, ...keptProse]);
+  return sortPPStructureBlocks([...keptStructural, ...coalesced]);
 }
 
 type Matrix2D = [number, number, number, number, number, number];
@@ -3796,6 +3776,7 @@ export interface RemotePPStructureResult {
   batchSizeUsed: number;
   concurrencyUsed: number;
   elapsedMs: number;
+  pdfExtractionStats?: PdfExtractionStats;
 }
 export interface RemotePPStructureCallOptions { preProbedHealth?: PPStructureProbeResult; onFailure?: (reason: string) => void }
 
@@ -3938,29 +3919,54 @@ export async function tryRemotePaddleXPStructureV3(
     const firstExtracted = extractEntries(firstJson, 1);
     let pageSeq = 0;
     const allPages = firstExtracted.entries.map((it) => ({ ...it, seq: pageSeq++ }));
+    const remoteFailedPages: Array<{ pageNo: number; reason: string }> = [];
 
     if (!isImage && reportedTotalPages !== null && reportedTotalPages > firstExtracted.maxPageNo) {
       const ranges: Array<{ start: number; end: number }> = [];
-      for (let s = firstExtracted.maxPageNo + 1; s <= reportedTotalPages && ranges.length < 79; s += batchSize) {
+      for (let s = firstExtracted.maxPageNo + 1; s <= reportedTotalPages; s += batchSize) {
         ranges.push({ start: s, end: Math.min(reportedTotalPages, s + batchSize - 1) });
       }
       const fetchRange = async (r: { start: number; end: number }) => {
         ctx.emitStep?.(`Parsing pages ${r.start}–${r.end} of ${reportedTotalPages} via PP-StructureV3…`);
+        const prevFailure = lastFailure;
         const bj = await fetchBatch(r.start, r.end);
-        return bj?.result?.layoutParsingResults?.length ? extractEntries(bj, r.start) : null;
+        if (bj?.result?.layoutParsingResults?.length) {
+          return { ok: true as const, ...extractEntries(bj, r.start) };
+        }
+        const rawReason = (lastFailure && lastFailure !== prevFailure ? lastFailure : lastFailure) || `PP-StructureV3 failed on pages ${r.start}-${r.end}.`;
+        return { ok: false as const, reason: redactParserSecrets(rawReason, env).slice(0, 200) };
       };
       if (concurrency <= 1 || ranges.length <= 1) {
-        for (const r of ranges) {
+        for (let ri = 0; ri < ranges.length; ri++) {
+          const r = ranges[ri]!;
           const ex = await fetchRange(r);
-          if (!ex) break;
+          if (!ex.ok) {
+            for (let rem = ri; rem < ranges.length; rem++) {
+              const rr = ranges[rem]!;
+              const reason = rem === ri
+                ? ex.reason
+                : `Skipped after earlier batch failure: ${ex.reason}`.slice(0, 200);
+              for (let p = rr.start; p <= rr.end; p++) remoteFailedPages.push({ pageNo: p, reason });
+            }
+            break;
+          }
           for (const it of ex.entries) allPages.push({ ...it, seq: pageSeq++ });
-          if (ex.maxPageNo < r.start) break;
+          if (ex.maxPageNo < r.start) {
+            const reason = `PP-StructureV3 returned invalid page numbers for pages ${r.start}-${r.end}.`;
+            for (let rem = ri + 1; rem < ranges.length; rem++) {
+              const rr = ranges[rem]!;
+              for (let p = rr.start; p <= rr.end; p++) remoteFailedPages.push({ pageNo: p, reason });
+            }
+            break;
+          }
         }
       } else {
-        const batchOuts = await runWithConcurrency(ranges, concurrency, async (r) => (await fetchRange(r))?.entries ?? null);
-        for (const entries of batchOuts) {
-          if (entries) {
-            for (const it of entries) allPages.push({ ...it, seq: pageSeq++ });
+        const batchOuts = await runWithConcurrency(ranges, concurrency, async (r) => ({ r, res: await fetchRange(r) }));
+        for (const { r, res } of batchOuts) {
+          if (res.ok) {
+            for (const it of res.entries) allPages.push({ ...it, seq: pageSeq++ });
+          } else {
+            for (let p = r.start; p <= r.end; p++) remoteFailedPages.push({ pageNo: p, reason: res.reason });
           }
         }
       }
@@ -4070,9 +4076,29 @@ export async function tryRemotePaddleXPStructureV3(
       opts?.onFailure?.('PP-StructureV3 returned 0 extractable document blocks.');
       return null;
     }
-    return { blocks: dedupedBlocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), numPages: reportedTotalPages ?? allPages.length,
+    const resolvedTotalPages = reportedTotalPages ?? allPages.length;
+    const pagesWithBlocks = new Set(dedupedBlocks.map((b) => b.pageNo));
+    const failedPageSet = new Set(remoteFailedPages.map((fp) => fp.pageNo));
+    const remoteEmptyPages = Array.from(new Set(allPages.map((p) => p.pageNo)))
+      .filter((p) => !pagesWithBlocks.has(p) && !failedPageSet.has(p))
+      .sort((a, b) => a - b);
+    const sortedFailed = [...remoteFailedPages].sort((a, b) => a.pageNo - b.pageNo);
+    const pdfExtractionStats: PdfExtractionStats | undefined = isImage
+      ? undefined
+      : {
+          totalPages: resolvedTotalPages,
+          renderedPages: resolvedTotalPages,
+          extractedPages: Math.max(0, resolvedTotalPages - sortedFailed.length),
+          emptyPages: remoteEmptyPages,
+          failedPages: sortedFailed,
+          retriedPages: [],
+          locallyBackfilledPages: [],
+          blockCount: dedupedBlocks.length,
+        };
+    return { blocks: dedupedBlocks, numPages: resolvedTotalPages,
       provenance: 'pp_structure_v3_docker', device: isGpu ? 'gpu' : 'cpu', isRemote: health.isRemote, batchSizeUsed: batchSize,
-      concurrencyUsed: concurrency, elapsedMs: Math.max(1, Date.now() - startedAt) };
+      concurrencyUsed: concurrency, elapsedMs: Math.max(1, Date.now() - startedAt),
+      ...(pdfExtractionStats ? { pdfExtractionStats } : {}) };
   } catch (err) {
     opts?.onFailure?.(redactParserSecrets(formatNetworkErrorDiagnostic(err), env));
     return null;
@@ -4218,17 +4244,78 @@ async function runHybridVlmPdfCuration(
       return null;
     }
 
-    const covered = (kinds: SourceAnchorKind[]) => new Set(coalesced.filter((b) => kinds.includes(b.kind)).map((b) => b.pageNo));
-    const covFig = covered(['figure']), covTbl = covered(['table']), covFrm = covered(['formula']), covProse = covered(['paragraph', 'speaker_turn']);
+    const kindGroup = (k: SourceAnchorKind) => (k === 'paragraph' || k === 'speaker_turn' ? 'prose' : k);
+    const normalizeCoverageText = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+    const tokenizeCoverage = (s: string): Set<string> => new Set(s.toLowerCase().match(/[a-z0-9]{2,}|[\u4e00-\u9fff]/g) ?? []);
+    const blockCompareText = (b: PPStructureLayoutBlock) => [
+      b.rawText,
+      b.structuredPayload?.figureCaption,
+      b.structuredPayload?.latex,
+      b.structuredPayload?.markdownTable,
+    ].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ');
+    const extractCaptionNum = (b: PPStructureLayoutBlock): string | null => {
+      if (b.kind === 'figure') {
+        const cap = b.structuredPayload?.figureCaption || b.rawText || b.locator;
+        return (FIGURE_CAPTION_RE.exec(cap.trim())?.[1] ?? /Figure\s+([A-Za-z0-9.-]+)/i.exec(b.locator)?.[1] ?? null)?.toLowerCase() ?? null;
+      }
+      if (b.kind === 'table') {
+        const cap = b.rawText || b.locator;
+        return (TABLE_CAPTION_RE.exec(cap.trim())?.[1] ?? /Table\s+([A-Za-z0-9.-]+)/i.exec(b.locator)?.[1] ?? null)?.toLowerCase() ?? null;
+      }
+      if (b.kind === 'formula') {
+        const eq = EQUATION_TRAILER_RE.exec(b.rawText.trim())?.[1]
+          ?? EQUATION_TRAILER_RE.exec((b.structuredPayload?.latex ?? '').trim())?.[1]
+          ?? /Formula\s*\(?(\d{1,2}[a-z]?)\)?/i.exec(b.locator)?.[1]
+          ?? null;
+        return eq ? eq.toLowerCase() : null;
+      }
+      return null;
+    };
+    const vlmFigCountByPage = new Map<number, number>();
+    for (const mb of coalesced) {
+      if (mb.kind === 'figure') vlmFigCountByPage.set(mb.pageNo, (vlmFigCountByPage.get(mb.pageNo) ?? 0) + 1);
+    }
+    const isCoveredByModel = (hb: PPStructureLayoutBlock): boolean => {
+      const hbGroup = kindGroup(hb.kind);
+      const hbNorm = normalizeCoverageText(blockCompareText(hb));
+      const hbTokens = tokenizeCoverage(hbNorm);
+      const hbCapNum = extractCaptionNum(hb);
+      if (
+        hb.kind === 'figure'
+        && /^Embedded Visual Figure #/i.test(hb.rawText)
+        && (vlmFigCountByPage.get(hb.pageNo) ?? 0) >= Math.max(1, (extracted.pagesImageBoxes[hb.pageNo - 1] ?? []).length)
+      ) {
+        return true;
+      }
+      for (const mb of coalesced) {
+        if (mb.pageNo !== hb.pageNo || kindGroup(mb.kind) !== hbGroup) continue;
+        if ((hb.kind === 'figure' || hb.kind === 'table' || hb.kind === 'formula') && hb.bbox && mb.bbox && bboxesOverlapSignificantly(hb.bbox, mb.bbox)) {
+          return true;
+        }
+        if (hbCapNum && extractCaptionNum(mb) === hbCapNum) {
+          return true;
+        }
+        const mbNorm = normalizeCoverageText(blockCompareText(mb));
+        if (hbNorm && mbNorm) {
+          if (mbNorm.includes(hbNorm)) return true;
+          if (hbNorm.includes(mbNorm) && mbNorm.length >= hbNorm.length * 0.65) return true;
+        }
+        if (hbTokens.size > 0) {
+          const mbTokens = tokenizeCoverage(mbNorm);
+          if (mbTokens.size > 0) {
+            let hits = 0;
+            for (const tok of hbTokens) if (mbTokens.has(tok)) hits += 1;
+            if (hits / hbTokens.size >= 0.6) return true;
+          }
+        }
+      }
+      return false;
+    };
     const supplemented = [...coalesced];
     for (const hb of heuristicBlocks) {
-      if (supplemented.length >= MAX_PP_ANCHORS_PER_DOCUMENT) break;
-      if ((hb.kind === 'figure' && !covFig.has(hb.pageNo)) || (hb.kind === 'table' && !covTbl.has(hb.pageNo))
-        || (hb.kind === 'formula' && !covFrm.has(hb.pageNo)) || (hb.kind === 'paragraph' && !covProse.has(hb.pageNo))) {
-        supplemented.push(hb);
-      }
+      if (!isCoveredByModel(hb)) supplemented.push(hb);
     }
-    return { blocks: sortPPStructureBlocks(deduplicatePageFigureBlocks(supplemented)).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), providerId: generated.providerId ?? null,
+    return { blocks: sortPPStructureBlocks(deduplicatePageFigureBlocks(supplemented)), providerId: generated.providerId ?? null,
       modelId: generated.modelId ?? null, summaryOverride: sanitizePdfTextSpan(payload.summary ?? '').trim()
       || null };
   } catch (err) {
@@ -4248,27 +4335,19 @@ function buildMinimalLocalPdfBlocks(
   extracted: { numPages: number; pagesLines: PositionedPdfLine[][]; pagesImageBoxes: Box[][]; pagesVectorBoxes?: Box[][]; pagesFullPageImageBoxes?: Box[][] } | null,
 ): PPStructureLayoutBlock[] {
   const blocks: PPStructureLayoutBlock[] = [];
-  let emitted = 0;
   if (extracted) {
     for (let i = 0; i < extracted.pagesLines.length; i++) {
       const pageNo = i + 1, lines = extracted.pagesLines[i] ?? [], text = joinPdfProseStrings(lines.map((l) => l.text));
       const vecs = extracted.pagesVectorBoxes?.[i] ?? [];
       const { trueFullImgs: fullImgs, foregroundImgs: imgs } = partitionFullPageAndForegroundImages(lines, extracted.pagesImageBoxes[i] ?? [], extracted.pagesFullPageImageBoxes?.[i] ?? []);
       if (isScannedOrImageSlidePage(lines, fullImgs, imgs, pageNo, vecs)) {
-        if (emitted < MAX_SCANNED_PAGE_FIGURES) {
-          emitted += 1;
-          blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${pageNo}`, fullImgs[0]!, text ? `Page ${pageNo}: ${text.slice(0, 600)}` : `Scanned Visual Page #${pageNo}`, LOCAL_PROV));
-        }
+        blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${pageNo}`, fullImgs[0]!, text ? `Page ${pageNo}: ${text.slice(0, 600)}` : `Scanned Visual Page #${pageNo}`, LOCAL_PROV));
         continue;
       }
       if (lines.some((l, li) => Boolean(matchAcademicCaptionLine('figure', l, lines[li + 1])))) {
         const structured = extractPPStructureBlocksFromPages([lines], [imgs], [vecs], [fullImgs]);
         if (structured.some((b) => b.kind === 'figure')) {
           for (const sb of structured) {
-            if (sb.kind === 'figure') {
-              if (emitted >= MAX_SCANNED_PAGE_FIGURES) continue;
-              emitted += 1;
-            }
             blocks.push({ ...sb, pageNo, structuredPayload: { ...(sb.structuredPayload ?? {}), parserProvenance: 'builtin_local' } });
           }
           continue;
@@ -4284,16 +4363,13 @@ function buildMinimalLocalPdfBlocks(
       const emittedImgs: Box[] = [];
       imgs.forEach((ib, idx) => {
         if ((fullImgs.length > 0 && isSmallCornerOrEdgeBadge(ib)) || (!(isTextless && isHeroPhotoOnTextlessPage(ib))
-          && isPage1CoverOrLogoFigure(pageNo, ib, '', false)) || emitted >= MAX_SCANNED_PAGE_FIGURES) return;
-        emitted += 1;
+          && isPage1CoverOrLogoFigure(pageNo, ib, '', false))) return;
         emittedImgs.push(ib);
         blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${idx + 1}`, ib, `Embedded Visual Figure #${idx + 1} on Page ${pageNo}`, LOCAL_PROV));
       });
       if (isTextless) {
         const sigVecs = getSignificantUncaptionedVectorBoxes(vecs).filter((vb) => !emittedImgs.some((ib) => bboxOverlapRatioOfSmaller(vb, ib) > 0.65));
         sigVecs.forEach((vb, vi) => {
-          if (emitted >= MAX_SCANNED_PAGE_FIGURES) return;
-          emitted += 1;
           const cap = text ? `Page ${pageNo}: ${text.slice(0, 180)}` : `Vector Diagram #${vi + 1} on Page ${pageNo}`;
           blocks.push(makeFigureBlock(pageNo, 'Visual Content', `#${emittedImgs.length + vi + 1}`, vb, cap, LOCAL_PROV));
         });
@@ -4308,7 +4384,82 @@ function buildMinimalLocalPdfBlocks(
       rawText: `Uploaded PDF "${input.title || input.filename}"${pagesNote}. Local layout parser found minimal embedded text; start the local Docker PP-StructureV3 service or connect a vision model for full OCR.`,
     });
   }
-  return deduplicatePageFigureBlocks(blocks).slice(0, MAX_PP_ANCHORS_PER_DOCUMENT);
+  return deduplicatePageFigureBlocks(blocks);
+}
+
+async function backfillFailedVisionPages(
+  input: ModalityParseInput,
+  visionBlocks: LayoutBlocks,
+  stats?: PdfExtractionStats,
+): Promise<{ blocks: PPStructureLayoutBlock[]; pdfExtractionStats?: PdfExtractionStats }> {
+  const sortedVision = sortPPStructureBlocks(visionBlocks);
+  if (!stats || stats.failedPages.length === 0) {
+    return {
+      blocks: sortedVision,
+      ...(stats ? { pdfExtractionStats: { ...stats, blockCount: sortedVision.length } } : {}),
+    };
+  }
+  const failedPageSet = new Set(stats.failedPages.map((fp) => fp.pageNo));
+  let extracted: Awaited<ReturnType<typeof extractPdfPositionedPages>> = null;
+  try {
+    if (input.buffer && input.buffer.byteLength > 0) {
+      extracted = await extractPdfPositionedPages(input.buffer);
+    }
+  } catch {
+    extracted = null;
+  }
+  if (!extracted) {
+    return {
+      blocks: sortedVision,
+      pdfExtractionStats: { ...stats, locallyBackfilledPages: [], blockCount: sortedVision.length },
+    };
+  }
+
+  const localBlocks = extractPPStructureBlocksFromPages(
+    extracted.pagesLines,
+    extracted.pagesImageBoxes,
+    extracted.pagesVectorBoxes,
+    extracted.pagesFullPageImageBoxes,
+  ).filter((b) => failedPageSet.has(b.pageNo));
+
+  const coveredFailedPages = new Set(localBlocks.map((b) => b.pageNo));
+  for (const pageNo of Array.from(failedPageSet).sort((a, b) => a - b)) {
+    if (coveredFailedPages.has(pageNo)) continue;
+    const lines = extracted.pagesLines[pageNo - 1] ?? [];
+    const text = joinPdfProseStrings(lines.map((l) => l.text));
+    if (text) {
+      localBlocks.push({
+        pageNo,
+        kind: 'paragraph',
+        sectionTitle: 'Document Content',
+        locator: `Page ${pageNo} · Content`,
+        bbox: unionBBox(lines.map(lineToBox)) ?? { x: 5, y: 5, w: 90, h: 90 },
+        rawText: text,
+        structuredPayload: LOCAL_PROV,
+      });
+    }
+  }
+
+  const taggedBackfill: PPStructureLayoutBlock[] = localBlocks.map((b) => ({
+    ...b,
+    structuredPayload: {
+      ...(b.structuredPayload ?? {}),
+      parserProvenance: 'builtin_local',
+      fallbackUsed: true,
+      fallbackOccurred: true,
+      fallbackReason: `Vision failed on page ${b.pageNo}`,
+    },
+  }));
+  const locallyBackfilledPages = Array.from(new Set(taggedBackfill.map((b) => b.pageNo))).sort((a, b) => a - b);
+  const merged = sortPPStructureBlocks([...sortedVision, ...taggedBackfill]);
+  return {
+    blocks: merged,
+    pdfExtractionStats: {
+      ...stats,
+      locallyBackfilledPages,
+      blockCount: merged.length,
+    },
+  };
 }
 
 export interface PPStructureV3ParserOptions {
@@ -4388,8 +4539,8 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       blocks: LayoutBlocks, numPages: number | null,
       provenance: 'pp_structure_v3_docker' | 'pp_structure_v3_gpu' | 'pp_structure_v3_remote' | 'local_vlm_openai' | 'host_cli_vision' | 'builtin_local' | 'hybrid_vlm',
       accelerator: Exclude<ParserAcceleratorMode, 'auto'> | 'hybrid_vlm',
-      extra?: { modelId?: string | null; providerId?: string | null; summaryOverride?: string | null },
-    ) => this.buildParseResult(input, blocks.slice(0, MAX_PP_ANCHORS_PER_DOCUMENT), numPages, {
+      extra?: { modelId?: string | null; providerId?: string | null; summaryOverride?: string | null; pdfExtractionStats?: PdfExtractionStats },
+    ) => this.buildParseResult(input, blocks, numPages, {
       ...extra, provenance, parserMode: provenance, accelerator, elapsedMs: Math.max(1, Date.now() - startedAt),
       fallbackUsed, fallbackReason: currentReason(), attemptedChain, actualParserSource: provenance,
     });
@@ -4416,7 +4567,9 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         recordFailure(remoteFailure || 'PP-StructureV3 returned no extractable blocks.');
         return null;
       }
-      return finish(remote.blocks, remote.numPages, isRemote ? 'pp_structure_v3_remote' : remote.device === 'gpu' ? 'pp_structure_v3_gpu' : 'pp_structure_v3_docker', effAcc);
+      return finish(remote.blocks, remote.numPages, isRemote ? 'pp_structure_v3_remote' : remote.device === 'gpu' ? 'pp_structure_v3_gpu' : 'pp_structure_v3_docker', effAcc, {
+        ...(remote.pdfExtractionStats ? { pdfExtractionStats: remote.pdfExtractionStats } : {}),
+      });
     };
 
     const tryVlm = async () => {
@@ -4427,7 +4580,11 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         recordFailure(res.ok ? 'Local VLM returned 0 extractable blocks.' : res.reason);
         return null;
       }
-      return finish(res.blocks, res.numPages, 'local_vlm_openai', 'local_vlm', { modelId: res.modelId });
+      const { blocks: finalBlocks, pdfExtractionStats } = await backfillFailedVisionPages(input, res.blocks, res.pdfExtractionStats);
+      return finish(finalBlocks, res.numPages, 'local_vlm_openai', 'local_vlm', {
+        modelId: res.modelId,
+        ...(pdfExtractionStats ? { pdfExtractionStats } : {}),
+      });
     };
 
     const tryCli = async () => {
@@ -4449,7 +4606,11 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
         recordFailure(res.ok ? 'Host CLI vision returned 0 extractable blocks.' : res.reason);
         return null;
       }
-      return finish(res.blocks, res.numPages, 'host_cli_vision', 'host_cli_vision', { modelId: res.harnessId });
+      const { blocks: finalBlocks, pdfExtractionStats } = await backfillFailedVisionPages(input, res.blocks, res.pdfExtractionStats);
+      return finish(finalBlocks, res.numPages, 'host_cli_vision', 'host_cli_vision', {
+        modelId: res.harnessId,
+        ...(pdfExtractionStats ? { pdfExtractionStats } : {}),
+      });
     };
 
     const telemetry = {
@@ -4616,6 +4777,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       fallbackReason?: string | null;
       attemptedChain?: ReadonlyArray<string>;
       actualParserSource?: string;
+      pdfExtractionStats?: PdfExtractionStats;
     },
   ): ModalityParseResult {
     const provenance = metaOpts?.provenance ?? 'builtin_local';
@@ -4628,15 +4790,30 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
     const attemptedChain = metaOpts?.attemptedChain ? [...metaOpts.attemptedChain] : [parserMode];
 
     const tel = makeTelemetryFields(parserMode, accelerator, elapsedMs, fallbackUsed, fallbackReason, attemptedChain, actualParserSource);
-    const anchors: ParsedAnchorDraft[] = blocks.map((blk, idx) => ({
-      id: `${input.sourceId}-anc-${String(idx + 1).padStart(2, '0')}`,
-      anchorKind: blk.kind, pageNo: blk.pageNo, locator: blk.locator, startSec: null, endSec: null, bboxJson: blk.bbox, speaker: null, rawText: blk.rawText, sortOrder: idx,
-      structuredPayloadJson: {
-        ...(blk.structuredPayload ?? {}),
-        parserProvenance: metaOpts?.provenance ?? blk.structuredPayload?.parserProvenance ?? provenance,
-        ...tel,
-      },
-    }));
+    const anchors: ParsedAnchorDraft[] = blocks.map((blk, idx) => {
+      const blkPayload = blk.structuredPayload ?? {};
+      const isBlockLocalBackfill = blkPayload.fallbackUsed === true && blkPayload.parserProvenance === 'builtin_local';
+      return {
+        id: `${input.sourceId}-anc-${String(idx + 1).padStart(2, '0')}`,
+        anchorKind: blk.kind, pageNo: blk.pageNo, locator: blk.locator, startSec: null, endSec: null, bboxJson: blk.bbox, speaker: null, rawText: blk.rawText, sortOrder: idx,
+        structuredPayloadJson: isBlockLocalBackfill
+          ? {
+              ...tel,
+              ...blkPayload,
+              parserProvenance: blkPayload.parserProvenance,
+              parserMode: 'builtin_local',
+              actualParserSource: 'builtin_local',
+              fallbackUsed: true,
+              fallbackOccurred: true,
+              fallbackReason: blkPayload.fallbackReason ?? fallbackReason,
+            }
+          : {
+              ...blkPayload,
+              parserProvenance: metaOpts?.provenance ?? blkPayload.parserProvenance ?? provenance,
+              ...tel,
+            },
+      };
+    });
 
     const countKind = (k: SourceAnchorKind) => anchors.filter((a) => a.anchorKind === k).length;
     const breakdown = [`${countKind('paragraph')} sections`];
@@ -4664,6 +4841,7 @@ export class PPStructureV3DocumentParser implements ModalityParserAdapter {
       durationSec: null, waveform: null, anchors, parserId: this.id,
       providerId: metaOpts?.providerId ?? null, modelId: metaOpts?.modelId ?? null,
       provenance, ...tel,
+      ...(metaOpts?.pdfExtractionStats ? { pdfExtractionStats: metaOpts.pdfExtractionStats } : {}),
     };
   }
 }

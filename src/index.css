@@ -350,6 +350,8 @@
   .fn-hub-ctrl-btn { height: 28px; padding: 0 5px; font-size: 10.5px; gap: 3px; }
 }
 
+[role="listitem"][data-slice-category] { content-visibility: auto; contain-intrinsic-size: auto 42px; }
+
 @media (prefers-reduced-motion: reduce) {
   .fn-dock-shell, .fn-accordion, .fn-reveal, .fn-drill-stage, .fn-breadcrumb-leaf,
   .fn-facet-body, .fn-drill-row, .fn-rolodex-card, .fn-matrix-dot, .fn-hub-brand,

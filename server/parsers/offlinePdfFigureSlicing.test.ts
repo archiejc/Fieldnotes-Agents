@@ -6,7 +6,6 @@ import {
   extractPPStructureBlocksFromPages,
   extractPageVisualBoxesFromOperatorList,
   isPage1CoverOrLogoFigure,
-  MAX_SCANNED_PAGE_FIGURES,
   PPStructureV3DocumentParser,
   type PositionedPdfLine,
 } from './ppStructureV3Parser';
@@ -630,13 +629,13 @@ describe('hq#19 offline PDF figure slicing (Round 1 + Round 2 Codex audits)', ()
     );
     assert.equal(txtRes.anchors.filter((a) => a.anchorKind === 'figure').length, 0);
 
-    // Small corner logo still filtered + 25-page scan capped at MAX_SCANNED_PAGE_FIGURES (20)
+    // Small corner logo still filtered + 25-page scan retains all 25 figure blocks
     assert.equal(isPage1CoverOrLogoFigure(1, { x: 2, y: 2, w: 16, h: 10 }, 'Elsevier', false), true);
     const scanRes = await parser.parse(
       { projectId: 'p', sourceId: 's-scan', title: 'Scan', filename: 'scan.pdf', mimeType: 'application/pdf', modality: 'document', buffer: buildScannedPdf(25, 'Field Survey Scan Cover') },
       { modelRouter: NO_MODEL_ROUTER },
     );
-    assert.equal(scanRes.anchors.filter((a) => a.anchorKind === 'figure').length, MAX_SCANNED_PAGE_FIGURES);
+    assert.equal(scanRes.anchors.filter((a) => a.anchorKind === 'figure').length, 25);
     assert.ok(scanRes.anchors.some((a) => a.pageNo === 1 && a.anchorKind === 'figure'));
   });
 

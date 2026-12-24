@@ -2,7 +2,7 @@ import type { SourceAnchorKind } from '../../src/domain/data';
 import type { AnchorStructuredPayloadJson } from '../../src/domain/apiTypes';
 import { extractJsonPayload } from '../providers/crypto';
 import { deduplicatePageFigureBlocks, isTableCaptionText } from './figureDedup';
-import type { ModalityParseInput, ModalityParserContext } from './modalityParser';
+import type { ModalityParseInput, ModalityParserContext, PdfExtractionStats } from './modalityParser';
 import {
   renderPdfPagesToPng,
   type PdfRenderBackend,
@@ -16,10 +16,13 @@ import {
   isPage1CoverOrLogoFigure,
   isValidFormulaExpression,
   normalizeBBox,
+  redactSecret,
   runWithConcurrency,
   sanitizeControlChars,
 } from './parserShared';
 import type { PPStructureLayoutBlock } from './ppStructureV3Parser';
+
+export type { PdfExtractionStats };
 
 export const VISION_EXTRACTION_SYSTEM_INSTRUCTION = [
   'You are a high-precision academic & field-research PDF vision layout parser.',
@@ -102,21 +105,44 @@ function normalizeParsedPages(
 
 const cleanStr = (v: unknown) => sanitizeControlChars(typeof v === 'string' ? v.trim() : '');
 
-/** Parses vision JSON output into canonical `PPStructureLayoutBlock[]` blocks. */
-export function parseVisionExtractionToBlocks(
+interface VisionExtractionParseDetail {
+  validStructure: boolean;
+  blocks: PPStructureLayoutBlock[];
+  mentionedPages: Set<number>;
+  allPagesEmpty: boolean;
+}
+
+function hasValidVisionPayloadStructure(parsed: unknown): boolean {
+  if (Array.isArray(parsed)) {
+    return parsed.length > 0 && parsed.some((item) => Boolean(item && typeof item === 'object' && Array.isArray((item as { blocks?: unknown }).blocks)));
+  }
+  if (!parsed || typeof parsed !== 'object') return false;
+  const root = parsed as Record<string, unknown>;
+  if (Array.isArray(root.pages)) {
+    return root.pages.length === 0 || root.pages.some((item) => Boolean(item && typeof item === 'object' && Array.isArray((item as { blocks?: unknown }).blocks)));
+  }
+  return Array.isArray(root.blocks);
+}
+
+function parseVisionExtractionDetailed(
   rawText: string,
   pageNumbers: ReadonlyArray<number>,
   meta?: VisionExtractionMeta,
-): PPStructureLayoutBlock[] {
-  if (!rawText?.trim()) return [];
+): VisionExtractionParseDetail {
+  const emptyInvalid: VisionExtractionParseDetail = { validStructure: false, blocks: [], mentionedPages: new Set(), allPagesEmpty: false };
+  if (!rawText?.trim()) return emptyInvalid;
   let parsed: unknown;
   try {
     parsed = extractJsonPayload(rawText);
   } catch {
-    return [];
+    return emptyInvalid;
   }
+  if (!hasValidVisionPayloadStructure(parsed)) return emptyInvalid;
   const pages = normalizeParsedPages(parsed, pageNumbers);
-  if (pages.length === 0) return [];
+  const mentionedPages = new Set(pages.map((p) => p.pageNo));
+  if (pages.length === 0) {
+    return { validStructure: true, blocks: [], mentionedPages, allPagesEmpty: true };
+  }
 
   const blocks: PPStructureLayoutBlock[] = [];
   const captionOnlyIndices = new Set<number>();
@@ -251,11 +277,42 @@ export function parseVisionExtractionToBlocks(
     tableCaptionIndices,
     syntheticTableIndices,
   });
-  return deduped.map((blk) =>
+  const finalBlocks = deduped.map((blk) =>
     blk.kind === 'table' && /^Page\s+\d+\s*·\s*Table\s+#\d+$/.test(blk.locator)
       ? { ...blk, locator: blk.locator.replace(/Table\s+#(\d+)$/, 'Table $1') }
       : blk,
   );
+  return { validStructure: true, blocks: finalBlocks, mentionedPages, allPagesEmpty: finalBlocks.length === 0 };
+}
+
+/** Parses vision JSON output into canonical `PPStructureLayoutBlock[]` blocks. */
+export function parseVisionExtractionToBlocks(
+  rawText: string,
+  pageNumbers: ReadonlyArray<number>,
+  meta?: VisionExtractionMeta,
+): PPStructureLayoutBlock[] {
+  return parseVisionExtractionDetailed(rawText, pageNumbers, meta).blocks;
+}
+
+function redactVisionSecrets(raw: string, env: NodeJS.ProcessEnv | Record<string, string | undefined>): string {
+  const secrets = new Set<string>();
+  const add = (val: string | undefined) => {
+    const trimmed = (val ?? '').trim();
+    if (!trimmed) return;
+    if (trimmed.length >= 3) secrets.add(trimmed);
+    const stripped = trimmed.replace(/^(?:Bearer|token)\s+/i, '').trim();
+    if (stripped.length >= 3) secrets.add(stripped);
+  };
+  for (const src of env === process.env ? [env] : [env, process.env]) {
+    add(src.PP_STRUCTURE_V3_TOKEN);
+    add(src.FIELDNOTES_PP_STRUCTURE_TOKEN);
+    add(src.FIELDNOTES_LOCAL_VLM_API_KEY);
+  }
+  let safe = sanitizeControlChars(raw).replace(/\s+/g, ' ').trim();
+  for (const secret of Array.from(secrets).sort((a, b) => b.length - a.length)) {
+    safe = redactSecret(safe, secret);
+  }
+  return safe.slice(0, 200) || 'Vision extraction failed.';
 }
 
 export interface VisionPdfPipelineConfig {
@@ -272,11 +329,11 @@ export interface VisionPdfPipelineConfig {
   formatError?: (err: unknown) => string;
 }
 
-/** Shared rasterize -> concurrent batch dispatch -> block parse -> cleanup pipeline for Local VLM & Host CLI vision. */
+/** Shared rasterize -> concurrent batch dispatch -> single retry -> block parse -> cleanup pipeline for Local VLM & Host CLI vision. */
 export async function runVisionPdfPipeline(
   cfg: VisionPdfPipelineConfig,
 ): Promise<
-  | { ok: true; blocks: PPStructureLayoutBlock[]; numPages: number; elapsedMs: number; renderBackend: PdfRenderBackend }
+  | { ok: true; blocks: PPStructureLayoutBlock[]; numPages: number; elapsedMs: number; renderBackend: PdfRenderBackend; pdfExtractionStats: PdfExtractionStats }
   | { ok: false; reason: string; elapsedMs: number }
 > {
   const signal = cfg.signal ?? cfg.ctx?.signal;
@@ -325,41 +382,133 @@ export async function runVisionPdfPipeline(
     }
     const filename = cfg.input.filename || cfg.input.title || 'document.pdf';
     const meta = { provenance: cfg.provenance, parserMode: cfg.parserMode, accelerator: cfg.accelerator };
+    const sanitizeReason = (raw: string) => redactVisionSecrets(raw, cfg.env);
 
-    const outcomes = await runWithConcurrency(batches, cfg.concurrency, async (batch) => {
+    interface BatchOutcome {
+      blocks: PPStructureLayoutBlock[];
+      succeededPageNos: number[];
+      emptyPageNos: number[];
+      failedPages: Array<{ page: RenderedPdfPage; reason: string }>;
+    }
+
+    const executeBatch = async (batch: RenderedPdfPage[]): Promise<BatchOutcome> => {
       checkCancelled();
       const pageNumbers = batch.map((p) => p.pageNo);
       const prompt = buildVisionPageExtractionPrompt({ filename, pageNumbers, totalPages: rendered.totalPages });
       try {
         const replyText = await cfg.dispatchBatch(batch, prompt, pageNumbers);
-        if (!replyText.trim()) return { ok: false as const, error: cfg.emptyOutputError(pageNumbers) };
-        const blocks = parseVisionExtractionToBlocks(replyText, pageNumbers, meta);
-        if (blocks.length === 0) return { ok: false as const, error: cfg.emptyBlocksError(pageNumbers) };
-        return { ok: true as const, blocks };
-      } catch (err) {
-        return { ok: false as const, error: cfg.formatError ? cfg.formatError(err) : err instanceof Error ? err.message : String(err) };
-      }
-    });
-
-    checkCancelled();
-    const elapsedMs = Math.max(1, Date.now() - cfg.startedAt);
-    const allBlocks: PPStructureLayoutBlock[] = [];
-    const errors: string[] = [];
-    for (const o of outcomes) {
-      if (o.ok) {
-        for (const blk of o.blocks) {
-          allBlocks.push({
-            ...blk,
-            structuredPayload: { ...(blk.structuredPayload ?? {}), parserProvenance: cfg.provenance, parserMode: cfg.parserMode, accelerator: cfg.accelerator, elapsedMs },
-          });
+        checkCancelled();
+        if (!replyText.trim()) {
+          const reason = sanitizeReason(cfg.emptyOutputError(pageNumbers));
+          return { blocks: [], succeededPageNos: [], emptyPageNos: [], failedPages: batch.map((page) => ({ page, reason })) };
         }
-      } else {
-        errors.push(o.error);
+        const detail = parseVisionExtractionDetailed(replyText, pageNumbers, meta);
+        if (!detail.validStructure) {
+          const reason = sanitizeReason(cfg.emptyBlocksError(pageNumbers));
+          return { blocks: [], succeededPageNos: [], emptyPageNos: [], failedPages: batch.map((page) => ({ page, reason })) };
+        }
+        if (batch.length === 1) {
+          return detail.blocks.length > 0
+            ? { blocks: detail.blocks, succeededPageNos: pageNumbers, emptyPageNos: [], failedPages: [] }
+            : { blocks: [], succeededPageNos: [], emptyPageNos: pageNumbers, failedPages: [] };
+        }
+        const pagesWithBlocks = new Set(detail.blocks.map((b) => b.pageNo));
+        const succeededPageNos: number[] = [];
+        const emptyPageNos: number[] = [];
+        const failedPages: Array<{ page: RenderedPdfPage; reason: string }> = [];
+        for (const page of batch) {
+          if (pagesWithBlocks.has(page.pageNo)) succeededPageNos.push(page.pageNo);
+          else if (detail.mentionedPages.has(page.pageNo) || detail.allPagesEmpty) emptyPageNos.push(page.pageNo);
+          else failedPages.push({ page, reason: sanitizeReason(`Vision output omitted page ${page.pageNo}.`) });
+        }
+        if (succeededPageNos.length === 0 && detail.blocks.length > 0) {
+          return { blocks: detail.blocks, succeededPageNos: pageNumbers, emptyPageNos: [], failedPages: [] };
+        }
+        return { blocks: detail.blocks, succeededPageNos, emptyPageNos, failedPages };
+      } catch (err) {
+        checkCancelled();
+        const rawErr = cfg.formatError ? cfg.formatError(err) : (err instanceof Error ? err.message : String(err));
+        const reason = sanitizeReason(rawErr);
+        return { blocks: [], succeededPageNos: [], emptyPageNos: [], failedPages: batch.map((page) => ({ page, reason })) };
+      }
+    };
+
+    const mainOutcomes = await runWithConcurrency(batches, cfg.concurrency, executeBatch);
+    checkCancelled();
+
+    const rawBlocks: PPStructureLayoutBlock[] = [];
+    const succeededPageSet = new Set<number>();
+    const emptyPageSet = new Set<number>();
+    const mainFailedMap = new Map<number, { page: RenderedPdfPage; reason: string }>();
+
+    for (const o of mainOutcomes) {
+      rawBlocks.push(...o.blocks);
+      for (const p of o.succeededPageNos) succeededPageSet.add(p);
+      for (const p of o.emptyPageNos) emptyPageSet.add(p);
+      for (const fp of o.failedPages) mainFailedMap.set(fp.page.pageNo, fp);
+    }
+
+    const finalFailedMap = new Map<number, string>();
+    const renderedPageSet = new Set(rendered.pages.map((p) => p.pageNo));
+    const expectedEndPage = cfg.maxPages !== undefined && Number.isFinite(cfg.maxPages) && cfg.maxPages > 0
+      ? Math.min(rendered.totalPages, Math.floor(cfg.maxPages))
+      : rendered.totalPages;
+    for (let p = 1; p <= expectedEndPage; p++) {
+      if (!renderedPageSet.has(p)) finalFailedMap.set(p, 'Page failed to rasterize to PNG.');
+    }
+
+    const retriedPages: number[] = [];
+    const hasMainSuccess = succeededPageSet.size > 0 || emptyPageSet.size > 0;
+    if (hasMainSuccess && mainFailedMap.size > 0) {
+      const sortedFailedEntries = Array.from(mainFailedMap.values()).sort((a, b) => a.page.pageNo - b.page.pageNo);
+      const retryBatches: RenderedPdfPage[][] = [];
+      for (let i = 0; i < sortedFailedEntries.length; i += cfg.batchPages) {
+        retryBatches.push(sortedFailedEntries.slice(i, i + cfg.batchPages).map((e) => e.page));
+      }
+      for (const e of sortedFailedEntries) retriedPages.push(e.page.pageNo);
+
+      const retryOutcomes = await runWithConcurrency(retryBatches, cfg.concurrency, executeBatch);
+      checkCancelled();
+      for (const o of retryOutcomes) {
+        rawBlocks.push(...o.blocks);
+        for (const p of o.succeededPageNos) succeededPageSet.add(p);
+        for (const p of o.emptyPageNos) emptyPageSet.add(p);
+        for (const fp of o.failedPages) finalFailedMap.set(fp.page.pageNo, fp.reason);
+      }
+    } else {
+      for (const [pageNo, fp] of mainFailedMap.entries()) {
+        finalFailedMap.set(pageNo, fp.reason);
       }
     }
-    if (allBlocks.length === 0) return { ok: false, reason: errors[0] || cfg.defaultFailureReason, elapsedMs };
-    const dedupedBlocks = deduplicatePageFigureBlocks(allBlocks);
-    return { ok: true, blocks: dedupedBlocks, numPages: rendered.totalPages, elapsedMs, renderBackend: rendered.backend };
+
+    const elapsedMs = Math.max(1, Date.now() - cfg.startedAt);
+    const sortedFailed = Array.from(finalFailedMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([pageNo, reason]) => ({ pageNo, reason }));
+
+    if (rawBlocks.length === 0) {
+      return { ok: false, reason: sortedFailed[0]?.reason || cfg.defaultFailureReason, elapsedMs };
+    }
+
+    const stampedBlocks = rawBlocks.map((blk) => ({
+      ...blk,
+      structuredPayload: { ...(blk.structuredPayload ?? {}), parserProvenance: cfg.provenance, parserMode: cfg.parserMode, accelerator: cfg.accelerator, elapsedMs },
+    }));
+    const dedupedBlocks = deduplicatePageFigureBlocks(stampedBlocks);
+    const sortedEmpty = Array.from(emptyPageSet)
+      .filter((p) => !succeededPageSet.has(p) && !finalFailedMap.has(p))
+      .sort((a, b) => a - b);
+    const pdfExtractionStats: PdfExtractionStats = {
+      totalPages: rendered.totalPages,
+      renderedPages: rendered.pages.length,
+      extractedPages: succeededPageSet.size + sortedEmpty.length,
+      emptyPages: sortedEmpty,
+      failedPages: sortedFailed,
+      retriedPages,
+      locallyBackfilledPages: [],
+      blockCount: dedupedBlocks.length,
+    };
+    return { ok: true, blocks: dedupedBlocks, numPages: rendered.totalPages, elapsedMs, renderBackend: rendered.backend, pdfExtractionStats };
   } finally {
     await rendered.cleanup();
   }

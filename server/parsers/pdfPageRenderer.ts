@@ -274,9 +274,11 @@ export async function renderPdfPagesToPng(
     throw makeRenderAbortError('PDF page rendering cancelled by caller AbortSignal.', opts.signal);
   }
   const dpi = resolveVisionRenderDpi(opts?.dpi, opts?.env);
-  const timeoutMs = Math.max(1_000, opts?.timeoutMs ?? DEFAULT_RENDER_SUBPROCESS_TIMEOUT_MS);
   const meta = await inspectPdfMetadataWithPdfjs(pdfBuffer);
   const { totalPages } = meta;
+  const timeoutMs = opts?.timeoutMs !== undefined
+    ? Math.max(1_000, opts.timeoutMs)
+    : Math.max(DEFAULT_RENDER_SUBPROCESS_TIMEOUT_MS, totalPages * 3_000);
 
   const startPage = clamp(Math.floor(opts?.startPage ?? 1), 1, totalPages);
   let endPage = opts?.endPage !== undefined ? clamp(Math.floor(opts.endPage), startPage, totalPages) : totalPages;

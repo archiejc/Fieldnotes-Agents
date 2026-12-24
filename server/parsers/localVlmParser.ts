@@ -1,4 +1,4 @@
-import type { ModalityParseInput, ModalityParserContext } from './modalityParser';
+import type { ModalityParseInput, ModalityParserContext, PdfExtractionStats } from './modalityParser';
 import type { PdfRenderBackend } from './pdfPageRenderer';
 import { clampInt, isDisabledFlagValue, redactSecret } from './parserShared';
 import type { PPStructureLayoutBlock } from './ppStructureV3Parser';
@@ -21,7 +21,7 @@ export interface LocalVlmParseOptions {
   batchPages?: number; timeoutMs?: number; signal?: AbortSignal; forceRenderBackend?: PdfRenderBackend;
 }
 export type LocalVlmParseResult =
-  | { ok: true; blocks: PPStructureLayoutBlock[]; numPages: number; modelId: string; endpoint: string; elapsedMs: number; provenance: 'local_vlm_openai'; renderBackend: PdfRenderBackend }
+  | { ok: true; blocks: PPStructureLayoutBlock[]; numPages: number; modelId: string; endpoint: string; elapsedMs: number; provenance: 'local_vlm_openai'; renderBackend: PdfRenderBackend; pdfExtractionStats?: PdfExtractionStats }
   | { ok: false; reason: string; elapsedMs: number };
 
 function normalizeLocalVlmBaseUrl(rawUrl: string): { baseUrl: string; rawTrimmed: string; appendedV1: boolean } {

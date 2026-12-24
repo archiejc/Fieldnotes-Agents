@@ -11,11 +11,13 @@ import {
   computeBufferSha256,
   isBlobReferencedAnywhere,
 } from '../../db/sourceLifecycle';
-import { ProjectNotFoundError, hydrateWorkspaceState } from '../../db/workspaceHydrator';
+import { ProjectNotFoundError, hydrateWorkspaceState, insertInChunks } from '../../db/workspaceHydrator';
 import {
   createDefaultModalityParser, formatTimeRangeLocator, inferSourceModality, isBinaryMediaInput,
   type ModalityParseResult, type ModalityParserAdapter, type ParsedAnchorDraft,
 } from '../../parsers/modalityParser';
+import { runWithConcurrency } from '../../parsers/parserShared';
+import { redactParserSecrets } from '../../parsers/ppStructureV3Parser';
 import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import { formatHHMM, maxNumericIdSuffix, persistAgentMessage, recordSkillRun } from '../shared';
 import { ModelNotConfiguredError, loadSkillMarkdown, normalizeEmbeddingTo768, type SkillExecutionContext, type SkillModule } from '../types';
@@ -46,6 +48,18 @@ const PARSER_OPT_KEYS = ['parserMode', 'accelerator', 'elapsedMs', 'fallbackUsed
 
 export interface CreateMultimodalSlicerOptions {
   parser?: ModalityParserAdapter;
+  batchTimeoutMs?: number;
+}
+
+interface SynthesisRunStats {
+  batchSize: number;
+  batchesTotal: number;
+  batchesFailed: number;
+  batchesRetried: number;
+  llmSliceCount: number;
+  backfilledSliceCount: number;
+  circuitOpen: boolean;
+  failureReasons: string[];
 }
 
 type ThemeRow = typeof schema.projectThemes.$inferSelect;
@@ -327,88 +341,332 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   return Boolean(signal?.aborted) || (err instanceof Error && err.name === 'AbortError');
 }
 
+const SLICER_BATCH_SIZE = 10;
+const SLICER_CIRCUIT_BREAKER_THRESHOLD = 3;
+const MAX_SYNTHESIS_FAILURE_REASONS = 5;
+
 async function runBatchedLlmSynthesis(p: {
-  ctx: SkillExecutionContext; slot: 'multimodal_ingest' | 'fast_extract'; isSlowCli: boolean; isPPStructureDoc: boolean;
+  ctx: SkillExecutionContext; slot: 'multimodal_ingest' | 'fast_extract'; isSlowCli: boolean; fastKind: string | null; isPPStructureDoc: boolean;
   projectTitle: string; sourceId: string; rawTitle: string; modality: SourceModality; summary: string;
   existingThemes: ThemeRow[]; distinctSignals: string[]; anchors: ParsedAnchorDraft[]; systemInstruction: string;
-}): Promise<{ payload: LlmSliceSynthesisPayload; providerId: string | null; modelId: string | null }> {
-  const { ctx, slot, isSlowCli, isPPStructureDoc, anchors } = p;
-  const themesBlock = p.existingThemes.length
-    ? p.existingThemes.map((t) => `- slug="${t.slug}" | label="${t.label}" | takeaway="${t.takeaway}"`).join('\n')
-    : '(No project themes yet — propose 2 to 4 concise analytical themes in `newThemes`.)';
+  batchTimeoutMs?: number;
+}): Promise<{ payload: LlmSliceSynthesisPayload; providerId: string | null; modelId: string | null; stats: SynthesisRunStats }> {
+  const { ctx, slot, isSlowCli, fastKind, isPPStructureDoc, anchors } = p;
   const signalsBlock = p.distinctSignals.length ? p.distinctSignals.slice(0, 40).join(', ') : '(No prior project signals yet.)';
   const batches: ParsedAnchorDraft[][] = [];
-  for (let i = 0; i < anchors.length; i += 10) batches.push(anchors.slice(i, i + 10));
+  for (let i = 0; i < anchors.length; i += SLICER_BATCH_SIZE) batches.push(anchors.slice(i, i + SLICER_BATCH_SIZE));
 
   const usingCli = slot === 'fast_extract' && isSlowCli;
-  const concurrency = usingCli ? 2 : isPPStructureDoc ? 5 : 3;
-  const timeoutMs = usingCli ? 120_000 : 28_000;
-  const newThemes: LlmSliceSynthesisPayload['newThemes'] = [];
-  const slices: LlmSliceSynthesisPayload['slices'] = [];
+  const concurrency = usingCli ? (fastKind === 'antigravity_acp' ? 3 : 2) : isPPStructureDoc ? 5 : 3;
+  const timeoutMs = p.batchTimeoutMs !== undefined && Number.isFinite(p.batchTimeoutMs) && p.batchTimeoutMs >= 10
+    ? Math.floor(p.batchTimeoutMs)
+    : usingCli ? 120_000 : 28_000;
+
   let providerId: string | null = null;
   let modelId: string | null = null;
+  let batchesFailed = 0;
+  let batchesRetried = 0;
+  let consecutiveFailures = 0;
+  let circuitOpen = false;
+  let completedMainBatches = 0;
+  const failureReasons: string[] = [];
+  const acceptedByAnchorId = new Map<string, LlmSliceSynthesisPayload['slices'][number]>();
+  const newThemesByOrder = new Map<number, LlmSliceSynthesisPayload['newThemes']>();
+  const fullFailedBatchesByIdx = new Map<number, ParsedAnchorDraft[]>();
+  const partialMissingByIdx = new Map<number, ParsedAnchorDraft[]>();
 
-  for (let w = 0; w < batches.length; w += concurrency) {
+  const recordFailureReason = (raw: string) => {
+    const safe = redactParserSecrets(sanitizeSlicerText(raw)).replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (safe && failureReasons.length < MAX_SYNTHESIS_FAILURE_REASONS && !failureReasons.includes(safe)) {
+      failureReasons.push(safe);
+    }
+  };
+
+  type PromptThemeSummary = { slug: string; label: string; takeaway: string };
+  type SingleBatchOutcome =
+    | { ok: true; res: { data: LlmSliceSynthesisPayload; providerId: string; modelId: string } }
+    | { ok: false; modelNotConfigured: boolean; reason: string };
+
+  const executeSingleBatch = async (
+    batch: ParsedAnchorDraft[],
+    batchLabel: string,
+    totalLabel: string,
+    themesList: ReadonlyArray<PromptThemeSummary>,
+    preferReuse: boolean,
+  ): Promise<SingleBatchOutcome> => {
     throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
-    const results = await Promise.all(
-      batches.slice(w, w + concurrency).map(async (batch, relIdx) => {
-        throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
-        const batchNum = w + relIdx + 1;
-        const anchorsBlock = batch
-          .map((a) => {
-            const spk = a.speaker ? ` | speaker="${sanitizeSlicerText(a.speaker)}"` : '';
-            return `[${a.id}] kind=${a.anchorKind} | locator="${sanitizeSlicerText(a.locator)}"${spk}\n${sanitizeSlicerText(a.rawText).slice(0, 900)}`;
+    const themesHeader = preferReuse
+      ? 'Existing Project Themes (strongly prefer reusing matching `slug`s from this list; only add to `newThemes` if an anchor genuinely does not fit any existing theme):'
+      : 'Existing Project Themes (reuse matching `slug`s before proposing `newThemes`):';
+    const themesBlock = themesList.length
+      ? themesList.map((t) => `- slug="${t.slug}" | label="${t.label}" | takeaway="${t.takeaway}"`).join('\n')
+      : '(No project themes yet — propose 2 to 4 concise analytical themes in `newThemes`.)';
+    const anchorsBlock = batch
+      .map((a) => {
+        const spk = a.speaker ? ` | speaker="${sanitizeSlicerText(a.speaker)}"` : '';
+        return `[${a.id}] kind=${a.anchorKind} | locator="${sanitizeSlicerText(a.locator)}"${spk}\n${sanitizeSlicerText(a.rawText).slice(0, 900)}`;
+      })
+      .join('\n\n');
+    const directive = isPPStructureDoc
+      ? `CRITICAL COVERAGE RULE (Batch ${batchLabel}/${totalLabel}): Emit ONE grounded slice for EVERY SINGLE anchor listed below `
+        + `(${batch.length} anchors -> ${batch.length} slices). Never drop, merge, or skip any anchorId.`
+      : 'Parsed Source Anchors (every slice MUST reference a valid `anchorId` from this list):';
+    const userPrompt = [
+      `Project Title: ${p.projectTitle}`,
+      `Source ID: ${p.sourceId} | Title: ${p.rawTitle} | Modality: ${p.modality} | Summary: ${sanitizeSlicerText(p.summary)}`,
+      '', themesHeader, themesBlock,
+      '', `Existing Project Signals (reuse canonical naming when matching): ${signalsBlock}`,
+      '', directive, anchorsBlock,
+    ].join('\n');
+
+    const batchController = new AbortController();
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let onAbort: (() => void) | null = null;
+    try {
+      const abortPromise = ctx.signal
+        ? new Promise<never>((_r, rej) => {
+            onAbort = () => {
+              const abortErr = makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal);
+              batchController.abort(abortErr);
+              rej(abortErr);
+            };
+            if (ctx.signal!.aborted) onAbort();
+            else ctx.signal!.addEventListener('abort', onAbort, { once: true });
           })
-          .join('\n\n');
-        const directive = isPPStructureDoc
-          ? `CRITICAL COVERAGE RULE (Batch ${batchNum}/${batches.length}): Emit ONE grounded slice for EVERY SINGLE anchor listed below `
-            + `(${batch.length} anchors -> ${batch.length} slices). Never drop, merge, or skip any anchorId.`
-          : 'Parsed Source Anchors (every slice MUST reference a valid `anchorId` from this list):';
-        const userPrompt = [
-          `Project Title: ${p.projectTitle}`,
-          `Source ID: ${p.sourceId} | Title: ${p.rawTitle} | Modality: ${p.modality} | Summary: ${sanitizeSlicerText(p.summary)}`,
-          '', 'Existing Project Themes (reuse matching `slug`s before proposing `newThemes`):', themesBlock,
-          '', `Existing Project Signals (reuse canonical naming when matching): ${signalsBlock}`,
-          '', directive, anchorsBlock,
-        ].join('\n');
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        let onAbort: (() => void) | null = null;
-        try {
-          const call = ctx.modelRouter.generateStructured({
-            slot, schemaName: 'multimodal_slice_synthesis',
-            outputSchema: LlmSliceSynthesisSchema, systemInstruction: p.systemInstruction, userPrompt,
-            signal: ctx.signal,
-          });
-          const timeout = new Promise<never>((_r, rej) => { timer = setTimeout(() => rej(new Error(`Stage 01 slice synthesis batch ${batchNum} timed out`)), timeoutMs); });
-          const abortPromise = ctx.signal
-            ? new Promise<never>((_r, rej) => {
-                onAbort = () => rej(makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal));
-                if (ctx.signal!.aborted) onAbort();
-                else ctx.signal!.addEventListener('abort', onAbort, { once: true });
-              })
-            : null;
-          return await Promise.race(abortPromise ? [call, timeout, abortPromise] : [call, timeout]);
-        } catch (err) {
-          if (isAbortError(err, ctx.signal)) {
-            throw makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal);
-          }
-          return err instanceof ModelNotConfiguredError ? null : null;
-        } finally {
-          if (timer) clearTimeout(timer);
-          if (onAbort && ctx.signal) ctx.signal.removeEventListener('abort', onAbort);
+        : null;
+      throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
+
+      const callPromise = ctx.modelRouter.generateStructured({
+        slot, schemaName: 'multimodal_slice_synthesis',
+        outputSchema: LlmSliceSynthesisSchema, systemInstruction: p.systemInstruction, userPrompt,
+        signal: batchController.signal,
+      });
+      // Prevent unhandled rejection if timeout/abort settles Promise.race before callPromise rejects.
+      callPromise.catch(() => undefined);
+
+      const timeoutPromise = new Promise<never>((_r, rej) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          const timeoutErr = new Error(`Stage 01 slice synthesis batch ${batchLabel} timed out after ${timeoutMs}ms`);
+          batchController.abort(timeoutErr);
+          rej(timeoutErr);
+        }, timeoutMs);
+      });
+      const res = await Promise.race(abortPromise ? [callPromise, timeoutPromise, abortPromise] : [callPromise, timeoutPromise]);
+      throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
+      return { ok: true, res };
+    } catch (err) {
+      // CRITICAL: Check caller ctx.signal?.aborted BEFORE inspecting timedOut or err.name.
+      // A per-batch timeout aborts batchController (causing AbortError) and MUST NOT be misclassified as user cancellation.
+      if (ctx.signal?.aborted) {
+        throw makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal);
+      }
+      if (timedOut) {
+        return { ok: false, modelNotConfigured: false, reason: `Stage 01 slice synthesis batch ${batchLabel} timed out after ${timeoutMs}ms` };
+      }
+      if (isAbortError(err, ctx.signal)) {
+        throw makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal);
+      }
+      if (err instanceof ModelNotConfiguredError) {
+        return { ok: false, modelNotConfigured: true, reason: err.message };
+      }
+      return { ok: false, modelNotConfigured: false, reason: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (onAbort && ctx.signal) ctx.signal.removeEventListener('abort', onAbort);
+    }
+  };
+
+  const baseThemes: PromptThemeSummary[] = p.existingThemes.map((t) => ({ slug: t.slug, label: t.label, takeaway: t.takeaway }));
+
+  const collectThemesThrough = (maxOrderExclusive: number): PromptThemeSummary[] => {
+    const merged: PromptThemeSummary[] = [...baseThemes];
+    const seen = new Set(merged.map((t) => normalizeThemeSlug(t.slug)));
+    for (const [order, list] of Array.from(newThemesByOrder.entries()).sort((a, b) => a[0] - b[0])) {
+      if (order >= maxOrderExclusive) continue;
+      for (const th of list) {
+        const slug = normalizeThemeSlug(th.slug || th.label);
+        if (slug && !seen.has(slug)) {
+          seen.add(slug);
+          merged.push({ slug, label: th.label, takeaway: th.takeaway });
         }
-      }),
-    );
+      }
+    }
+    return merged;
+  };
+
+  const processMainBatch = async (batchIndex: number, themesList: ReadonlyArray<PromptThemeSummary>, preferReuse: boolean) => {
     throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
-    for (const res of results) {
-      if (!res) continue;
-      providerId ??= res.providerId;
-      modelId ??= res.modelId;
-      for (const th of res.data.newThemes ?? []) if (!newThemes.some((x) => x.slug === th.slug)) newThemes.push(th);
-      slices.push(...(res.data.slices ?? []));
+    if (circuitOpen) return;
+    const batch = batches[batchIndex]!;
+    const batchAnchorIds = new Set(batch.map((a) => a.id));
+    const outcome = await executeSingleBatch(batch, String(batchIndex + 1), String(batches.length), themesList, preferReuse);
+    completedMainBatches += 1;
+
+    if (outcome.ok) {
+      providerId ??= outcome.res.providerId;
+      modelId ??= outcome.res.modelId;
+      const seenInBatch = new Set<string>();
+      for (const sl of outcome.res.data.slices ?? []) {
+        if (!batchAnchorIds.has(sl.anchorId) || seenInBatch.has(sl.anchorId)) continue;
+        seenInBatch.add(sl.anchorId);
+        if (!acceptedByAnchorId.has(sl.anchorId)) acceptedByAnchorId.set(sl.anchorId, sl);
+      }
+      if (seenInBatch.size === 0 && batch.length > 0) {
+        batchesFailed += 1;
+        consecutiveFailures += 1;
+        recordFailureReason(`Batch ${batchIndex + 1} returned 0 valid slices for its input anchors.`);
+        fullFailedBatchesByIdx.set(batchIndex, batch);
+        if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
+      } else {
+        consecutiveFailures = 0;
+        newThemesByOrder.set(batchIndex, outcome.res.data.newThemes ?? []);
+        if (isPPStructureDoc) {
+          const missing = batch.filter((a) => !seenInBatch.has(a.id));
+          if (missing.length > 0) partialMissingByIdx.set(batchIndex, missing);
+        }
+      }
+    } else {
+      batchesFailed += 1;
+      recordFailureReason(outcome.reason);
+      fullFailedBatchesByIdx.set(batchIndex, batch);
+      if (outcome.modelNotConfigured) {
+        circuitOpen = true;
+      } else {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
+      }
+    }
+    ctx.emitStep?.(`Synthesizing Stage 01 slices (${completedMainBatches}/${batches.length} batches)…`);
+  };
+
+  if (batches.length > 0) {
+    // Batch 1 runs first alone so initial themes are established before batches 2..N run concurrently.
+    await processMainBatch(0, baseThemes, baseThemes.length > 0);
+    if (batches.length > 1 && !circuitOpen) {
+      const sharedThemes = collectThemesThrough(1);
+      const remainingIndices = Array.from({ length: batches.length - 1 }, (_, i) => i + 1);
+      await runWithConcurrency(remainingIndices, concurrency, async (batchIndex) => {
+        throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
+        if (circuitOpen) return;
+        await processMainBatch(batchIndex, sharedThemes, sharedThemes.length > 0);
+      });
     }
   }
-  return { payload: { newThemes, slices }, providerId, modelId };
+
+  throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
+
+  // Single retry round when circuit breaker is closed, at least 1 anchor succeeded in main round, and anchors are still missing.
+  if (!circuitOpen && acceptedByAnchorId.size > 0) {
+    const retryBatches: ParsedAnchorDraft[][] = [];
+    const queuedForRetry = new Set<string>();
+
+    for (const [, failedBatch] of Array.from(fullFailedBatchesByIdx.entries()).sort((a, b) => a[0] - b[0])) {
+      const rem = failedBatch.filter((a) => !acceptedByAnchorId.has(a.id) && !queuedForRetry.has(a.id));
+      for (const a of rem) queuedForRetry.add(a.id);
+      if (rem.length > 5) {
+        const mid = Math.ceil(rem.length / 2);
+        retryBatches.push(rem.slice(0, mid), rem.slice(mid));
+      } else if (rem.length > 0) {
+        retryBatches.push(rem);
+      }
+    }
+
+    const scatteredMissing: ParsedAnchorDraft[] = [];
+    for (const [, missingList] of Array.from(partialMissingByIdx.entries()).sort((a, b) => a[0] - b[0])) {
+      for (const a of missingList) {
+        if (!acceptedByAnchorId.has(a.id) && !queuedForRetry.has(a.id)) {
+          queuedForRetry.add(a.id);
+          scatteredMissing.push(a);
+        }
+      }
+    }
+    for (let i = 0; i < scatteredMissing.length; i += SLICER_BATCH_SIZE) {
+      retryBatches.push(scatteredMissing.slice(i, i + SLICER_BATCH_SIZE));
+    }
+
+    if (retryBatches.length > 0) {
+      const retryThemes = collectThemesThrough(batches.length);
+      let completedRetryBatches = 0;
+      await runWithConcurrency(retryBatches, concurrency, async (retryBatch, retryIdx) => {
+        throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
+        if (circuitOpen) return;
+        batchesRetried += 1;
+        const retryAnchorIds = new Set(retryBatch.map((a) => a.id));
+        const outcome = await executeSingleBatch(
+          retryBatch,
+          `retry-${retryIdx + 1}`,
+          String(retryBatches.length),
+          retryThemes,
+          retryThemes.length > 0,
+        );
+        completedRetryBatches += 1;
+        if (outcome.ok) {
+          providerId ??= outcome.res.providerId;
+          modelId ??= outcome.res.modelId;
+          const seenInRetry = new Set<string>();
+          for (const sl of outcome.res.data.slices ?? []) {
+            if (!retryAnchorIds.has(sl.anchorId) || seenInRetry.has(sl.anchorId)) continue;
+            seenInRetry.add(sl.anchorId);
+            if (!acceptedByAnchorId.has(sl.anchorId)) acceptedByAnchorId.set(sl.anchorId, sl);
+          }
+          if (seenInRetry.size === 0 && retryBatch.length > 0) {
+            consecutiveFailures += 1;
+            recordFailureReason(`Retry batch ${retryIdx + 1} returned 0 valid slices for its input anchors.`);
+            if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
+          } else {
+            consecutiveFailures = 0;
+            newThemesByOrder.set(batches.length + retryIdx, outcome.res.data.newThemes ?? []);
+          }
+        } else {
+          recordFailureReason(outcome.reason);
+          if (outcome.modelNotConfigured) {
+            circuitOpen = true;
+          } else {
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
+          }
+        }
+        ctx.emitStep?.(`Retrying missing Stage 01 slices (${completedRetryBatches}/${retryBatches.length} batches)…`);
+      });
+    }
+  }
+
+  throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
+
+  // Deterministic theme merge by original batch index (independent of async completion order).
+  const mergedNewThemes: LlmSliceSynthesisPayload['newThemes'] = [];
+  const seenMergedThemeSlugs = new Set<string>();
+  for (const [, themeList] of Array.from(newThemesByOrder.entries()).sort((a, b) => a[0] - b[0])) {
+    for (const th of themeList) {
+      const slug = normalizeThemeSlug(th.slug || th.label);
+      if (slug && !seenMergedThemeSlugs.has(slug)) {
+        seenMergedThemeSlugs.add(slug);
+        mergedNewThemes.push(th);
+      }
+    }
+  }
+
+  const orderedSlices = anchors
+    .map((a) => acceptedByAnchorId.get(a.id))
+    .filter((s): s is LlmSliceSynthesisPayload['slices'][number] => Boolean(s));
+
+  return {
+    payload: { newThemes: mergedNewThemes, slices: orderedSlices },
+    providerId,
+    modelId,
+    stats: {
+      batchSize: SLICER_BATCH_SIZE,
+      batchesTotal: batches.length,
+      batchesFailed,
+      batchesRetried,
+      llmSliceCount: orderedSlices.length,
+      backfilledSliceCount: 0,
+      circuitOpen,
+      failureReasons,
+    },
+  };
 }
 
 function reconcileThemesAndSlices(p: {
@@ -608,50 +866,83 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
       let synthesisPayload: LlmSliceSynthesisPayload;
       let usedProviderId: string | null = parseResult.providerId;
       let usedModelId: string | null = parseResult.modelId;
+      let synthesisStats: SynthesisRunStats = {
+        batchSize: SLICER_BATCH_SIZE,
+        batchesTotal: 0,
+        batchesFailed: 0,
+        batchesRetried: 0,
+        llmSliceCount: 0,
+        backfilledSliceCount: 0,
+        circuitOpen: false,
+        failureReasons: [],
+      };
 
       throwIfAborted(ctx.signal);
       if (synthesisSlot) {
         ctx.emitStep?.(`Synthesizing Stage 01 slices, themes, signals & epistemic boundaries (${synthesisSlot})…`);
         const batched = await runBatchedLlmSynthesis({
-          ctx, slot: synthesisSlot, isSlowCli, isPPStructureDoc, projectTitle: project.title,
+          ctx, slot: synthesisSlot, isSlowCli, fastKind: fastKind ?? null, isPPStructureDoc, projectTitle: project.title,
           sourceId, rawTitle, modality, summary: parseResult.summary, existingThemes, distinctSignals, anchors, systemInstruction: skillDoc.body,
+          batchTimeoutMs: options?.batchTimeoutMs,
         });
         synthesisPayload = batched.payload;
+        synthesisStats = batched.stats;
         usedProviderId ??= batched.providerId;
         usedModelId ??= batched.modelId;
       } else {
         ctx.emitStep?.('Synthesizing deterministic Stage 01 slices & epistemic boundaries…');
         synthesisPayload = buildDeterministicSliceSynthesis({ sourceTitle: rawTitle, modality, anchors, existingThemes, existingSignals: distinctSignals, parserId: parseResult.parserId });
+        synthesisStats.backfilledSliceCount = synthesisPayload.slices.length;
       }
       throwIfAborted(ctx.signal);
 
-      const validSlices = synthesisPayload.slices.filter((sl) => anchorMap.has(sl.anchorId));
-      if (isPPStructureDoc && validSlices.length < anchors.length) {
-        const covered = new Set(validSlices.map((s) => s.anchorId));
-        const availThemes: ThemeRow[] = [
-          ...existingThemes,
-          ...(synthesisPayload.newThemes ?? []).map((t, idx) => {
-            const slug = normalizeThemeSlug(t.slug || t.label) || `theme-${idx}`;
-            return {
-              id: `${ctx.projectId}::theme::${slug}`, projectId: ctx.projectId, slug, label: t.label, takeaway: t.takeaway, description: t.description,
-              origin: 'agent' as const, sortOrder: existingThemes.length + idx, createdAt: startedAt, updatedAt: startedAt,
-            };
-          }),
-        ];
-        const backfill = buildDeterministicSliceSynthesis({
-          sourceTitle: rawTitle, modality, anchors: anchors.filter((a) => !covered.has(a.id)), existingThemes: availThemes, existingSignals: distinctSignals, parserId: parseResult.parserId,
-        });
-        const byAnchor = new Map<string, LlmSliceSynthesisPayload['slices'][number]>();
-        for (const sl of [...validSlices, ...backfill.slices]) if (!byAnchor.has(sl.anchorId)) byAnchor.set(sl.anchorId, sl);
-        synthesisPayload = {
-          newThemes: [...(synthesisPayload.newThemes ?? []), ...(backfill.newThemes ?? [])],
-          slices: anchors.map((a) => byAnchor.get(a.id)).filter((s): s is LlmSliceSynthesisPayload['slices'][number] => Boolean(s)),
-        };
-      } else {
-        synthesisPayload = { ...synthesisPayload, slices: validSlices };
+      // Set-based anchor coverage reconciliation (strict deduplication + deterministic backfill in original anchor order).
+      const llmByAnchor = new Map<string, LlmSliceSynthesisPayload['slices'][number]>();
+      for (const sl of synthesisPayload.slices) {
+        if (anchorMap.has(sl.anchorId) && !llmByAnchor.has(sl.anchorId)) {
+          llmByAnchor.set(sl.anchorId, sl);
+        }
       }
-      if (!synthesisPayload.slices.length) {
-        synthesisPayload = buildDeterministicSliceSynthesis({ sourceTitle: rawTitle, modality, anchors, existingThemes, existingSignals: distinctSignals, parserId: parseResult.parserId });
+      if (synthesisSlot) {
+        synthesisStats.llmSliceCount = llmByAnchor.size;
+      }
+      if (isPPStructureDoc) {
+        const missingAnchors = anchors.filter((a) => !llmByAnchor.has(a.id));
+        if (missingAnchors.length > 0) {
+          const availThemes: ThemeRow[] = [
+            ...existingThemes,
+            ...(synthesisPayload.newThemes ?? []).map((t, idx) => {
+              const slug = normalizeThemeSlug(t.slug || t.label) || `theme-${idx}`;
+              return {
+                id: `${ctx.projectId}::theme::${slug}`, projectId: ctx.projectId, slug, label: t.label, takeaway: t.takeaway, description: t.description,
+                origin: 'agent' as const, sortOrder: existingThemes.length + idx, createdAt: startedAt, updatedAt: startedAt,
+              };
+            }),
+          ];
+          const backfill = buildDeterministicSliceSynthesis({
+            sourceTitle: rawTitle, modality, anchors: missingAnchors, existingThemes: availThemes, existingSignals: distinctSignals, parserId: parseResult.parserId,
+          });
+          if (synthesisSlot) synthesisStats.backfilledSliceCount = backfill.slices.length;
+          const byAnchor = new Map<string, LlmSliceSynthesisPayload['slices'][number]>(llmByAnchor);
+          for (const sl of backfill.slices) if (!byAnchor.has(sl.anchorId)) byAnchor.set(sl.anchorId, sl);
+          synthesisPayload = {
+            newThemes: [...(synthesisPayload.newThemes ?? []), ...(backfill.newThemes ?? [])],
+            slices: anchors.map((a) => byAnchor.get(a.id)).filter((s): s is LlmSliceSynthesisPayload['slices'][number] => Boolean(s)),
+          };
+        } else {
+          synthesisPayload = {
+            ...synthesisPayload,
+            slices: anchors.map((a) => llmByAnchor.get(a.id)).filter((s): s is LlmSliceSynthesisPayload['slices'][number] => Boolean(s)),
+          };
+        }
+      } else {
+        const dedupedSlices = Array.from(llmByAnchor.values());
+        if (dedupedSlices.length > 0) {
+          synthesisPayload = { ...synthesisPayload, slices: dedupedSlices };
+        } else {
+          synthesisPayload = buildDeterministicSliceSynthesis({ sourceTitle: rawTitle, modality, anchors, existingThemes, existingSignals: distinctSignals, parserId: parseResult.parserId });
+          if (synthesisSlot) synthesisStats.backfilledSliceCount = synthesisPayload.slices.length;
+        }
       }
 
       // 5. Reconcile dynamic themes and prepare slice records
@@ -906,7 +1197,9 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
           }
 
           if (committedAnchors.length) {
-            await tx.insert(schema.sourceAnchors).values(
+            await insertInChunks(
+              tx,
+              schema.sourceAnchors,
               committedAnchors.map((anc) => ({
                 id: anc.id, projectId: ctx.projectId, sourceId: finalSourceId, anchorKind: anc.anchorKind,
                 pageNo: anc.pageNo, locator: sanitizeSlicerText(anc.locator), startSec: anc.startSec, endSec: anc.endSec,
@@ -925,7 +1218,9 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
               .onConflictDoNothing({ target: [schema.projectThemes.projectId, schema.projectThemes.slug] });
           }
           if (committedSlices.length) {
-            await tx.insert(schema.dataSlices).values(
+            await insertInChunks(
+              tx,
+              schema.dataSlices,
               committedSlices.map((sl, idx) => ({
                 id: sl.id, projectId: ctx.projectId, sourceId: finalSourceId, anchorId: sl.anchorId, method: sl.method, locator: sl.locator, headline: sl.headline, summary: sl.summary,
                 fieldsJson: sl.fields, signals: sl.signals, themeIds: sl.themeSlugs, epistemicBoundary: sl.epistemicBoundary, rawQuote: sl.rawQuote, highlightSpan: sl.highlightSpan,
@@ -954,8 +1249,19 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             parserProvenance: parseResult.provenance ?? (typeof anchorProv === 'string' ? anchorProv : null),
             rawProviderId: usedProviderId, anchorCount: committedAnchors.length, sliceCount: committedSlices.length,
             createdThemeSlugs: committedCreatedThemes.map((t) => t.slug), embeddedSliceCount,
+            ...(parseResult.pdfExtractionStats ? { extraction: parseResult.pdfExtractionStats } : {}),
+            synthesis: synthesisStats,
           };
           copyParserMeta(parseResult, outputMeta, 'output');
+          const hadExtractionPartialFallback = Boolean(
+            parseResult.pdfExtractionStats
+            && (parseResult.pdfExtractionStats.locallyBackfilledPages.length > 0 || parseResult.pdfExtractionStats.failedPages.length > 0),
+          );
+          const hadSynthesisBackfill = Boolean(synthesisSlot && synthesisStats.backfilledSliceCount > 0);
+          if (hadExtractionPartialFallback || hadSynthesisBackfill) {
+            outputMeta.fallbackUsed = true;
+            outputMeta.fallbackOccurred = true;
+          }
           await recordSkillRun(tx, {
             id: `run-slicer-${crypto.randomUUID()}`, projectExists: true, projectId: ctx.projectId, skillName: 'multimodal-slicer', slot: 'multimodal_ingest', stage: 'sources',
             rawMessageId: persistedMsgId, rawProviderId: fkSafeProviderId, modelId: usedModelId, status: 'succeeded', skipFkCheck: true, startedAt, outputSummary: outputMeta,
@@ -977,6 +1283,13 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
         const stillReferenced = await isBlobReferencedAnywhere(ctx.db, committedPreviousBlobKey);
         if (!stillReferenced) await cleanupBlobBestEffort(ctx.blobStorage, ctx.projectId, committedPreviousBlobKey);
       }
+
+      const extStats = parseResult.pdfExtractionStats;
+      const pagesSummary = extStats ? `${extStats.extractedPages}/${extStats.totalPages}` : 'n/a';
+      const failedPagesSummary = extStats ? extStats.failedPages.length : 0;
+      process.stderr.write(
+        `[slicer] source=${finalSourceId} pages=${pagesSummary} failed=${failedPagesSummary} blocks=${committedAnchors.length} batches=${synthesisStats.batchesTotal} retried=${synthesisStats.batchesRetried} llm=${synthesisStats.llmSliceCount} backfilled=${synthesisStats.backfilledSliceCount}\n`,
+      );
 
       // 9. Hydrate canonical StudioState outside transaction
       const workspace = await hydrateWorkspaceState(ctx.db, ctx.projectId);
