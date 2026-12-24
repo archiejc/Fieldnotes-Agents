@@ -1210,6 +1210,66 @@ process.exit(0);
     assert.equal(syn.backfilledSliceCount, 0);
   });
 
+  it('P1-3: Skewed all-fail (batches 3 & 6 slow-failing, others fast-failing under 3-way concurrency) enforces hard call quota <= 1 + 3 + concurrency', async (t) => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    t.after(async () => dbCtx.close());
+    const blobStorage = new LocalFsBlobStorage(path.join(suiteRoot, 'p1-3-blobs'));
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const agyConcurrency = 3;
+    const hardQuota = 1 + 3 + agyConcurrency; // 7
+
+    for (const skew of [false, true]) {
+      const { project } = await createBlankProject(dbCtx.db, { title: `P1-3 All-Fail Quota skew=${skew}` });
+      const anchors = makeSyntheticAnchors('SRC-01', 228); // 23 batches
+      const seenBatches: number[] = [];
+
+      const router: ModelRouterInterface = {
+        async isSlotConfigured(slot) {
+          return slot === 'fast_extract';
+        },
+        async getSlotProviderKind(slot) {
+          return slot === 'fast_extract' ? 'antigravity_acp' : null;
+        },
+        async getOnboardingStatus() {
+          throw new Error('not needed');
+        },
+        async embedTexts() {
+          throw new ModelNotConfiguredError('embedding');
+        },
+        async generateStructured(input) {
+          const batchNum = Number(/RULE \(Batch (\d+)\//.exec(input.userPrompt)?.[1] ?? '0');
+          seenBatches.push(batchNum);
+          await pause(skew && (batchNum === 3 || batchNum === 6) ? 260 : 15);
+          throw new Error(`Simulated persistent outage on batch ${batchNum}`);
+        },
+      };
+
+      const slicer = createMultimodalSlicerSkill({ parser: makeStaticParser(anchors) });
+      const out = await slicer.run(
+        { title: `P1-3 Outage skew=${skew}`, filename: `p1-3-${skew}.pdf`, mimeType: 'application/pdf', fileBase64: Buffer.from(`%PDF-1.4\n%p1-3-${skew}`).toString('base64') },
+        { db: dbCtx.db, blobStorage, modelRouter: router, projectId: project.id },
+      );
+
+      assert.ok(
+        seenBatches.length <= hardQuota,
+        `skew=${skew}: expected <= ${hardQuota} calls, got ${seenBatches.length} (${seenBatches.join(',')})`,
+      );
+      assert.equal(out.anchorCount, 228);
+      assert.equal(out.slices.length, 228);
+      assert.equal(new Set(out.slices.map((s) => s.anchorId)).size, 228);
+      const runs = await dbCtx.db.select().from(schema.agentSkillRuns).where(eq(schema.agentSkillRuns.projectId, project.id));
+      const summary = runs[0]!.outputSummaryJson as Record<string, unknown>;
+      assert.equal(summary.fallbackUsed, true);
+      const syn = summary.synthesis as {
+        circuitOpen: boolean; batchesRetried: number; llmSliceCount: number; backfilledSliceCount: number;
+      };
+      assert.equal(syn.circuitOpen, true);
+      assert.equal(syn.batchesRetried, 0);
+      assert.equal(syn.llmSliceCount, 0);
+      assert.equal(syn.backfilledSliceCount, 228);
+    }
+  });
+
   it('T15: Static check confirms MAX_PP_ANCHORS_PER_DOCUMENT appears 0 times in source tree', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '../..');
     const scanDirs = [path.join(repoRoot, 'server'), path.join(repoRoot, 'src')];

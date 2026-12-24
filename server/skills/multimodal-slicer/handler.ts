@@ -16,7 +16,6 @@ import {
   createDefaultModalityParser, formatTimeRangeLocator, inferSourceModality, isBinaryMediaInput,
   type ModalityParseResult, type ModalityParserAdapter, type ParsedAnchorDraft,
 } from '../../parsers/modalityParser';
-import { runWithConcurrency } from '../../parsers/parserShared';
 import { redactParserSecrets } from '../../parsers/ppStructureV3Parser';
 import { resolveSkillMarkdownPath } from '../../runtimePaths';
 import { formatHHMM, maxNumericIdSuffix, persistAgentMessage, recordSkillRun } from '../shared';
@@ -352,6 +351,92 @@ function hasAdjacentFailureRun(states: ReadonlyArray<BatchSettlement>, runLength
   return false;
 }
 
+/**
+ * Concurrency pool with unsettled-failure backpressure:
+ * Pauses dispatching new batches (without skipping any) whenever there are in-flight
+ * batches AND either >= 3 failed batches exist after the latest succeeded batch OR
+ * pre-first-success dispatches have reached `preFirstSuccessDispatchCap`.
+ * Deadlock-free: wait condition requires `inFlightCount > 0 && !isCircuitOpen() && !signal?.aborted`,
+ * and every settlement `finally` + caller `abort` wakes all waiters.
+ */
+async function runWithBackpressure<T>(opts: {
+  items: ReadonlyArray<T>;
+  concurrency: number;
+  signal?: AbortSignal;
+  isCircuitOpen: () => boolean;
+  initialDispatched: number;
+  states: ReadonlyArray<BatchSettlement>;
+  preFirstSuccessDispatchCap: number;
+  worker: (item: T, localIdx: number) => Promise<void>;
+}): Promise<void> {
+  const { items, concurrency, signal, isCircuitOpen, states, preFirstSuccessDispatchCap, worker } = opts;
+  if (items.length === 0) return;
+
+  let nextLocalIdx = 0;
+  let dispatchedTotal = opts.initialDispatched;
+  let inFlightCount = 0;
+  const waiters: Array<() => void> = [];
+
+  const notifyWaiters = () => {
+    while (waiters.length > 0) {
+      const wake = waiters.shift();
+      wake?.();
+    }
+  };
+  const onAbort = () => notifyWaiters();
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  const shouldPauseDispatch = (): boolean => {
+    if (inFlightCount <= 0 || isCircuitOpen() || signal?.aborted) return false;
+    let lastOkIdx = -1;
+    for (let i = 0; i < states.length; i++) {
+      if (states[i] === 'succeeded') lastOkIdx = i;
+    }
+    if (lastOkIdx === -1 && dispatchedTotal >= preFirstSuccessDispatchCap) return true;
+    let failedAfterLastOk = 0;
+    for (let i = lastOkIdx + 1; i < states.length; i++) {
+      if (states[i] === 'failed') failedAfterLastOk += 1;
+    }
+    return failedAfterLastOk >= SLICER_CIRCUIT_BREAKER_THRESHOLD;
+  };
+
+  const waitForProgress = (): Promise<void> =>
+    new Promise<void>((resolve) => {
+      waiters.push(resolve);
+    });
+
+  const workerLoop = async () => {
+    while (true) {
+      while (shouldPauseDispatch()) {
+        await waitForProgress();
+      }
+      if (signal?.aborted) {
+        throw makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', signal);
+      }
+      if (isCircuitOpen() || nextLocalIdx >= items.length) return;
+
+      const localIdx = nextLocalIdx++;
+      dispatchedTotal += 1;
+      inFlightCount += 1;
+      try {
+        await worker(items[localIdx]!, localIdx);
+      } finally {
+        inFlightCount -= 1;
+        notifyWaiters();
+      }
+    }
+  };
+
+  try {
+    await Promise.all(
+      Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, () => workerLoop()),
+    );
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    notifyWaiters();
+  }
+}
+
 const SLICER_BATCH_SIZE = 10;
 const SLICER_CIRCUIT_BREAKER_THRESHOLD = 3;
 const MAX_SYNTHESIS_FAILURE_REASONS = 5;
@@ -555,10 +640,17 @@ async function runBatchedLlmSynthesis(p: {
     if (batches.length > 1 && !circuitOpen) {
       const sharedThemes = collectThemesThrough(1);
       const remainingIndices = Array.from({ length: batches.length - 1 }, (_, i) => i + 1);
-      await runWithConcurrency(remainingIndices, concurrency, async (batchIndex) => {
-        throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
-        if (circuitOpen) return;
-        await processMainBatch(batchIndex, sharedThemes, sharedThemes.length > 0);
+      await runWithBackpressure({
+        items: remainingIndices,
+        concurrency,
+        signal: ctx.signal,
+        isCircuitOpen: () => circuitOpen,
+        initialDispatched: 1,
+        states: mainBatchStates,
+        preFirstSuccessDispatchCap: 1 + SLICER_CIRCUIT_BREAKER_THRESHOLD + concurrency,
+        worker: async (batchIndex) => {
+          await processMainBatch(batchIndex, sharedThemes, sharedThemes.length > 0);
+        },
       });
     }
   }
@@ -598,44 +690,53 @@ async function runBatchedLlmSynthesis(p: {
       const retryThemes = collectThemesThrough(batches.length);
       const retryBatchStates: BatchSettlement[] = new Array<BatchSettlement>(retryBatches.length).fill('pending');
       let completedRetryBatches = 0;
-      await runWithConcurrency(retryBatches, concurrency, async (retryBatch, retryIdx) => {
-        throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
-        if (circuitOpen) return;
-        batchesRetried += 1;
-        const retryAnchorIds = new Set(retryBatch.map((a) => a.id));
-        const outcome = await executeSingleBatch(
-          retryBatch,
-          `retry-${retryIdx + 1}`,
-          String(retryBatches.length),
-          retryThemes,
-          retryThemes.length > 0,
-        );
-        completedRetryBatches += 1;
-        if (outcome.ok) {
-          providerId ??= outcome.res.providerId;
-          modelId ??= outcome.res.modelId;
-          const seenInRetry = new Set<string>();
-          for (const sl of outcome.res.data.slices ?? []) {
-            if (!retryAnchorIds.has(sl.anchorId) || seenInRetry.has(sl.anchorId)) continue;
-            seenInRetry.add(sl.anchorId);
-            if (!acceptedByAnchorId.has(sl.anchorId)) acceptedByAnchorId.set(sl.anchorId, sl);
-          }
-          if (seenInRetry.size === 0 && retryBatch.length > 0) {
-            retryBatchStates[retryIdx] = 'failed';
-            recordFailureReason(`Retry batch ${retryIdx + 1} returned 0 valid slices for its input anchors.`);
-            if (hasAdjacentFailureRun(retryBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) circuitOpen = true;
+      await runWithBackpressure({
+        items: retryBatches,
+        concurrency,
+        signal: ctx.signal,
+        isCircuitOpen: () => circuitOpen,
+        initialDispatched: 0,
+        states: retryBatchStates,
+        preFirstSuccessDispatchCap: SLICER_CIRCUIT_BREAKER_THRESHOLD + concurrency,
+        worker: async (retryBatch, retryIdx) => {
+          throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
+          if (circuitOpen) return;
+          batchesRetried += 1;
+          const retryAnchorIds = new Set(retryBatch.map((a) => a.id));
+          const outcome = await executeSingleBatch(
+            retryBatch,
+            `retry-${retryIdx + 1}`,
+            String(retryBatches.length),
+            retryThemes,
+            retryThemes.length > 0,
+          );
+          completedRetryBatches += 1;
+          if (outcome.ok) {
+            providerId ??= outcome.res.providerId;
+            modelId ??= outcome.res.modelId;
+            const seenInRetry = new Set<string>();
+            for (const sl of outcome.res.data.slices ?? []) {
+              if (!retryAnchorIds.has(sl.anchorId) || seenInRetry.has(sl.anchorId)) continue;
+              seenInRetry.add(sl.anchorId);
+              if (!acceptedByAnchorId.has(sl.anchorId)) acceptedByAnchorId.set(sl.anchorId, sl);
+            }
+            if (seenInRetry.size === 0 && retryBatch.length > 0) {
+              retryBatchStates[retryIdx] = 'failed';
+              recordFailureReason(`Retry batch ${retryIdx + 1} returned 0 valid slices for its input anchors.`);
+              if (hasAdjacentFailureRun(retryBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) circuitOpen = true;
+            } else {
+              retryBatchStates[retryIdx] = 'succeeded';
+              newThemesByOrder.set(batches.length + retryIdx, outcome.res.data.newThemes ?? []);
+            }
           } else {
-            retryBatchStates[retryIdx] = 'succeeded';
-            newThemesByOrder.set(batches.length + retryIdx, outcome.res.data.newThemes ?? []);
+            retryBatchStates[retryIdx] = 'failed';
+            recordFailureReason(outcome.reason);
+            if (outcome.modelNotConfigured || hasAdjacentFailureRun(retryBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) {
+              circuitOpen = true;
+            }
           }
-        } else {
-          retryBatchStates[retryIdx] = 'failed';
-          recordFailureReason(outcome.reason);
-          if (outcome.modelNotConfigured || hasAdjacentFailureRun(retryBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) {
-            circuitOpen = true;
-          }
-        }
-        ctx.emitStep?.(`Retrying missing Stage 01 slices (${completedRetryBatches}/${retryBatches.length} batches)…`);
+          ctx.emitStep?.(`Retrying missing Stage 01 slices (${completedRetryBatches}/${retryBatches.length} batches)…`);
+        },
       });
     }
   }
