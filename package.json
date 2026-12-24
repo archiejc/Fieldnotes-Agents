@@ -1,6 +1,6 @@
 {
   "name": "fieldnotes",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "license": "Apache-2.0",
   "private": false,
   "description": "Local-first multimodal qualitative research, multi-lens ontology, and grounded knowledge graph studio with MCP and desktop support.",

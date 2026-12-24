@@ -34,7 +34,7 @@ function readPackageVersion(): string {
     const parsed = JSON.parse(fsSync.readFileSync(resolvePackageAssetPath('package.json'), 'utf8')) as { version?: unknown };
     if (typeof parsed.version === 'string' && parsed.version.trim()) return parsed.version.trim();
   } catch { /* fallback */ }
-  return '0.1.7';
+  return '0.1.8';
 }
 
 export async function runFieldnotesCli(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
