@@ -337,8 +337,19 @@ function throwIfAborted(signal?: AbortSignal, message?: string): void {
   if (signal?.aborted) throw makeAbortError(message, signal);
 }
 
-function isAbortError(err: unknown, signal?: AbortSignal): boolean {
-  return Boolean(signal?.aborted) || (err instanceof Error && err.name === 'AbortError');
+type BatchSettlement = 'pending' | 'succeeded' | 'failed';
+
+function hasAdjacentFailureRun(states: ReadonlyArray<BatchSettlement>, runLength: number): boolean {
+  let run = 0;
+  for (let i = 0; i < states.length; i++) {
+    if (states[i] === 'failed') {
+      run += 1;
+      if (run >= runLength) return true;
+    } else {
+      run = 0;
+    }
+  }
+  return false;
 }
 
 const SLICER_BATCH_SIZE = 10;
@@ -366,9 +377,9 @@ async function runBatchedLlmSynthesis(p: {
   let modelId: string | null = null;
   let batchesFailed = 0;
   let batchesRetried = 0;
-  let consecutiveFailures = 0;
   let circuitOpen = false;
   let completedMainBatches = 0;
+  const mainBatchStates: BatchSettlement[] = new Array<BatchSettlement>(batches.length).fill('pending');
   const failureReasons: string[] = [];
   const acceptedByAnchorId = new Map<string, LlmSliceSynthesisPayload['slices'][number]>();
   const newThemesByOrder = new Map<number, LlmSliceSynthesisPayload['newThemes']>();
@@ -457,16 +468,15 @@ async function runBatchedLlmSynthesis(p: {
       throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
       return { ok: true, res };
     } catch (err) {
-      // CRITICAL: Check caller ctx.signal?.aborted BEFORE inspecting timedOut or err.name.
-      // A per-batch timeout aborts batchController (causing AbortError) and MUST NOT be misclassified as user cancellation.
+      // STRICT SINGLE-SOURCE CANCELLATION RULE:
+      // Only `ctx.signal?.aborted` represents caller/user cancellation.
+      // Per-batch timeout (`timedOut`) and provider-internal AbortErrors (e.g. SDK/HTTP timeout)
+      // must both be treated as single-batch failures rather than aborting the whole document.
       if (ctx.signal?.aborted) {
         throw makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal);
       }
       if (timedOut) {
         return { ok: false, modelNotConfigured: false, reason: `Stage 01 slice synthesis batch ${batchLabel} timed out after ${timeoutMs}ms` };
-      }
-      if (isAbortError(err, ctx.signal)) {
-        throw makeAbortError('Stage 01 slice synthesis cancelled by caller AbortSignal.', ctx.signal);
       }
       if (err instanceof ModelNotConfiguredError) {
         return { ok: false, modelNotConfigured: true, reason: err.message };
@@ -515,12 +525,12 @@ async function runBatchedLlmSynthesis(p: {
       }
       if (seenInBatch.size === 0 && batch.length > 0) {
         batchesFailed += 1;
-        consecutiveFailures += 1;
+        mainBatchStates[batchIndex] = 'failed';
         recordFailureReason(`Batch ${batchIndex + 1} returned 0 valid slices for its input anchors.`);
         fullFailedBatchesByIdx.set(batchIndex, batch);
-        if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
+        if (hasAdjacentFailureRun(mainBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) circuitOpen = true;
       } else {
-        consecutiveFailures = 0;
+        mainBatchStates[batchIndex] = 'succeeded';
         newThemesByOrder.set(batchIndex, outcome.res.data.newThemes ?? []);
         if (isPPStructureDoc) {
           const missing = batch.filter((a) => !seenInBatch.has(a.id));
@@ -529,13 +539,11 @@ async function runBatchedLlmSynthesis(p: {
       }
     } else {
       batchesFailed += 1;
+      mainBatchStates[batchIndex] = 'failed';
       recordFailureReason(outcome.reason);
       fullFailedBatchesByIdx.set(batchIndex, batch);
-      if (outcome.modelNotConfigured) {
+      if (outcome.modelNotConfigured || hasAdjacentFailureRun(mainBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) {
         circuitOpen = true;
-      } else {
-        consecutiveFailures += 1;
-        if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
       }
     }
     ctx.emitStep?.(`Synthesizing Stage 01 slices (${completedMainBatches}/${batches.length} batches)…`);
@@ -588,6 +596,7 @@ async function runBatchedLlmSynthesis(p: {
 
     if (retryBatches.length > 0) {
       const retryThemes = collectThemesThrough(batches.length);
+      const retryBatchStates: BatchSettlement[] = new Array<BatchSettlement>(retryBatches.length).fill('pending');
       let completedRetryBatches = 0;
       await runWithConcurrency(retryBatches, concurrency, async (retryBatch, retryIdx) => {
         throwIfAborted(ctx.signal, 'Stage 01 slice synthesis cancelled by caller AbortSignal.');
@@ -612,20 +621,18 @@ async function runBatchedLlmSynthesis(p: {
             if (!acceptedByAnchorId.has(sl.anchorId)) acceptedByAnchorId.set(sl.anchorId, sl);
           }
           if (seenInRetry.size === 0 && retryBatch.length > 0) {
-            consecutiveFailures += 1;
+            retryBatchStates[retryIdx] = 'failed';
             recordFailureReason(`Retry batch ${retryIdx + 1} returned 0 valid slices for its input anchors.`);
-            if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
+            if (hasAdjacentFailureRun(retryBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) circuitOpen = true;
           } else {
-            consecutiveFailures = 0;
+            retryBatchStates[retryIdx] = 'succeeded';
             newThemesByOrder.set(batches.length + retryIdx, outcome.res.data.newThemes ?? []);
           }
         } else {
+          retryBatchStates[retryIdx] = 'failed';
           recordFailureReason(outcome.reason);
-          if (outcome.modelNotConfigured) {
+          if (outcome.modelNotConfigured || hasAdjacentFailureRun(retryBatchStates, SLICER_CIRCUIT_BREAKER_THRESHOLD)) {
             circuitOpen = true;
-          } else {
-            consecutiveFailures += 1;
-            if (consecutiveFailures >= SLICER_CIRCUIT_BREAKER_THRESHOLD) circuitOpen = true;
           }
         }
         ctx.emitStep?.(`Retrying missing Stage 01 slices (${completedRetryBatches}/${retryBatches.length} batches)…`);
@@ -976,7 +983,7 @@ export function createMultimodalSlicerSkill(options?: CreateMultimodalSlicerOpti
             return norm;
           });
         } catch (embErr) {
-          if (isAbortError(embErr, ctx.signal)) {
+          if (ctx.signal?.aborted) {
             throw makeAbortError('Embedding computation cancelled by caller AbortSignal.', ctx.signal);
           }
           sliceEmbeddings = preparedSlices.map(() => null);

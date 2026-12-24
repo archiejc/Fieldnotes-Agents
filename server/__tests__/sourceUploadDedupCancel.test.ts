@@ -602,7 +602,8 @@ describe('source upload dedup, cancellation, and lifecycle routes', () => {
     );
     assert.notEqual(second.source.id, first.source.id);
 
-    // Replace failure (失败保旧): failing during synthesis leaves original source, anchors, and slices 100% intact.
+    // Replace failure (失败保旧): failing/cancelling during synthesis leaves original source, anchors, and slices 100% intact.
+    const replaceAbort = new AbortController();
     const failingRouter = makeMockRouter({
       async isSlotConfigured(slot) {
         return slot === 'fast_extract';
@@ -610,6 +611,7 @@ describe('source upload dedup, cancellation, and lifecycle routes', () => {
       async generateStructured() {
         const err = new Error('transient boom');
         err.name = 'AbortError';
+        replaceAbort.abort(err);
         throw err;
       },
     });
@@ -625,7 +627,7 @@ describe('source upload dedup, cancellation, and lifecycle routes', () => {
             duplicatePolicy: 'replace',
             persistMessage: false,
           },
-          { db, blobStorage, modelRouter: failingRouter, projectId },
+          { db, blobStorage, modelRouter: failingRouter, projectId, signal: replaceAbort.signal },
         ),
       (err: unknown) => err instanceof Error && err.name === 'AbortError',
     );

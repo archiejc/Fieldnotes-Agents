@@ -1041,6 +1041,175 @@ process.exit(0);
     );
   });
 
+  it('P1-1: Provider-internal AbortError before batch timer is treated as single-batch failure (5+5 retry -> 228 LLM slices, 0 backfill) while real ctx.signal.abort() still writes 0 rows', async (t) => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    t.after(async () => dbCtx.close());
+    const blobStorage = new LocalFsBlobStorage(path.join(suiteRoot, 'p1-1-blobs'));
+    const { project } = await createBlankProject(dbCtx.db, { title: 'P1-1 Provider AbortError Project' });
+
+    const anchors = makeSyntheticAnchors('SRC-01', 228);
+    const callerController = new AbortController();
+    const retryBatchSizes: number[] = [];
+    let batch2SawProviderAbort = false;
+
+    const router: ModelRouterInterface = {
+      async isSlotConfigured(slot) {
+        return slot === 'fast_extract';
+      },
+      async getSlotProviderKind(slot) {
+        return slot === 'fast_extract' ? 'gemini_api' : null;
+      },
+      async getOnboardingStatus() {
+        throw new Error('not needed');
+      },
+      async embedTexts() {
+        throw new ModelNotConfiguredError('embedding');
+      },
+      async generateStructured<T>(input: StructuredGenerateInput<T>) {
+        const label = /RULE \(Batch ([^/]+)/.exec(input.userPrompt)?.[1] ?? '';
+        const ids = extractAnchorIdsFromPrompt(input.userPrompt);
+        if (label === '2') {
+          assert.equal(input.signal?.aborted, false, 'Outer batch timer must not have fired yet');
+          assert.equal(callerController.signal.aborted, false, 'Caller signal must not be aborted');
+          batch2SawProviderAbort = true;
+          throw new DOMException('Gemini request timed out', 'AbortError');
+        }
+        if (label.startsWith('retry-')) {
+          retryBatchSizes.push(ids.length);
+        }
+        return {
+          providerId: 'gemini-p',
+          modelId: 'gemini-2.5-pro',
+          data: input.outputSchema.parse({
+            newThemes: label === '1' ? [{ slug: 'urban-lighting', label: 'Urban Lighting', takeaway: 'Lighting', description: 'Lighting' }] : [],
+            slices: ids.map((id) => makeSliceForAnchor(id)),
+          }),
+        };
+      },
+    };
+
+    const slicer = createMultimodalSlicerSkill({ parser: makeStaticParser(anchors) });
+    const out = await slicer.run(
+      { title: 'P1-1 Provider Timeout Paper', filename: 'p1-1.pdf', mimeType: 'application/pdf', fileBase64: Buffer.from('%PDF-1.4\n%p1-1').toString('base64') },
+      { db: dbCtx.db, blobStorage, modelRouter: router, projectId: project.id, signal: callerController.signal },
+    );
+
+    assert.equal(batch2SawProviderAbort, true);
+    assert.equal(callerController.signal.aborted, false);
+    assert.deepEqual(retryBatchSizes, [5, 5], 'Failed 10-anchor batch 2 must retry as 5+5');
+    assert.equal(out.anchorCount, 228);
+    assert.equal(out.slices.length, 228);
+    assert.equal(new Set(out.slices.map((s) => s.anchorId)).size, 228);
+    const runs = await dbCtx.db.select().from(schema.agentSkillRuns).where(eq(schema.agentSkillRuns.projectId, project.id));
+    const syn = (runs[0]!.outputSummaryJson as Record<string, unknown>).synthesis as {
+      batchesTotal: number; batchesFailed: number; batchesRetried: number; llmSliceCount: number; backfilledSliceCount: number; circuitOpen: boolean;
+    };
+    assert.equal(syn.batchesTotal, 23);
+    assert.equal(syn.batchesFailed, 1);
+    assert.equal(syn.batchesRetried, 2);
+    assert.equal(syn.llmSliceCount, 228);
+    assert.equal(syn.backfilledSliceCount, 0);
+    assert.equal(syn.circuitOpen, false);
+
+    // Contrast: genuine caller cancellation via ctx.signal.abort() still aborts with 0 DB writes
+    const { project: cancelProject } = await createBlankProject(dbCtx.db, { title: 'P1-1 Real Cancel Project' });
+    const realCancelController = new AbortController();
+    const cancelRouter: ModelRouterInterface = {
+      ...router,
+      async generateStructured<T>(input: StructuredGenerateInput<T>) {
+        const label = /RULE \(Batch ([^/]+)/.exec(input.userPrompt)?.[1] ?? '';
+        if (label === '2') {
+          realCancelController.abort();
+          throw new DOMException('Cancelled by caller', 'AbortError');
+        }
+        const ids = extractAnchorIdsFromPrompt(input.userPrompt);
+        return {
+          providerId: 'gemini-p',
+          modelId: 'gemini-2.5-pro',
+          data: input.outputSchema.parse({ newThemes: [], slices: ids.map((id) => makeSliceForAnchor(id)) }),
+        };
+      },
+    };
+    await assert.rejects(
+      () =>
+        slicer.run(
+          { title: 'P1-1 Real Cancel Paper', filename: 'p1-1-cancel.pdf', mimeType: 'application/pdf', fileBase64: Buffer.from('%PDF-1.4\n%p1-1c').toString('base64') },
+          { db: dbCtx.db, blobStorage, modelRouter: cancelRouter, projectId: cancelProject.id, signal: realCancelController.signal },
+        ),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError',
+    );
+    const cancelSlices = await dbCtx.db.select().from(schema.dataSlices).where(eq(schema.dataSlices.projectId, cancelProject.id));
+    const cancelAnchors = await dbCtx.db.select().from(schema.sourceAnchors).where(eq(schema.sourceAnchors.projectId, cancelProject.id));
+    assert.equal(cancelSlices.length, 0);
+    assert.equal(cancelAnchors.length, 0);
+  });
+
+  it('P1-2: Out-of-order concurrent failures on non-adjacent batches 2, 4, 6 (with 3, 5 slow-succeeding) do NOT falsely open circuit breaker', async (t) => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    t.after(async () => dbCtx.close());
+    const blobStorage = new LocalFsBlobStorage(path.join(suiteRoot, 'p1-2-blobs'));
+    const { project } = await createBlankProject(dbCtx.db, { title: 'P1-2 Skewed Concurrency Project' });
+
+    const anchors = makeSyntheticAnchors('SRC-01', 228);
+    const completedOrder: string[] = [];
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    const router: ModelRouterInterface = {
+      async isSlotConfigured(slot) {
+        return slot === 'fast_extract';
+      },
+      async getSlotProviderKind(slot) {
+        return slot === 'fast_extract' ? 'antigravity_acp' : null;
+      },
+      async getOnboardingStatus() {
+        throw new Error('not needed');
+      },
+      async embedTexts() {
+        throw new ModelNotConfiguredError('embedding');
+      },
+      async generateStructured<T>(input: StructuredGenerateInput<T>) {
+        const label = /RULE \(Batch ([^/]+)/.exec(input.userPrompt)?.[1] ?? '';
+        const batchNum = Number(label);
+        const isMain = Number.isInteger(batchNum) && batchNum >= 1;
+        const failThis = isMain && [2, 4, 6].includes(batchNum);
+        await pause(isMain && [3, 5].includes(batchNum) ? 120 : 10);
+        completedOrder.push(`${label}${failThis ? 'F' : 'S'}`);
+        if (failThis) throw new Error(`Temporary transient failure on batch ${label}`);
+        const ids = extractAnchorIdsFromPrompt(input.userPrompt);
+        return {
+          providerId: 'agy-p',
+          modelId: 'agy-m',
+          data: input.outputSchema.parse({
+            newThemes: batchNum === 1 ? [{ slug: 'urban-lighting', label: 'Urban Lighting', takeaway: 'Lighting', description: 'Lighting' }] : [],
+            slices: ids.map((id) => makeSliceForAnchor(id)),
+          }),
+        };
+      },
+    };
+
+    const slicer = createMultimodalSlicerSkill({ parser: makeStaticParser(anchors) });
+    const out = await slicer.run(
+      { title: 'P1-2 Skewed Paper', filename: 'p1-2.pdf', mimeType: 'application/pdf', fileBase64: Buffer.from('%PDF-1.4\n%p1-2').toString('base64') },
+      { db: dbCtx.db, blobStorage, modelRouter: router, projectId: project.id },
+    );
+
+    // Confirm completion order really experienced 2F, 4F, 6F before 3S/5S
+    assert.ok(completedOrder.indexOf('6F') < completedOrder.indexOf('3S'), `Expected out-of-order completion (6F before 3S), got: ${completedOrder.slice(0, 8).join(', ')}`);
+    assert.equal(out.anchorCount, 228);
+    assert.equal(out.slices.length, 228);
+    assert.equal(new Set(out.slices.map((s) => s.anchorId)).size, 228);
+    const runs = await dbCtx.db.select().from(schema.agentSkillRuns).where(eq(schema.agentSkillRuns.projectId, project.id));
+    const syn = (runs[0]!.outputSummaryJson as Record<string, unknown>).synthesis as {
+      batchesTotal: number; batchesFailed: number; batchesRetried: number; llmSliceCount: number; backfilledSliceCount: number; circuitOpen: boolean;
+    };
+    assert.equal(syn.circuitOpen, false, 'Non-adjacent failures (batches 2, 4, 6) must NOT open circuit breaker');
+    assert.equal(syn.batchesTotal, 23);
+    assert.equal(syn.batchesFailed, 3);
+    assert.equal(syn.batchesRetried, 6);
+    assert.equal(syn.llmSliceCount, 228);
+    assert.equal(syn.backfilledSliceCount, 0);
+  });
+
   it('T15: Static check confirms MAX_PP_ANCHORS_PER_DOCUMENT appears 0 times in source tree', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '../..');
     const scanDirs = [path.join(repoRoot, 'server'), path.join(repoRoot, 'src')];
