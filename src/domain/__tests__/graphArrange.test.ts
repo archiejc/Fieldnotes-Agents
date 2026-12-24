@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import type { PatchGraphLayoutRequest } from '../apiTypes';
 import { createInitialStudioState, type CanonicalGraphNode, type CanonicalNodeMeta, type DerivedGraphEdge } from '../workspace';
 import { mergeWorkspacePreservingUi } from '../../App';
+import { GraphLayoutSyncQueue } from '../graphLayoutSync';
 import {
   applyLocalGraphLayoutOverlay,
   arrangeByCategory,
@@ -405,5 +407,165 @@ describe('graphArrange.ts — Deterministic 2-ring nudge, arrange modes, increme
     assert.equal(mergedLin.userLayoutX, 812.5, 'Dragged node X must not flash back during in-flight save');
     assert.equal(mergedLin.userLayoutY, 344.5, 'Dragged node Y must not flash back during in-flight save');
     assert.equal(mergedLin.layoutPinned, true, 'Pinned flag must not flash back during in-flight save');
+  });
+
+  it('10. [P0-1] GraphLayoutSyncQueue preserves layoutPinned when pin -> drag happens within debounce window', async () => {
+    const sent: PatchGraphLayoutRequest[] = [];
+    const queue = new GraphLayoutSyncQueue({
+      debounceMs: 40,
+      sendPatch: async (_pid, req) => {
+        sent.push(req);
+      },
+    });
+
+    // Pin node-A first
+    queue.enqueue('proj-1', {
+      entries: [{ nodeId: 'node-A', userLayoutX: 100, userLayoutY: 100, layoutPinned: true }],
+    });
+    // 10ms later (inside 40ms debounce window), drag node-A without layoutPinned field
+    await new Promise((r) => setTimeout(r, 10));
+    queue.enqueue('proj-1', {
+      entries: [{ nodeId: 'node-A', userLayoutX: 245.5, userLayoutY: 180.2 }],
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(sent.length, 1, 'Pin and drag within debounce window should merge into 1 PATCH');
+    const entryA = sent[0]!.nodes!.find((n) => n.nodeId === 'node-A')!;
+    assert.equal(entryA.userLayoutX, 245.5);
+    assert.equal(entryA.userLayoutY, 180.2);
+    assert.equal(entryA.layoutPinned, true, 'layoutPinned MUST be preserved after subsequent coord-only drag');
+    queue.clearTimers();
+  });
+
+  it('11. [P0-2] GraphLayoutSyncQueue serializes single-flight PATCHes so a slow first write can NEVER overwrite a newer drag', async () => {
+    const serverState = new Map<string, { x: number; y: number }>();
+    const dispatchLog: Array<{ seq: number; x: number; y: number }> = [];
+    let callCount = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const queue = new GraphLayoutSyncQueue({
+      debounceMs: 10,
+      sendPatch: async (_pid, req) => {
+        const myCall = ++callCount;
+        const n = req.nodes![0]!;
+        dispatchLog.push({ seq: myCall, x: n.userLayoutX!, y: n.userLayoutY! });
+        if (myCall === 1) {
+          // Simulate slow network delay on PATCH #1
+          await firstGate;
+        }
+        serverState.set(n.nodeId, { x: n.userLayoutX!, y: n.userLayoutY! });
+      },
+    });
+
+    // Drag #1 (immediate flush starts in-flight request #1)
+    queue.enqueue('proj-1', {
+      entries: [{ nodeId: 'node-X', userLayoutX: 660.4, userLayoutY: 528.8 }],
+      immediate: true,
+    });
+    // Wait a tick so call #1 is in flight
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(dispatchLog.length, 1);
+
+    // Drag #2 while call #1 is still in flight
+    queue.enqueue('proj-1', {
+      entries: [{ nodeId: 'node-X', userLayoutX: 519.2, userLayoutY: 498.0 }],
+      immediate: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    // Must STILL only have 1 request in flight (strict single-flight!)
+    assert.equal(dispatchLog.length, 1, 'Second PATCH must wait for first in-flight PATCH to settle');
+
+    // Release PATCH #1 -> queue must automatically drain PATCH #2 strictly afterwards
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(dispatchLog.length, 2, 'Second PATCH should drain immediately after first completes');
+    assert.deepEqual(serverState.get('node-X'), { x: 519.2, y: 498.0 }, 'Server MUST end with newer drag #2 coords');
+    queue.clearTimers();
+  });
+
+  it('12. [P0-3] GraphLayoutSyncQueue retains all 6 failed nodes after HTTP 503 and bundles them when another node B is moved', async () => {
+    const serverState = new Map<string, { x: number; y: number }>();
+    const errorHistory: boolean[] = [];
+    let attempt = 0;
+
+    const queue = new GraphLayoutSyncQueue({
+      debounceMs: 15,
+      sendPatch: async (_pid, req) => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error('HTTP 503 Service Unavailable');
+        }
+        for (const n of req.nodes ?? []) {
+          serverState.set(n.nodeId, { x: n.userLayoutX!, y: n.userLayoutY! });
+        }
+      },
+      onErrorStateChange: (_pid, hasErr) => {
+        errorHistory.push(hasErr);
+      },
+    });
+
+    // Batch A: 6 nodes fail with 503
+    const batchA = Array.from({ length: 6 }, (_, i) => ({
+      nodeId: `A-${i}`,
+      userLayoutX: 100 + i * 20,
+      userLayoutY: 200 + i * 10,
+    }));
+    queue.enqueue('proj-1', { entries: batchA, immediate: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(queue.hasFailed('proj-1'), true);
+    assert.equal(queue.getDirtySnapshot('proj-1').dirtyNodeIds.length, 6, 'All 6 failed nodes must remain dirty');
+    assert.equal(serverState.size, 0);
+
+    // User moves another node B -> next PATCH must bundle ALL 6 unconfirmed A nodes + B!
+    queue.enqueue('proj-1', {
+      entries: [{ nodeId: 'B-0', userLayoutX: 777, userLayoutY: 333 }],
+      immediate: true,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(queue.hasFailed('proj-1'), false, 'Error state clears only once all dirty nodes are confirmed');
+    assert.equal(queue.getDirtySnapshot('proj-1').dirtyNodeIds.length, 0);
+    assert.equal(serverState.size, 7, 'All 6 previously failed nodes + node B must be persisted on server');
+    assert.deepEqual(serverState.get('A-0'), { x: 100, y: 200 });
+    assert.deepEqual(serverState.get('A-5'), { x: 200, y: 250 });
+    assert.deepEqual(serverState.get('B-0'), { x: 777, y: 333 });
+    assert.deepEqual(errorHistory, [true, false]);
+    queue.clearTimers();
+  });
+
+  it('13. [P1-1] 2-ring nudge treats stationary Ring-3+ nodes as rigid obstacles so Ring-2 never overlaps Ring-3 on drop', () => {
+    // Reproduces crowded category-column layout where Ring 1 pushes Ring 2 toward stationary Ring 3
+    const nodes = [
+      makeNode('n-drag', '新街口路口照明设备', 'ET-A', '设施'),
+      makeNode('n-r1', '幕府山夜巡工单', 'ET-B', '工单'),
+      makeNode('n-r2', '清凉山夜巡工单', 'ET-B', '工单'),
+      makeNode('n-r3', '秦淮河夜巡工单', 'ET-B', '工单'),
+    ];
+    const boxes = buildNodeBoxes(nodes);
+    const snapshot = new Map<string, NodeCoord>([
+      ['n-drag', { x: 120, y: 120 }],
+      ['n-r1', { x: 360, y: 200 }],
+      ['n-r2', { x: 360, y: 274 }],
+      ['n-r3', { x: 360, y: 348 }],
+    ]);
+
+    // Drop n-drag slightly above n-r1 so n-r1 pushes down into n-r2, which would collide with stationary n-r3 if unchecked
+    const dropped = resolveDropCoords({
+      draggedId: 'n-drag',
+      targetX: 360,
+      targetY: 185,
+      snapshotCoords: snapshot,
+      boxes,
+      pinnedIds: new Set(),
+    });
+
+    // Ring 3 node MUST remain at strictly 0 displacement
+    assert.deepEqual(dropped.coords.get('n-r3'), { x: 360, y: 348 }, 'Stationary Ring-3 node must have strictly 0 displacement');
+
+    // NO pair of nodes (especially Ring-2 vs stationary Ring-3) may overlap after drop!
+    assertZeroOverlaps(nodes, dropped.coords);
   });
 });

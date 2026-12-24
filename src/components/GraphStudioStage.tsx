@@ -805,10 +805,11 @@ export function GraphStudioStage({
         });
 
     if (arranged.movedCount === 0 && fullResolution.hasUserLayout) {
+      const keepUndo = Boolean(undoSnapshot);
       showLayoutToast(
         isEn ? 'Already arranged; no positions changed.' : '已是当前整理排布，位置未变动。',
-        false,
-        3500,
+        keepUndo,
+        keepUndo ? 8000 : 3500,
       );
       return;
     }
@@ -966,6 +967,12 @@ export function GraphStudioStage({
       hitbox.setAttribute('x', String(Math.round(rx - box.halfW)));
       hitbox.setAttribute('y', String(Math.round(ry - box.topH)));
     }
+    const knockout = g.querySelector('[data-part="knockout"]');
+    if (knockout) {
+      const kr = Number(knockout.getAttribute('data-kr')) || (radius + 3.5);
+      knockout.setAttribute('x', String(rx - kr));
+      knockout.setAttribute('y', String(ry - kr));
+    }
     const halo = g.querySelector('[data-part="halo"]');
     if (halo) {
       halo.setAttribute('cx', String(rx));
@@ -1014,6 +1021,10 @@ export function GraphStudioStage({
       line.setAttribute('x2', x2);
       line.setAttribute('y2', y2);
     });
+    const bridge = eg.querySelector('[data-part="edge-bridge"]');
+    if (bridge) {
+      bridge.setAttribute('d', `M ${x1} ${y1} L ${x2} ${y2}`);
+    }
     const edgeLabel = eg.querySelector('[data-part="edge-label"]');
     if (edgeLabel) {
       edgeLabel.setAttribute('transform', `translate(${((Number(x1) + Number(x2)) / 2).toFixed(1)}, ${((Number(y1) + Number(y2)) / 2).toFixed(1)})`);
@@ -1761,12 +1772,18 @@ export function GraphStudioStage({
               }}
               className={`w-full h-full block ${draggingNodeId ? 'cursor-grabbing' : 'cursor-grab active:cursor-grabbing'}`}>
               <defs>
-                {getArrowMarker('kg-arrow-muted', isDark ? '#7D8188' : '#737982')}
+                {getArrowMarker('kg-arrow-muted', isDark ? '#808080' : '#767676')}
                 {getArrowMarker('kg-arrow-selected', isDark ? '#1072C3' : '#1258DC')}
                 {getArrowMarker('kg-arrow-tension', isDark ? '#FBBF24' : '#B45309')}
               </defs>
               <g>
-                {visibleEdges.map((edge) => {
+                {[...visibleEdges]
+                  .sort((a, b) => {
+                    const aTop = effectiveSelectedId === a.id || selectedNode?.id === a.fromNodeId || selectedNode?.id === a.toNodeId || hoveredNodeId === a.fromNodeId || hoveredNodeId === a.toNodeId ? 1 : 0;
+                    const bTop = effectiveSelectedId === b.id || selectedNode?.id === b.fromNodeId || selectedNode?.id === b.toNodeId || hoveredNodeId === b.fromNodeId || hoveredNodeId === b.toNodeId ? 1 : 0;
+                    return aTop - bTop;
+                  })
+                  .map((edge) => {
                   const p1 = coords.get(edge.fromNodeId);
                   const p2 = coords.get(edge.toNodeId);
                   if (!p1 || !p2) return null;
@@ -1813,8 +1830,18 @@ export function GraphStudioStage({
                       }}
                       style={{ opacity }} className="cursor-pointer focus:outline-none">
                       <line x1={x1.toFixed(1)} y1={y1.toFixed(1)} x2={x2.toFixed(1)} y2={y2.toFixed(1)} stroke="transparent" strokeWidth={16} />
+                      {(isSel || touches) && !isT && (
+                        <path
+                          data-part="edge-bridge"
+                          d={`M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`}
+                          stroke={isDark ? '#0F1115' : '#FFFFFF'}
+                          strokeWidth={isSel ? 5.5 : 4.5}
+                          strokeLinecap="round"
+                          fill="none"
+                        />
+                      )}
                       <line x1={x1.toFixed(1)} y1={y1.toFixed(1)} x2={x2.toFixed(1)} y2={y2.toFixed(1)} strokeWidth={isSel ? 2.5 : isT ? 2 : 1.35} strokeDasharray={isT ? '5 4' : undefined}
-                        className={isT ? 'stroke-[#B45309] dark:stroke-[#FBBF24]' : isSel || touches ? 'stroke-[var(--accent)]' : 'stroke-[#737982] dark:stroke-[#7D8188]'}
+                        className={isT ? 'stroke-[#B45309] dark:stroke-[#FBBF24]' : isSel || touches ? 'stroke-[var(--accent)]' : 'stroke-[#767676] dark:stroke-[#808080]'}
                         markerEnd={isT ? 'url(#kg-arrow-tension)' : isSel || touches ? 'url(#kg-arrow-selected)' : 'url(#kg-arrow-muted)'} />
                       {showLabel && (
                         <g data-part="edge-label" transform={`translate(${((x1 + x2) / 2).toFixed(1)}, ${((y1 + y2) / 2).toFixed(1)})`}>
@@ -1886,6 +1913,22 @@ export function GraphStudioStage({
                         height={box.height}
                         fill="transparent"
                       />
+                      {(() => {
+                        const kr = (isSel || isRoot || isHov || isDraggingThis) ? metric.radius + 7.5 : metric.radius + 3.5;
+                        return (
+                          <rect
+                            data-part="knockout"
+                            data-kr={kr}
+                            x={rx - kr}
+                            y={ry - kr}
+                            width={kr * 2}
+                            height={kr * 2}
+                            rx={kr}
+                            fill={isDark ? '#0F1115' : '#FFFFFF'}
+                            pointerEvents="none"
+                          />
+                        );
+                      })()}
                       {(isSel || isRoot || isHov || isDraggingThis) && (
                         <circle data-part="halo" cx={rx} cy={ry} r={metric.radius + 5} fill="none" stroke={isRoot ? (isDark ? '#F59E0B' : '#C27803') : isDark ? '#1072C3' : '#1258DC'}
                           strokeWidth={2} strokeDasharray={isRoot ? '3 2' : undefined} />
@@ -1921,7 +1964,7 @@ export function GraphStudioStage({
                           className="cursor-pointer focus:outline-none">
                           <title>{pinLabel}</title>
                           <rect
-                            x={-9} y={-9} width={18} height={18} rx={4}
+                            x={-9} y={-9} width={18} height={18} rx={6}
                             fill={isPinned ? (isDark ? '#14233C' : '#EAF2FE') : (isDark ? '#1A1D22' : '#FFFFFF')}
                             stroke={isPinned ? (isDark ? '#1C3E73' : '#BFDBFE') : (isDark ? '#33373D' : '#CFD6E2')}
                             strokeWidth={1}
@@ -2023,7 +2066,7 @@ export function GraphStudioStage({
               )}
               {!layoutSaveError && (
                 <button type="button" aria-label={isEn ? 'Dismiss notice' : '关闭提示'} onClick={() => setLayoutToast(null)}
-                  className="h-5 w-5 rounded-[4px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] cursor-pointer shrink-0">
+                  className="h-5 w-5 rounded-[6px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:bg-[var(--subtle)] cursor-pointer shrink-0">
                   <X className="w-3 h-3" aria-hidden="true" />
                 </button>
               )}

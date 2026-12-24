@@ -12,11 +12,12 @@ import {
   type OntologyLensId, type PageUpdateNotice, type SliceFocusThemeId,
   type SourceModality, type StageId,
 } from './domain/data';
-import type { DuplicateSourceInfo, GraphNodeLayoutEntry, ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, PatchGraphLayoutRequest, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem, WorkspaceDirScanImportResponse } from './domain/apiTypes';
+import type { DuplicateSourceInfo, ImportProjectRequest, MissingBlobSourceInfo, ModelOnboardingStatus, PatchGraphLayoutRequest, ProjectSummary, SidekickExplicitAction, TaskModelSlot, TrashedSourceItem, WorkspaceDirScanImportResponse } from './domain/apiTypes';
 import {
   applyLocalGraphLayoutOverlay, createEmptyGraphLayoutOverlay,
   type GraphLayoutChangePayload, type LocalGraphLayoutOverlay,
 } from './domain/graphArrange';
+import { GraphLayoutSyncQueue } from './domain/graphLayoutSync';
 import {
   addCustomNoteSource, addPresetSource, applyCurateFilters, applyOntologyLens,
   applySliceFocusCluster, approveAllHighStakesLeads, approveGraphLead,
@@ -438,16 +439,43 @@ export default function App() {
   const lensReqSeqRef = useRef(0);
   const restoredKnownSourceIdsRef = useRef<Set<string>>(new Set());
   const graphLayoutOverlayRef = useRef<LocalGraphLayoutOverlay>(createEmptyGraphLayoutOverlay());
-  const graphLayoutQueueRef = useRef<{
-    projectId: string;
-    resetAll: boolean;
-    onlyIfUnset: boolean;
-    nodes: Map<string, GraphNodeLayoutEntry>;
-  } | null>(null);
-  const graphLayoutTimerRef = useRef<number | null>(null);
-  const graphLayoutInFlightRef = useRef(0);
-  const failedGraphLayoutRef = useRef<{ projectId: string; req: PatchGraphLayoutRequest } | null>(null);
+  const backendConnectedRef = useLatestRef<boolean | null>(backendConnected);
+  const localeRef = useLatestRef<AppLocale>(locale);
   const [graphLayoutSaveError, setGraphLayoutSaveError] = useState<string | null>(null);
+  const graphLayoutSyncRef = useRef<GraphLayoutSyncQueue | null>(null);
+  if (graphLayoutSyncRef.current === null) {
+    graphLayoutSyncRef.current = new GraphLayoutSyncQueue({
+      debounceMs: 400,
+      sendPatch: async (targetProjectId: string, req: PatchGraphLayoutRequest, opts?: { keepalive?: boolean }) => {
+        if (!backendConnectedRef.current) return;
+        if (opts?.keepalive && typeof fetch === 'function') {
+          try {
+            void fetch(`/api/projects/${encodeURIComponent(targetProjectId)}/graph/layout`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(req),
+              keepalive: true,
+            }).catch(() => {});
+          } catch { /* ignore unload errors */ }
+          return;
+        }
+        await patchGraphLayout(targetProjectId, req);
+      },
+      onErrorStateChange: (targetProjectId, hasError) => {
+        if (activeProjectIdRef.current !== targetProjectId) return;
+        setGraphLayoutSaveError(
+          hasError
+            ? (localeRef.current === 'en' ? 'Positions not saved yet' : '位置还没有保存')
+            : null,
+        );
+      },
+      onIdleStateChange: (targetProjectId, hasPendingOrInFlight) => {
+        if (graphLayoutOverlayRef.current.projectId === targetProjectId) {
+          graphLayoutOverlayRef.current.hasPendingSave = hasPendingOrInFlight;
+        }
+      },
+    });
+  }
   const stageRef = useLatestRef<StageId>(state.stage);
   const showCoverRef = useLatestRef(showCover);
   const addSourceModalOpenRef = useLatestRef(state.addSourceModalOpen);
@@ -493,79 +521,18 @@ export default function App() {
     setBuildGraphNotice(null);
   };
 
-  const buildPendingGraphLayoutRequest = (): { projectId: string; req: PatchGraphLayoutRequest } | null => {
-    const q = graphLayoutQueueRef.current;
-    if (!q) return null;
-    if (q.resetAll) {
-      return { projectId: q.projectId, req: { resetAll: true } };
-    }
-    const nodes = Array.from(q.nodes.values());
-    if (nodes.length === 0) return null;
-    return {
-      projectId: q.projectId,
-      req: {
-        nodes,
-        ...(q.onlyIfUnset ? { onlyIfUnset: true } : {}),
-      },
-    };
-  };
-
-  const dispatchGraphLayoutSave = (targetProjectId: string, req: PatchGraphLayoutRequest, keepalive = false) => {
-    if (!backendConnected) return;
-    if (keepalive && typeof fetch === 'function') {
-      try {
-        void fetch(`/api/projects/${encodeURIComponent(targetProjectId)}/graph/layout`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(req),
-          keepalive: true,
-        }).catch(() => {});
-      } catch { /* ignore unload errors */ }
-      return;
-    }
-    graphLayoutInFlightRef.current += 1;
-    void patchGraphLayout(targetProjectId, req)
-      .then(() => {
-        if (failedGraphLayoutRef.current?.projectId === targetProjectId) {
-          failedGraphLayoutRef.current = null;
-          setGraphLayoutSaveError(null);
-        }
-      })
-      .catch(() => {
-        failedGraphLayoutRef.current = { projectId: targetProjectId, req };
-        if (activeProjectIdRef.current === targetProjectId) {
-          setGraphLayoutSaveError(L('Positions not saved yet', '位置还没有保存'));
-        }
-      })
-      .finally(() => {
-        graphLayoutInFlightRef.current = Math.max(0, graphLayoutInFlightRef.current - 1);
-        if (
-          graphLayoutInFlightRef.current === 0 &&
-          !graphLayoutQueueRef.current &&
-          graphLayoutOverlayRef.current.projectId === targetProjectId
-        ) {
-          graphLayoutOverlayRef.current.hasPendingSave = false;
-        }
-      });
-  };
-
   const flushGraphLayoutSave = (keepalive = false) => {
-    if (graphLayoutTimerRef.current !== null && typeof window !== 'undefined') {
-      window.clearTimeout(graphLayoutTimerRef.current);
-      graphLayoutTimerRef.current = null;
-    }
-    const pending = buildPendingGraphLayoutRequest();
-    graphLayoutQueueRef.current = null;
-    if (!pending) return;
-    dispatchGraphLayoutSave(pending.projectId, pending.req, keepalive);
+    const sync = graphLayoutSyncRef.current;
+    if (!sync || !backendConnectedRef.current) return;
+    void sync.flushAll({ keepalive });
   };
 
   const resetGraphLayoutTracking = (nextProjectId: string | null) => {
     flushGraphLayoutSave(false);
     graphLayoutOverlayRef.current = createEmptyGraphLayoutOverlay();
     graphLayoutOverlayRef.current.projectId = nextProjectId;
-    failedGraphLayoutRef.current = null;
-    setGraphLayoutSaveError(null);
+    const nextHasError = Boolean(nextProjectId && graphLayoutSyncRef.current?.hasFailed(nextProjectId));
+    setGraphLayoutSaveError(nextHasError ? L('Positions not saved yet', '位置还没有保存') : null);
   };
 
   const handleCommitGraphLayout = (payload: GraphLayoutChangePayload) => {
@@ -583,10 +550,13 @@ export default function App() {
       overlay.nodes.clear();
     } else {
       for (const entry of payload.entries) {
+        // Field-level merge: never clobber existing overlay.layoutPinned when entry omits layoutPinned
+        const prevOv = overlay.nodes.get(entry.nodeId);
+        const nextPinned = entry.layoutPinned !== undefined ? entry.layoutPinned : prevOv?.layoutPinned;
         overlay.nodes.set(entry.nodeId, {
           userLayoutX: entry.userLayoutX,
           userLayoutY: entry.userLayoutY,
-          ...(entry.layoutPinned !== undefined ? { layoutPinned: entry.layoutPinned } : {}),
+          ...(nextPinned !== undefined ? { layoutPinned: nextPinned } : {}),
         });
       }
       if (!payload.onlyIfUnset) overlay.resetAll = false;
@@ -634,40 +604,14 @@ export default function App() {
       };
     });
 
-    if (!backendConnected) return;
-
-    overlay.hasPendingSave = true;
-    const prevQ = graphLayoutQueueRef.current;
-    if (prevQ && prevQ.projectId !== pid) {
-      flushGraphLayoutSave(false);
-    }
-
-    if (payload.resetAll) {
-      graphLayoutQueueRef.current = { projectId: pid, resetAll: true, onlyIfUnset: false, nodes: new Map() };
-    } else {
-      const cur = graphLayoutQueueRef.current;
-      const nextNodes = cur && cur.projectId === pid && !cur.resetAll ? new Map(cur.nodes) : new Map<string, GraphNodeLayoutEntry>();
-      for (const e of payload.entries) nextNodes.set(e.nodeId, e);
-      const onlyIfUnset = Boolean(payload.onlyIfUnset) && (!cur || cur.onlyIfUnset);
-      graphLayoutQueueRef.current = { projectId: pid, resetAll: false, onlyIfUnset, nodes: nextNodes };
-    }
-
-    if (payload.immediate || typeof window === 'undefined') {
-      flushGraphLayoutSave(false);
-      return;
-    }
-    if (graphLayoutTimerRef.current !== null) window.clearTimeout(graphLayoutTimerRef.current);
-    graphLayoutTimerRef.current = window.setTimeout(() => {
-      graphLayoutTimerRef.current = null;
-      flushGraphLayoutSave(false);
-    }, 400);
+    if (!backendConnectedRef.current) return;
+    graphLayoutSyncRef.current?.enqueue(pid, payload);
   };
 
   const handleRetrySaveGraphLayout = () => {
-    const failed = failedGraphLayoutRef.current;
-    if (!failed || !backendConnected) return;
-    setGraphLayoutSaveError(null);
-    dispatchGraphLayoutSave(failed.projectId, failed.req, false);
+    const pid = activeProjectIdRef.current;
+    if (!pid || !backendConnectedRef.current) return;
+    void graphLayoutSyncRef.current?.retry(pid);
   };
 
   const transitionActiveProject = (nextProjectId: string | null) => {

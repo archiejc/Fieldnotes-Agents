@@ -221,10 +221,10 @@ function findNearestFreeSpot(
   if (isClear(targetX, targetY)) return { x: round1(targetX), y: round1(targetY) };
 
   const baseAngle = hashPair(seedKey, 'free-spot') * Math.PI * 2;
-  const angleSteps = 16;
-  const stepR = Math.max(24, Math.min(targetBox.halfW, targetBox.halfH) * 0.85);
+  const angleSteps = 20;
+  const stepR = Math.max(20, Math.min(targetBox.halfW, targetBox.halfH) * 0.72);
 
-  for (let ring = 1; ring <= 28; ring += 1) {
+  for (let ring = 1; ring <= 48; ring += 1) {
     const rad = ring * stepR;
     let best: { x: number; y: number; dist: number } | null = null;
     for (let k = 0; k < angleSteps; k += 1) {
@@ -245,7 +245,8 @@ function findNearestFreeSpot(
  * Deterministic 2-ring local nudge during pointer drag.
  * - Always starts fresh from `snapshotCoords` (zero velocity, zero inertia, pass-through nodes return home).
  * - Only Ring 1 (directly colliding with dragged node) and Ring 2 (colliding with displaced Ring 1 nodes) move.
- * - Nodes outside Ring 1 & Ring 2 have STRICTLY 0 displacement.
+ * - Nodes outside Ring 1 & Ring 2 have STRICTLY 0 displacement AND act as stationary rigid obstacles
+ *   so Ring-2 nodes never land overlapping stationary Ring-3+ labels.
  * - Pinned nodes (other than `draggedId` itself) have STRICTLY 0 displacement.
  * - All nodes in the full graph (including currently hidden/filtered nodes) participate in collision avoidance.
  */
@@ -291,7 +292,7 @@ export function computeTwoRingNudge(params: {
     return { coords, ring1Ids, ring2Ids, movedIds };
   }
 
-  // Collect immutable obstacles for Ring-1 / Ring-2 deflection (dragged node + all pinned nodes except draggedId)
+  // Collect immutable obstacles for Ring-1 deflection (dragged node + all pinned nodes except draggedId)
   const fixedObstacles: Array<{ id: string; x: number; y: number; box: NodeBox }> = [
     { id: draggedId, x: nextDragged.x, y: nextDragged.y, box: draggedBox },
   ];
@@ -332,7 +333,7 @@ export function computeTwoRingNudge(params: {
     ring1List.push({ id, x: fx, y: fy, box });
   }
 
-  // Lightly separate Ring-1 nodes that got pushed onto each other
+  // Separate Ring-1 nodes that got pushed onto each other BEFORE discovering Ring-2
   if (ring1List.length > 1) {
     ring1List.sort((a, b) => a.id.localeCompare(b.id));
     for (let pass = 0; pass < 3; pass += 1) {
@@ -344,7 +345,7 @@ export function computeTwoRingNudge(params: {
           if (!boxesOverlap(a.x, a.y, a.box, b.x, b.y, b.box, padX, padY)) continue;
           const pushedB = resolvePushOut(b.x, b.y, b.box, a.x, a.y, a.box, b.id, a.id, padX, padY);
           if (!pushedB) continue;
-          const blockers = [...fixedObstacles, a];
+          const blockers = [...fixedObstacles, ...ring1List.filter((item) => item.id !== b.id)];
           const safe = blockers.some((obs) => boxesOverlap(pushedB.x, pushedB.y, b.box, obs.x, obs.y, obs.box, padX, padY))
             ? findNearestFreeSpot(pushedB.x, pushedB.y, b.box, blockers, `${a.id}:${b.id}`, padX, padY)
             : pushedB;
@@ -360,17 +361,34 @@ export function computeTwoRingNudge(params: {
 
   // Ring 2: non-pinned nodes colliding with any displaced Ring-1 node
   if (ring1List.length > 0) {
-    const ring2Blockers = [...fixedObstacles, ...ring1List];
     const ring2Candidates: string[] = [];
+    const ring2CandidateSet = new Set<string>();
     for (const [id, snapPt] of snapshotCoords.entries()) {
       if (id === draggedId || pinnedIds.has(id) || ring1Ids.has(id)) continue;
       const box = boxes.get(id);
       if (!box) continue;
       if (ring1List.some((r1) => boxesOverlap(r1.x, r1.y, r1.box, snapPt.x, snapPt.y, box, padX, padY))) {
         ring2Candidates.push(id);
+        ring2CandidateSet.add(id);
       }
     }
     ring2Candidates.sort((a, b) => a.localeCompare(b));
+
+    // All nodes outside {draggedId} U Ring1 U Ring2 are stationary rigid obstacles (Ring 3+ & pinned).
+    // They stay at STRICTLY 0 displacement while preventing Ring-2 nodes from landing on top of them.
+    const stationaryObstacles: Array<{ id: string; x: number; y: number; box: NodeBox }> = [];
+    for (const [id, snapPt] of snapshotCoords.entries()) {
+      if (id === draggedId || ring1Ids.has(id) || ring2CandidateSet.has(id)) continue;
+      const b = boxes.get(id);
+      if (b) stationaryObstacles.push({ id, x: snapPt.x, y: snapPt.y, box: b });
+    }
+
+    const ring2Blockers: Array<{ id: string; x: number; y: number; box: NodeBox }> = [
+      { id: draggedId, x: nextDragged.x, y: nextDragged.y, box: draggedBox },
+      ...stationaryObstacles,
+      ...ring1List,
+    ];
+
     for (const id of ring2Candidates) {
       const snapPt = snapshotCoords.get(id)!;
       const box = boxes.get(id)!;
@@ -409,8 +427,11 @@ export function computeTwoRingNudge(params: {
 
 /**
  * Resolves the final drop position on pointerup.
- * If the dragged node lands on top of any pinned node (other than itself), it slides cleanly
- * to the nearest non-overlapping free spot, then applies 2-ring nudge once at that settled spot.
+ * - If the dragged node lands on top of any pinned node (other than itself), it slides cleanly
+ *   to the nearest non-overlapping free spot.
+ * - Applies 2-ring nudge with stationary Ring-3+ rigid obstacles, and performs a final
+ *   overlap-free guarantee for all displaced nodes ({draggedId} U Ring1 U Ring2) while keeping
+ *   pinned nodes and Ring-3+ nodes strictly at 0 displacement.
  */
 export function resolveDropCoords(params: {
   draggedId: string;
@@ -443,11 +464,37 @@ export function resolveDropCoords(params: {
     }
   }
 
-  return computeTwoRingNudge({
+  const nudge = computeTwoRingNudge({
     ...params,
     targetX: settledX,
     targetY: settledY,
   });
+
+  // Final overlap-free safety pass on movable drop set ({draggedId} U Ring1 U Ring2)
+  // against ALL other nodes (including stationary Ring-3+ & pinned nodes, which NEVER move).
+  const checkOrder = [
+    ...Array.from(nudge.ring2Ids).sort((a, b) => a.localeCompare(b)),
+    ...Array.from(nudge.ring1Ids).sort((a, b) => a.localeCompare(b)),
+  ];
+  for (const id of checkOrder) {
+    const pt = nudge.coords.get(id);
+    const box = boxes.get(id);
+    if (!pt || !box) continue;
+    const obstacles: Array<{ id: string; x: number; y: number; box: NodeBox }> = [];
+    for (const [otherId, otherPt] of nudge.coords.entries()) {
+      if (otherId === id) continue;
+      const ob = boxes.get(otherId);
+      if (ob) obstacles.push({ id: otherId, x: otherPt.x, y: otherPt.y, box: ob });
+    }
+    if (obstacles.some((obs) => boxesOverlap(pt.x, pt.y, box, obs.x, obs.y, obs.box, padX, padY))) {
+      const safe = findNearestFreeSpot(pt.x, pt.y, box, obstacles, `drop-clear:${id}`, padX, padY);
+      nudge.coords.set(id, safe);
+      const snapPt = snapshotCoords.get(id);
+      if (!snapPt || safe.x !== snapPt.x || safe.y !== snapPt.y) nudge.movedIds.add(id);
+    }
+  }
+
+  return nudge;
 }
 
 /**
