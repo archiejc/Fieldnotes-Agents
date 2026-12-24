@@ -1100,7 +1100,7 @@ export function GraphStudioStage({
         snapshotCoords: snapshot,
         liveCoords: new Map(snapshot),
         prevMovedIds: new Set(),
-        dragState: { lastSignX: new Map(), lastSignY: new Map(), prevPos: new Map(), exitDir: new Map() },
+        dragState: { lastSignX: new Map(), lastSignY: new Map(), lastAxis: new Map(), entryAxis: new Map(), prevPos: new Map(), exitDir: new Map() },
       };
       return;
     }
@@ -1129,6 +1129,9 @@ export function GraphStudioStage({
     st.liveCoords = res.coords;
     st.prevMovedIds = res.movedIds;
     applyDirtyNodesAndEdgesToDom(dirtyIds, res.coords);
+    if (res.hasSettlingNodes && st.active && st.moved && typeof requestAnimationFrame !== 'undefined') {
+      nodeDragRafRef.current = requestAnimationFrame(flushDragFrame);
+    }
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {

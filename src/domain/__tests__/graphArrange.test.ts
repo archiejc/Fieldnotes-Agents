@@ -702,74 +702,129 @@ describe('graphArrange.ts — Deterministic 2-ring nudge, arrange modes, increme
     const cols = Array.from(byCol.entries()).sort((a, b) => a[0] - b[0]);
     const dragId = cols[0]![1][0]!.id;
 
-    // Test every middle column with >= 4 stacked rows
+    // Test full center-crossing trajectories (-80px through 0 to +80px) at dx = 0, +6, +12, -12 across middle columns
     for (let c = 1; c < cols.length - 1; c += 1) {
       const col = cols[c]![1].sort((a, b) => a.y - b.y);
       if (col.length < 4) continue;
-      const r1 = col[1]!;
-      const r2 = col[2]!;
-      const r3 = col[3]!;
-      const dragState: DragNudgeState = { lastSignX: new Map(), lastSignY: new Map(), lastAxis: new Map(), prevPos: new Map(), exitDir: new Map() };
-      let prevR2 = arranged.coords.get(r2.id)!;
-      let maxR2Step = 0;
+      const targetNode = col[0]!;
+      const r2 = col[1]!;
+      const r3 = col[2]!;
+      const farRow = col[3]!;
 
-      for (let dy = -95; dy <= 0; dy += 1) {
-        const res = computeTwoRingNudge({
+      for (const dxOff of [0, 6, 12, -12]) {
+        const dragState: DragNudgeState = {
+          lastSignX: new Map(),
+          lastSignY: new Map(),
+          lastAxis: new Map(),
+          entryAxis: new Map(),
+          prevPos: new Map(),
+          exitDir: new Map(),
+        };
+        let prevCoords = arranged.coords;
+        let maxR1Step = 0;
+        let maxR2Step = 0;
+        let maxAnyStep = 0;
+
+        for (let dy = -80; dy <= 80; dy += 1) {
+          const res = computeTwoRingNudge({
+            draggedId: dragId,
+            targetX: targetNode.x + dxOff,
+            targetY: targetNode.y + dy,
+            snapshotCoords: arranged.coords,
+            boxes,
+            pinnedIds: new Set(),
+            dragState,
+          });
+          // Nodes outside Ring-1/Ring-2 (farRow when approaching targetNode) must remain at strictly 0 displacement
+          if (dy <= 0) {
+            assert.deepEqual(res.coords.get(r3.id), { x: r3.x, y: r3.y }, `Ring-3 ${r3.id} must stay fixed at dx=${dxOff} dy=${dy}`);
+          }
+          assert.deepEqual(res.coords.get(farRow.id), { x: farRow.x, y: farRow.y }, `Far node ${farRow.id} must stay fixed`);
+
+          if (dy > -80) {
+            const s1 = Math.hypot(res.coords.get(targetNode.id)!.x - prevCoords.get(targetNode.id)!.x, res.coords.get(targetNode.id)!.y - prevCoords.get(targetNode.id)!.y);
+            const s2 = Math.hypot(res.coords.get(r2.id)!.x - prevCoords.get(r2.id)!.x, res.coords.get(r2.id)!.y - prevCoords.get(r2.id)!.y);
+            if (s1 > maxR1Step) maxR1Step = s1;
+            if (s2 > maxR2Step) maxR2Step = s2;
+            for (const n of nodes) {
+              if (n.id === dragId) continue;
+              const step = Math.hypot(res.coords.get(n.id)!.x - prevCoords.get(n.id)!.x, res.coords.get(n.id)!.y - prevCoords.get(n.id)!.y);
+              if (step > maxAnyStep) maxAnyStep = step;
+            }
+          }
+
+          // Zero overlap across all 42 nodes on every single frame
+          assertZeroOverlaps(nodes, res.coords);
+          prevCoords = res.coords;
+        }
+
+        assert.ok(maxR1Step <= 25, `Col ${c} dx=${dxOff}: Ring-1 max 1px-step must be <=25px, got ${maxR1Step.toFixed(1)}px`);
+        assert.ok(maxR2Step <= 25, `Col ${c} dx=${dxOff}: Ring-2 max 1px-step must be <=25px, got ${maxR2Step.toFixed(1)}px`);
+        assert.ok(maxAnyStep <= 25, `Col ${c} dx=${dxOff}: Any node max 1px-step must be <=25px, got ${maxAnyStep.toFixed(1)}px`);
+
+        // Verify drop at multiple points (-10, 0, +11) settles overlap-free
+        for (const dropDy of [-10, 0, 11]) {
+          const dropped = resolveDropCoords({
+            draggedId: dragId,
+            targetX: targetNode.x + dxOff,
+            targetY: targetNode.y + dropDy,
+            snapshotCoords: arranged.coords,
+            boxes,
+            pinnedIds: new Set(),
+            dragState,
+          });
+          assertZeroOverlaps(nodes, dropped.coords);
+        }
+
+        // Dragging away cleanly returns every pass-through node to exact home snapshot
+        const away = computeTwoRingNudge({
           draggedId: dragId,
-          targetX: r1.x,
-          targetY: r1.y + dy,
+          targetX: targetNode.x + dxOff,
+          targetY: targetNode.y - 260,
           snapshotCoords: arranged.coords,
           boxes,
           pinnedIds: new Set(),
           dragState,
         });
-        const curR2 = res.coords.get(r2.id)!;
-        const curR3 = res.coords.get(r3.id)!;
-        assert.deepEqual(curR3, { x: r3.x, y: r3.y }, `Ring-3 ${r3.id} must stay strictly fixed at dy=${dy}`);
-        const step = Math.hypot(curR2.x - prevR2.x, curR2.y - prevR2.y);
-        if (step > maxR2Step) maxR2Step = step;
-        // Ring-2 must not overlap any other node during live drag either
-        for (const other of nodes) {
-          if (other.id === r2.id) continue;
-          const op = res.coords.get(other.id)!;
-          assert.equal(
-            boxesOverlap(curR2.x, curR2.y, boxes.get(r2.id)!, op.x, op.y, boxes.get(other.id)!, 4, 4),
-            false,
-            `Ring-2 ${r2.id} must not overlap ${other.id} at col ${c} dy=${dy}`,
-          );
-        }
-        prevR2 = curR2;
+        assert.deepEqual(away.coords.get(targetNode.id), { x: targetNode.x, y: targetNode.y }, 'Ring-1 must return home on pass-through');
+        assert.deepEqual(away.coords.get(r2.id), { x: r2.x, y: r2.y }, 'Ring-2 must return home on pass-through');
       }
+    }
 
-      assert.ok(
-        maxR2Step <= 25,
-        `Col ${c}: Ring-2 max 1px-step displacement must be smooth (<=25px), got ${maxR2Step.toFixed(1)}px`,
-      );
-
-      // Verify drop right above r1 settles overlap-free with Ring-3 still at 0 displacement
-      const dropped = resolveDropCoords({
-        draggedId: dragId,
-        targetX: r1.x,
-        targetY: r1.y - 10,
-        snapshotCoords: arranged.coords,
-        boxes,
-        pinnedIds: new Set(),
-        dragState,
-      });
-      assert.deepEqual(dropped.coords.get(r3.id), { x: r3.x, y: r3.y });
-      assertZeroOverlaps(nodes, dropped.coords);
-
-      // Pass-through return home
-      const away = computeTwoRingNudge({
-        draggedId: dragId,
-        targetX: r1.x,
-        targetY: r1.y - 260,
-        snapshotCoords: arranged.coords,
-        boxes,
-        pinnedIds: new Set(),
-        dragState,
-      });
-      assert.deepEqual(away.coords.get(r2.id), { x: r2.x, y: r2.y }, 'Ring-2 must return home on pass-through');
+    // Horizontal center-crossing trajectories (-140px through 0 to +140px) at dy = 0, +6, -12
+    const hTarget = cols[2]![1].sort((a, b) => a.y - b.y)[1]!;
+    for (const dyOff of [0, 6, -12]) {
+      const dragState: DragNudgeState = {
+        lastSignX: new Map(),
+        lastSignY: new Map(),
+        lastAxis: new Map(),
+        entryAxis: new Map(),
+        prevPos: new Map(),
+        exitDir: new Map(),
+      };
+      let prevCoords = arranged.coords;
+      let maxAnyStep = 0;
+      for (let dx = -140; dx <= 140; dx += 1) {
+        const res = computeTwoRingNudge({
+          draggedId: dragId,
+          targetX: hTarget.x + dx,
+          targetY: hTarget.y + dyOff,
+          snapshotCoords: arranged.coords,
+          boxes,
+          pinnedIds: new Set(),
+          dragState,
+        });
+        if (dx > -140) {
+          for (const n of nodes) {
+            if (n.id === dragId) continue;
+            const step = Math.hypot(res.coords.get(n.id)!.x - prevCoords.get(n.id)!.x, res.coords.get(n.id)!.y - prevCoords.get(n.id)!.y);
+            if (step > maxAnyStep) maxAnyStep = step;
+          }
+        }
+        assertZeroOverlaps(nodes, res.coords);
+        prevCoords = res.coords;
+      }
+      assert.ok(maxAnyStep <= 25, `Horizontal dy=${dyOff}: max 1px-step must be <=25px, got ${maxAnyStep.toFixed(1)}px`);
     }
   });
 });
