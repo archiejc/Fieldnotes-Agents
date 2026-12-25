@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   doublePrecision,
   index,
@@ -548,11 +549,49 @@ export const userMcpTokens = pgTable(
   ],
 );
 
+// 21. guest_sessions (ephemeral cloud guest sessions; deleting a row cascades guest projects)
+export const guestSessions = pgTable(
+  'guest_sessions',
+  {
+    id: text('id').primaryKey(),
+    tokenHash: text('token_hash').notNull(),
+    createdAt: createdAtCol(),
+    lastSeenAt: tsCol('last_seen_at').defaultNow().notNull(),
+    expiresAt: tsCol('expires_at').notNull(),
+    revokedAt: tsCol('revoked_at'),
+    modelCalls: integer('model_calls').default(0).notNull(),
+    uploadBytes: bigint('upload_bytes', { mode: 'number' }).default(0).notNull(),
+    deletedProjectIds: text('deleted_project_ids').array().default(emptyTextArr()).notNull(),
+  },
+  (t) => [uniqueIndex('uq_guest_sessions_token_hash').on(t.tokenHash)],
+);
+
+// 22. guest_purge_jobs (durable two-pass blob cleanup queue for ended guest sessions)
+export const guestPurgeJobs = pgTable('guest_purge_jobs', {
+  id: text('id').primaryKey(),
+  projectIds: text('project_ids').array().notNull(),
+  pass: integer('pass').default(1).notNull(),
+  attempts: integer('attempts').default(0).notNull(),
+  nextAttemptAt: tsCol('next_attempt_at').defaultNow().notNull(),
+  lastErrorCode: text('last_error_code'),
+  createdAt: createdAtCol(),
+});
+
+// 23. guest_usage_counters (shared daily / per-IP guest rate-limit & cost buckets)
+export const guestUsageCounters = pgTable('guest_usage_counters', {
+  bucket: text('bucket').primaryKey(),
+  count: bigint('count', { mode: 'number' }).default(0).notNull(),
+  expiresAt: tsCol('expires_at').notNull(),
+});
+
 export const ALL_TABLE_NAMES = [
   'provider_profiles',
   'task_model_bindings',
   'projects',
   'user_mcp_tokens',
+  'guest_sessions',
+  'guest_purge_jobs',
+  'guest_usage_counters',
   'sources',
   'source_anchors',
   'project_themes',

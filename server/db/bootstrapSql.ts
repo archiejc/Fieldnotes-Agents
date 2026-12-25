@@ -1,6 +1,6 @@
-export const SCHEMA_DDL_VERSION = 5;
+export const SCHEMA_DDL_VERSION = 6;
 
-/** Idempotent PostgreSQL / PGlite bootstrap DDL matching all 20 tables in `server/db/schema.ts`, with pgvector + HNSW cosine indexes. */
+/** Idempotent PostgreSQL / PGlite bootstrap DDL matching all 23 tables in `server/db/schema.ts`, with pgvector + HNSW cosine indexes. */
 export const BOOTSTRAP_SQL = `
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE SEQUENCE IF NOT EXISTS fieldnotes_source_id_seq START WITH 1;
@@ -32,6 +32,34 @@ CREATE TABLE IF NOT EXISTS task_model_bindings (
 );
 CREATE INDEX IF NOT EXISTS idx_task_model_bindings_provider ON task_model_bindings(provider_id);
 
+CREATE TABLE IF NOT EXISTS guest_sessions (
+  id TEXT PRIMARY KEY CHECK (left(id, 6) = 'guest_'),
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  model_calls INTEGER NOT NULL DEFAULT 0,
+  upload_bytes BIGINT NOT NULL DEFAULT 0,
+  deleted_project_ids TEXT[] NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS guest_purge_jobs (
+  id TEXT PRIMARY KEY,
+  project_ids TEXT[] NOT NULL,
+  pass INTEGER NOT NULL DEFAULT 1,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_error_code TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS guest_usage_counters (
+  bucket TEXT PRIMARY KEY,
+  count BIGINT NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -56,8 +84,23 @@ ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_uid TEXT;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_email TEXT;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private';
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_dir TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS guest_session_id TEXT
+  GENERATED ALWAYS AS (CASE WHEN left(owner_uid, 6) = 'guest_' THEN owner_uid END) STORED
+  REFERENCES guest_sessions(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_projects_is_active ON projects(is_active);
 CREATE INDEX IF NOT EXISTS idx_projects_owner_visibility ON projects(owner_uid, visibility);
+CREATE INDEX IF NOT EXISTS idx_projects_guest_session
+  ON projects(guest_session_id) WHERE guest_session_id IS NOT NULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'chk_projects_guest_private' AND conrelid = 'projects'::regclass
+  ) THEN
+    ALTER TABLE projects ADD CONSTRAINT chk_projects_guest_private
+      CHECK (owner_uid IS NULL OR left(owner_uid, 6) <> 'guest_' OR visibility = 'private');
+  END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS user_mcp_tokens (
   id TEXT PRIMARY KEY,

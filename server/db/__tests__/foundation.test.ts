@@ -117,7 +117,7 @@ test.after(async () => {
   await fsp.rm(TEST_TMP_ROOT, { recursive: true, force: true }).catch(() => undefined);
 });
 
-test('1. PGlite + pgvector boot, exact 20 tables, idempotent BOOTSTRAP_SQL, persistent dir restart, and HNSW cosine similarity search', async (t) => {
+test('1. PGlite + pgvector boot, exact 23 tables, idempotent BOOTSTRAP_SQL, persistent dir restart, and HNSW cosine similarity search', async (t) => {
   const ctx = await createDatabase({ inMemory: true });
   t.after(async () => {
     await ctx.close();
@@ -125,7 +125,7 @@ test('1. PGlite + pgvector boot, exact 20 tables, idempotent BOOTSTRAP_SQL, pers
 
   assert.equal(ctx.storageMode, 'pglite');
 
-  // Verify exact 20 base tables in public schema
+  // Verify exact 23 base tables in public schema
   const tableResult = await ctx.db.execute(
     `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name ASC`,
   );
@@ -133,8 +133,18 @@ test('1. PGlite + pgvector boot, exact 20 tables, idempotent BOOTSTRAP_SQL, pers
     (r) => r.table_name,
   );
   const expectedTables = [...schema.ALL_TABLE_NAMES].sort();
-  assert.equal(actualTables.length, 20);
+  assert.equal(actualTables.length, 23);
   assert.deepEqual(actualTables, expectedTables);
+
+  // Verify generated guest_session_id FK column and chk_projects_guest_private constraint exist
+  const guestColResult = await ctx.db.execute(
+    `SELECT is_generated FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'projects' AND column_name = 'guest_session_id'`,
+  );
+  assert.equal((guestColResult.rows[0] as { is_generated: string } | undefined)?.is_generated, 'ALWAYS');
+  const guestChkResult = await ctx.db.execute(
+    `SELECT conname FROM pg_constraint WHERE conname = 'chk_projects_guest_private' AND conrelid = 'projects'::regclass`,
+  );
+  assert.equal(guestChkResult.rows.length, 1);
 
   // Verify HNSW vector_cosine_ops indexes exist on both data_slices and canonical_nodes
   const indexResult = await ctx.db.execute(
@@ -153,7 +163,7 @@ test('1. PGlite + pgvector boot, exact 20 tables, idempotent BOOTSTRAP_SQL, pers
   const afterRerun = await ctx.db.execute(
     `SELECT COUNT(*)::int AS cnt FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`,
   );
-  assert.equal((afterRerun.rows[0] as { cnt: number }).cnt, 20);
+  assert.equal((afterRerun.rows[0] as { cnt: number }).cnt, 23);
 
   // Seed Case #04 and run pgvector cosineDistance similarity search over data_slices
   await seedCase04IfEmpty(ctx.db);

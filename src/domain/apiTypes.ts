@@ -304,11 +304,24 @@ export interface ProjectSummary {
 }
 
 export interface FirebaseWebConfigDTO { apiKey: string; authDomain: string; projectId: string; appId: string }
+export interface GuestSessionInfoDTO { expiresAt: string; idleTimeoutSec: number }
 export interface CloudAuthUserDTO {
   uid: string; email: string | null; displayName: string | null; photoURL: string | null;
+  isGuest?: boolean;
 }
 export interface CloudAuthConfigResponse {
   mode: 'local' | 'firebase'; firebaseConfig: FirebaseWebConfigDTO | null; user: CloudAuthUserDTO | null;
+  guestEntryEnabled?: boolean;
+  guest?: GuestSessionInfoDTO | null;
+}
+export interface StartGuestSessionResponse {
+  token: string;
+  user: CloudAuthUserDTO;
+  guest: GuestSessionInfoDTO;
+}
+export interface EndGuestSessionResponse {
+  ok: true;
+  status: 'cleared' | 'finishing';
 }
 export interface UserMcpTokenDTO {
   id: string; label: string; tokenPrefix: string; createdAt: string; lastUsedAt: string | null;
