@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { eq } from 'drizzle-orm';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import request from 'supertest';
+import { createApp } from '../../app';
 import { createDatabase, schema } from '../../db/client';
 import { createBlankProject, exportProjectBundle } from '../../db/workspaceHydrator';
 import { GuestError, isGuestUid, type GuestEndReason, type GuestEndStatus, type GuestRuntime } from '../../guest/contract';
-import { isGuestRouteAllowed, normalizeApiPath } from '../../guest/guestPolicy';
-import { recordGuestDeletedProject } from '../../guest/guestSessions';
+import { computeGuestIpHourBucket, isGuestRouteAllowed, normalizeApiPath } from '../../guest/guestPolicy';
+import { createGuestSessionStore, recordGuestDeletedProject } from '../../guest/guestSessions';
 import type { ManageableModelRouter } from '../../providers/modelRouter';
 import { createProjectsRouter, HttpRequestError } from '../../routes/projects';
 import { LocalFsBlobStorage } from '../../storage/blobStorage';
@@ -734,6 +738,196 @@ describe('Guest Sessions, Auth, Path Normalization & Isolation (Slice A)', () =>
       assert.match(getSetCookie(sessionRes), /fn_session=tok-alice/);
     } finally {
       await dbCtx.close();
+    }
+  });
+
+  it('P2-5: rejects POST /api/auth/guest when Authorization header is present even if empty', async () => {
+    const { app, dbCtx } = await buildTestApp({ FIELDNOTES_AUTH_MODE: 'firebase' });
+    try {
+      const emptyHdr = await request(app)
+        .post('/api/auth/guest')
+        .set('Authorization', '')
+        .expect(400);
+      assert.equal(emptyHdr.body.errorCode, 'BAD_REQUEST');
+
+      const whitespaceHdr = await request(app)
+        .post('/api/auth/guest')
+        .set('Authorization', '   ')
+        .expect(400);
+      assert.equal(whitespaceHdr.body.errorCode, 'BAD_REQUEST');
+
+      const bearerHdr = await request(app)
+        .post('/api/auth/guest')
+        .set('Authorization', 'Bearer tok-alice')
+        .expect(400);
+      assert.equal(bearerHdr.body.errorCode, 'BAD_REQUEST');
+    } finally {
+      await dbCtx.close();
+    }
+  });
+
+  it('P1-7: two independent stores share the exact same Postgres UTC-day salt and 10/hr IP counter', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    try {
+      const env = { FIELDNOTES_AUTH_MODE: 'firebase', FIELDNOTES_GUEST_PER_IP_HOUR: '10' };
+      const storeA = createGuestSessionStore({ db: dbCtx.db, env });
+      const storeB = createGuestSessionStore({ db: dbCtx.db, env });
+
+      const fixedInstant = new Date('2026-12-25T10:15:00.000Z');
+      const bucketA = await computeGuestIpHourBucket(dbCtx.db, '198.51.100.42', fixedInstant);
+      const bucketB = await computeGuestIpHourBucket(dbCtx.db, '198.51.100.42', fixedInstant);
+      assert.equal(bucketA, bucketB);
+
+      // 5 creates through storeA + 5 through storeB = 10 allowed; 11th rejected across instances
+      for (let i = 0; i < 5; i++) {
+        await storeA.create('203.0.113.77');
+      }
+      for (let i = 0; i < 5; i++) {
+        await storeB.create('203.0.113.77');
+      }
+      await assert.rejects(
+        () => storeA.create('203.0.113.77'),
+        (err: unknown) => err instanceof GuestError && err.statusCode === 429 && err.code === 'GUEST_RATE_LIMITED',
+      );
+      await assert.rejects(
+        () => storeB.create('203.0.113.77'),
+        (err: unknown) => err instanceof GuestError && err.statusCode === 429 && err.code === 'GUEST_RATE_LIMITED',
+      );
+    } finally {
+      await dbCtx.close();
+    }
+  });
+
+  it('P1-4 & P1-8: enforces Cache-Control no-store on cookie/Bearer config, Sidekick SSE, 304 reads, and charges plain-text + binary uploads once', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-guest-p14-p18-'));
+    const instance = await createApp({
+      inMemory: true,
+      dataDir: tmpDir,
+      enableFrontend: false,
+      seedOnBoot: false,
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      env: {
+        PATH: '',
+        FIELDNOTES_AUTH_MODE: 'firebase',
+        FIELDNOTES_FIREBASE_WEB_CONFIG: JSON.stringify({
+          apiKey: 'fake',
+          authDomain: 'fake.firebaseapp.com',
+          projectId: 'fake',
+          appId: '1:0:web:0',
+        }),
+        FIELDNOTES_PARSER_ACCELERATOR: 'builtin',
+        FIELDNOTES_PP_STRUCTURE_URL: 'disabled',
+        FIELDNOTES_HOST_CLI_VISION: 'off',
+      },
+      cloudAuthVerifyTokenOverride: async (tok) => FAKE_USERS[tok] ?? null,
+    });
+    try {
+      const { app, dbCtx } = instance;
+      const start = await request(app).post('/api/auth/guest').expect(201);
+      const token = start.body.token as string;
+      const uid = start.body.user.uid as string;
+
+      // P1-4: BOTH cookie-only AND Bearer /api/auth/config must include no-store
+      const cfgCookie = await request(app)
+        .get('/api/auth/config')
+        .set('Cookie', `fn_session=${encodeURIComponent(token)}`)
+        .expect(200);
+      assert.equal(cfgCookie.body.user, null);
+      assert.match(String(cfgCookie.headers['cache-control'] ?? ''), /\bno-store\b/i);
+
+      const cfgBearer = await request(app)
+        .get('/api/auth/config')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      assert.equal(cfgBearer.body.user?.uid, uid);
+      assert.match(String(cfgBearer.headers['cache-control'] ?? ''), /\bno-store\b/i);
+
+      // P1-4: Conditional 304 read on /api/projects still carries no-store
+      const listFirst = await request(app)
+        .get('/api/projects')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      assert.match(String(listFirst.headers['cache-control'] ?? ''), /\bno-store\b/i);
+      const etag = listFirst.headers.etag;
+      if (etag) {
+        const list304 = await request(app)
+          .get('/api/projects')
+          .set('Authorization', `Bearer ${token}`)
+          .set('If-None-Match', etag)
+          .expect(304);
+        assert.match(String(list304.headers['cache-control'] ?? ''), /\bno-store\b/i);
+      }
+
+      // Create guest project
+      const projRes = await request(app)
+        .post('/api/projects')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ title: 'Upload Accounting & SSE Test' })
+        .expect(201);
+      const projectId = projRes.body.project.id as string;
+
+      // P1-4: Sidekick SSE stream includes no-store alongside no-cache, no-transform
+      const sseRes = await request(app)
+        .post(`/api/projects/${projectId}/sidekick/stream`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ prompt: 'Summarize', stage: 'sources' })
+        .expect(200);
+      assert.match(String(sseRes.headers['content-type'] ?? ''), /text\/event-stream/i);
+      assert.match(String(sseRes.headers['cache-control'] ?? ''), /\bno-store\b/i);
+      assert.match(String(sseRes.headers['cache-control'] ?? ''), /\bno-cache\b/i);
+
+      // P1-8: Plain-text upload (33 bytes) MUST increment upload_bytes by 33
+      const txtPayload = Buffer.from('Field note plain text 33 bytes!!!', 'utf8');
+      assert.equal(txtPayload.byteLength, 33);
+      await request(app)
+        .post(`/api/projects/${projectId}/sources/upload`)
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', txtPayload, { filename: 'memo.txt', contentType: 'text/plain' })
+        .expect(200);
+      const [afterTxt] = await dbCtx.db
+        .select({ uploadBytes: schema.guestSessions.uploadBytes })
+        .from(schema.guestSessions)
+        .where(eq(schema.guestSessions.id, uid));
+      assert.equal(Number(afterTxt?.uploadBytes ?? 0), 33);
+
+      // P1-8: Binary PDF upload MUST be charged ONCE (not double-charged by putBlob)
+      const miniPdf = Buffer.from(
+        '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n',
+        'latin1',
+      );
+      await request(app)
+        .post(`/api/projects/${projectId}/sources/upload`)
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', miniPdf, { filename: 'sample.pdf', contentType: 'application/pdf' })
+        .expect(200);
+      const [afterPdf] = await dbCtx.db
+        .select({ uploadBytes: schema.guestSessions.uploadBytes })
+        .from(schema.guestSessions)
+        .where(eq(schema.guestSessions.id, uid));
+      assert.equal(
+        Number(afterPdf?.uploadBytes ?? 0),
+        33 + miniPdf.byteLength,
+        'Binary PDF upload must be charged exactly once (no double charge)',
+      );
+
+      // P1-8: At 100 MB ceiling, even a 32-byte plain-text upload MUST return 429 GUEST_LIMIT_REACHED
+      await dbCtx.db
+        .update(schema.guestSessions)
+        .set({ uploadBytes: 100 * 1024 * 1024 })
+        .where(eq(schema.guestSessions.id, uid));
+      const blockedTxt = await request(app)
+        .post(`/api/projects/${projectId}/sources/upload`)
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', Buffer.from('32 bytes of plain text blocked!!', 'utf8'), {
+          filename: 'blocked.txt',
+          contentType: 'text/plain',
+        })
+        .expect(429);
+      assert.equal(blockedTxt.body.errorCode, 'GUEST_LIMIT_REACHED');
+    } finally {
+      await instance.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

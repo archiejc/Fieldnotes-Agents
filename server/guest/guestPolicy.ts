@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import type { Request } from 'express';
+import type { AppDatabase } from '../db/client';
 
-const ipSaltByUtcDay = new Map<string, string>();
-const MAX_CACHED_SALT_DAYS = 7;
+const DAILY_SALT_BUCKET_PREFIX = 'daily-salt:';
 
 function safeDecodeSegment(seg: string): string {
   try {
@@ -177,26 +178,64 @@ export function extractClientIp(req: Request): string | null {
   return sockIp || null;
 }
 
-function getDailyIpSalt(utcDate: string): string {
-  let salt = ipSaltByUtcDay.get(utcDate);
-  if (!salt) {
-    salt = crypto.randomBytes(32).toString('base64url');
-    ipSaltByUtcDay.set(utcDate, salt);
-    if (ipSaltByUtcDay.size > MAX_CACHED_SALT_DAYS) {
-      const oldestKey = ipSaltByUtcDay.keys().next().value;
-      if (oldestKey !== undefined && oldestKey !== utcDate) {
-        ipSaltByUtcDay.delete(oldestKey);
-      }
-    }
-  }
-  return salt;
+function generateRandomPositive63BitIntString(): string {
+  const raw = crypto.randomBytes(8).readBigUInt64BE(0);
+  // Keep strictly positive signed 64-bit BIGINT range [1, 2^62 - 1]
+  const positive = (raw & 0x3fffffffffffffffn) | 1n;
+  return positive.toString(10);
 }
 
 /**
- * Hashes a client IP with a per-day random salt keyed by UTC date (`YYYY-MM-DD`).
+ * Atomically initializes and retrieves the shared per-UTC-day IP salt stored in
+ * `guest_usage_counters` (`daily-salt:YYYY-MM-DD`). All instances and restarts
+ * share the exact same salt for a given UTC day with zero extra tables.
  */
-export function hashClientIp(ip: string, now: Date = new Date()): string {
+export async function resolveSharedDailyIpSalt(
+  db: AppDatabase,
+  now: Date = new Date(),
+): Promise<{ utcDate: string; salt: string }> {
   const utcDate = now.toISOString().slice(0, 10);
-  const salt = getDailyIpSalt(utcDate);
+  const bucket = `${DAILY_SALT_BUCKET_PREFIX}${utcDate}`;
+  const candidate = generateRandomPositive63BitIntString();
+  await db.execute(sql`
+    INSERT INTO guest_usage_counters (bucket, count, expires_at)
+    VALUES (${bucket}, ${candidate}::bigint, NOW() + interval '48 hours')
+    ON CONFLICT (bucket) DO NOTHING
+  `);
+
+  const res = await db.execute(sql`
+    SELECT count
+    FROM guest_usage_counters
+    WHERE bucket = ${bucket}
+    LIMIT 1
+  `);
+  const rows = Array.isArray(res)
+    ? (res as Array<{ count?: string | number }>)
+    : ((res as { rows?: Array<{ count?: string | number }> }).rows ?? []);
+  const salt = rows[0]?.count !== undefined && rows[0]?.count !== null
+    ? String(rows[0].count)
+    : candidate;
+  return { utcDate, salt };
+}
+
+/**
+ * Hashes a client IP with the shared UTC-day salt.
+ */
+export function hashClientIpWithSalt(ip: string, utcDate: string, salt: string): string {
   return crypto.createHash('sha256').update(`${salt}:${utcDate}:${ip}`, 'utf8').digest('hex');
+}
+
+/**
+ * Computes the shared hourly IP rate-limit bucket key using the Postgres-backed
+ * daily salt so multiple instances and restarts share identical counters.
+ */
+export async function computeGuestIpHourBucket(
+  db: AppDatabase,
+  ip: string,
+  now: Date = new Date(),
+): Promise<string> {
+  const { utcDate, salt } = await resolveSharedDailyIpSalt(db, now);
+  const hourKey = now.toISOString().slice(0, 13);
+  const ipHash = hashClientIpWithSalt(ip, utcDate, salt);
+  return `guest_ip_hour:${hourKey}:${ipHash}`;
 }

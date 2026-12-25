@@ -86,8 +86,10 @@ import type { CloudAuthRequest } from '../auth/cloudAuth';
 import { GuestError, readGuestLimitsConfig } from '../guest/contract';
 import {
   GUEST_LIMIT_UPLOAD_FILE_MESSAGE,
+  consumeGuestUploadBytes,
   getActiveGuestUid,
   registerGuestAbortController,
+  runWithPrechargedGuestUpload,
 } from '../guest/guestWork';
 import {
   asyncHandler,
@@ -868,17 +870,26 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
           duplicatePolicy,
           ...(dup && duplicatePolicy === 'replace' ? { sourceId: dup.id } : {}),
         };
-        await runSlicerAndRespond(
-          req,
-          res,
-          registry,
-          modelRouter,
-          makeSkillCtx(projectId, uploadAbort.signal),
-          slicerInput,
-          dup && duplicatePolicy === 'replace'
-            ? () => evictPdfPageCache(projectId, dup.id, dup.blobKey)
-            : undefined,
-        );
+        const invokeSlicer = () =>
+          runSlicerAndRespond(
+            req,
+            res,
+            registry,
+            modelRouter,
+            makeSkillCtx(projectId, uploadAbort.signal),
+            slicerInput,
+            dup && duplicatePolicy === 'replace'
+              ? () => evictPdfPageCache(projectId, dup.id, dup.blobKey)
+              : undefined,
+          );
+        if (guestUid) {
+          // Atomically reserve upload bytes once for every accepted multipart upload
+          // (both plain-text and binary) and mark ALS so putBlob does not double-charge (P1-8).
+          await consumeGuestUploadBytes(db, guestUid, file.buffer.byteLength, readGuestLimitsConfig(deps.env ?? process.env));
+          await runWithPrechargedGuestUpload(guestUid, file.buffer.byteLength, invokeSlicer);
+        } else {
+          await invokeSlicer();
+        }
       } catch (err: unknown) {
         if (isAbortLikeError(err, uploadAbort.signal)) {
           sendUploadCancelledIfOpen(res);

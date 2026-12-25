@@ -231,8 +231,11 @@ export const WelcomeGate: React.FC<WelcomeGateProps> = ({
   );
 };
 
+export type GuestClearErrorKind = 'confirmed_retained' | 'unknown_status';
+
 export interface GuestClearingScreenProps {
   error?: string | null;
+  errorKind?: GuestClearErrorKind | null;
   onRetry: () => void;
   onReturnToWorkspace: () => void;
   locale?: AppLocale;
@@ -240,12 +243,14 @@ export interface GuestClearingScreenProps {
 
 export const GuestClearingScreen: React.FC<GuestClearingScreenProps> = ({
   error = null,
+  errorKind = null,
   onRetry,
   onReturnToWorkspace,
   locale: controlledLocale,
 }) => {
   const locale = controlledLocale ?? resolveInitialLocale();
   const isEn = locale === 'en';
+  const confirmedRetained = errorKind === 'confirmed_retained' || (errorKind === null && Boolean(error));
 
   return (
     <div className="fn-guest-clearing-page" data-testid="guest-clearing-screen">
@@ -254,23 +259,31 @@ export const GuestClearingScreen: React.FC<GuestClearingScreenProps> = ({
           <>
             <div className="space-y-1.5">
               <h1 className="text-[17px] font-semibold text-[var(--ink)] leading-snug">
-                {isEn ? 'Could not clear yet' : '尚未清空完成'}
+                {confirmedRetained
+                  ? (isEn ? 'Could not clear yet' : '尚未清空完成')
+                  : (isEn ? 'Could not confirm clearing' : '暂时无法确认是否已清空')}
               </h1>
               <p role="alert" data-testid="guest-clear-error-message" className="text-[13.5px] leading-relaxed text-[var(--ink-secondary)]">
-                {isEn
-                  ? 'Not cleared yet. Your work is still here. Please try again.'
-                  : '还没有清空成功，内容仍然保留。请重试。'}
+                {confirmedRetained
+                  ? (isEn
+                      ? 'Not cleared yet. Your work is still here. Please try again.'
+                      : '还没有清空成功，内容仍然保留。请重试。')
+                  : (isEn
+                      ? 'Could not confirm whether your work was cleared. Please try again.'
+                      : '暂时无法确认是否已清空，请重试。')}
               </p>
             </div>
             <div className="fn-guest-clearing-actions">
-              <button
-                type="button"
-                data-testid="guest-clear-return-btn"
-                onClick={onReturnToWorkspace}
-                className="h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] cursor-pointer transition-colors"
-              >
-                {isEn ? 'Return to workspace' : '回到工作区'}
-              </button>
+              {confirmedRetained && (
+                <button
+                  type="button"
+                  data-testid="guest-clear-return-btn"
+                  onClick={onReturnToWorkspace}
+                  className="h-[36px] px-4 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--subtle)] border border-[var(--border)] text-[13px] font-medium text-[var(--ink-body)] cursor-pointer transition-colors"
+                >
+                  {isEn ? 'Return to workspace' : '回到工作区'}
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="guest-clear-retry-btn"
@@ -288,6 +301,86 @@ export const GuestClearingScreen: React.FC<GuestClearingScreenProps> = ({
           </div>
         )}
       </div>
+    </div>
+  );
+};
+
+export interface AuthRetryGateScreenProps {
+  mode: 'config_unavailable' | 'guest_restore_unavailable';
+  retrying?: boolean;
+  onRetry: () => void;
+  locale?: AppLocale;
+}
+
+export const AuthRetryGateScreen: React.FC<AuthRetryGateScreenProps> = ({
+  mode,
+  retrying = false,
+  onRetry,
+  locale: controlledLocale,
+}) => {
+  const [localLocale, setLocalLocale] = useState<AppLocale>(() => resolveInitialLocale());
+  const locale = controlledLocale ?? localLocale;
+  const isEn = locale === 'en';
+  const isGuestRestore = mode === 'guest_restore_unavailable';
+
+  const handleToggleLocale = () => {
+    const next: AppLocale = isEn ? 'zh' : 'en';
+    persistLocale(next);
+    setLocalLocale(next);
+  };
+
+  return (
+    <div
+      className="fn-welcome-page"
+      data-testid={isGuestRestore ? 'guest-restore-retry-gate' : 'auth-config-retry-gate'}
+    >
+      <main className="fn-welcome-card">
+        <div className="fn-welcome-header">
+          <span className="fn-welcome-brand">FieldNotes</span>
+          <button
+            type="button"
+            onClick={handleToggleLocale}
+            className="fn-welcome-lang-btn"
+            aria-label={isEn ? 'Switch language to Chinese' : '切换界面语言为英文'}
+          >
+            中 / EN
+          </button>
+        </div>
+        <div className="fn-welcome-copy">
+          <h1 className="fn-welcome-title">
+            {isGuestRestore
+              ? (isEn ? 'Unable to verify your guest visit' : '暂时无法恢复游客体验')
+              : (isEn ? 'Unable to reach FieldNotes' : '暂时无法连接 FieldNotes 服务')}
+          </h1>
+          <p role="alert" className="fn-welcome-subtitle">
+            {isGuestRestore
+              ? (isEn
+                  ? 'A temporary server or network error prevented verifying your guest visit. Your session and unsent drafts have been kept. Please retry.'
+                  : '因网络或服务暂时不可用，未能确认当前游客会话状态。你的游客令牌与未发送草稿已完整保留，请重试。')
+              : (isEn
+                  ? 'The sign-in service is temporarily unavailable. Please check your connection and retry.'
+                  : '登录配置服务暂时不可用，请检查网络连接后重试。')}
+          </p>
+        </div>
+        <div className="fn-welcome-group">
+          <button
+            type="button"
+            data-testid={isGuestRestore ? 'guest-restore-retry-btn' : 'auth-config-retry-btn'}
+            disabled={retrying}
+            onClick={onRetry}
+            className="fn-welcome-btn-primary"
+          >
+            {retrying ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                <span>{isEn ? 'Retrying…' : '正在重试…'}</span>
+              </>
+            ) : (
+              <span>{isEn ? 'Retry' : '重试'}</span>
+            )}
+          </button>
+        </div>
+      </main>
     </div>
   );
 };

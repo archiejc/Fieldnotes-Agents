@@ -30,7 +30,7 @@ import {
   type BroadcastChannelLike,
   type GuestNoticeKind,
 } from '../guestSession';
-import { GuestClearingScreen, WelcomeGate } from '../WelcomeGate';
+import { AuthRetryGateScreen, GuestClearingScreen, WelcomeGate } from '../WelcomeGate';
 
 class MemoryStorage implements Storage {
   private map = new Map<string, string>();
@@ -591,6 +591,132 @@ describe('Cloud Guest Entry frontend (WelcomeGate, guestSession, client, control
     ]) {
       const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
       assert.equal(/\b(beforeunload|pagehide)\b/.test(src), false, `${rel} must not register beforeunload/pagehide handlers`);
+    }
+  });
+
+  it('P1-1, P1-2, P2-3: renders fail-closed retry gates and distinguishes confirmed_retained vs unknown_status exit failure', () => {
+    const cfgZh = renderToStaticMarkup(
+      React.createElement(AuthRetryGateScreen, { mode: 'config_unavailable', onRetry: () => {}, locale: 'zh' }),
+    );
+    assert.match(cfgZh, /auth-config-retry-gate/);
+    assert.match(cfgZh, /auth-config-retry-btn/);
+    assert.match(cfgZh, /暂时无法连接 FieldNotes 服务/);
+
+    const restoreEn = renderToStaticMarkup(
+      React.createElement(AuthRetryGateScreen, { mode: 'guest_restore_unavailable', onRetry: () => {}, locale: 'en' }),
+    );
+    assert.match(restoreEn, /guest-restore-retry-gate/);
+    assert.match(restoreEn, /guest-restore-retry-btn/);
+    assert.match(restoreEn, /unsent drafts have been kept/);
+    assert.equal(restoreEn.includes('has ended and its content was cleared'), false);
+
+    // P2-3: confirmed_retained shows retention text AND Return to workspace button
+    const retainedHtml = renderToStaticMarkup(
+      React.createElement(GuestClearingScreen, {
+        error: 'GUEST_END_FAILED',
+        errorKind: 'confirmed_retained',
+        onRetry: () => {},
+        onReturnToWorkspace: () => {},
+        locale: 'zh',
+      }),
+    );
+    assert.match(retainedHtml, /还没有清空成功，内容仍然保留。请重试。/);
+    assert.match(retainedHtml, /guest-clear-return-btn/);
+    assert.match(retainedHtml, /guest-clear-retry-btn/);
+
+    // P2-3: unknown_status (dropped response / network loss) uses honest copy and omits Return button
+    const unknownZh = renderToStaticMarkup(
+      React.createElement(GuestClearingScreen, {
+        error: 'Failed to fetch',
+        errorKind: 'unknown_status',
+        onRetry: () => {},
+        onReturnToWorkspace: () => {},
+        locale: 'zh',
+      }),
+    );
+    assert.match(unknownZh, /暂时无法确认是否已清空，请重试。/);
+    assert.equal(unknownZh.includes('内容仍然保留'), false);
+    assert.equal(unknownZh.includes('guest-clear-return-btn'), false);
+    assert.match(unknownZh, /guest-clear-retry-btn/);
+
+    const unknownEn = renderToStaticMarkup(
+      React.createElement(GuestClearingScreen, {
+        error: 'Failed to fetch',
+        errorKind: 'unknown_status',
+        onRetry: () => {},
+        onReturnToWorkspace: () => {},
+        locale: 'en',
+      }),
+    );
+    assert.match(unknownEn, /Could not confirm whether your work was cleared\. Please try again\./);
+    assert.equal(unknownEn.includes('guest-clear-return-btn'), false);
+  });
+
+  it('P1-3: BroadcastChannel session_ended carries token so sibling tabs sync matching sessions and ignore unrelated sessions', () => {
+    const channelBus = new Map<string, Set<BroadcastChannelLike>>();
+    class FakeChannel implements BroadcastChannelLike {
+      name: string;
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      private listeners = new Set<(event: { data: unknown }) => void>();
+      constructor(name: string) {
+        this.name = name;
+        let peers = channelBus.get(name);
+        if (!peers) {
+          peers = new Set();
+          channelBus.set(name, peers);
+        }
+        peers.add(this);
+      }
+      addEventListener(_type: 'message', listener: (event: { data: unknown }) => void) {
+        this.listeners.add(listener);
+      }
+      removeEventListener(_type: 'message', listener: (event: { data: unknown }) => void) {
+        this.listeners.delete(listener);
+      }
+      postMessage(message: unknown) {
+        for (const peer of channelBus.get(this.name) ?? []) {
+          if (peer === this) continue;
+          peer.onmessage?.({ data: message });
+          for (const l of (peer as FakeChannel).listeners) l({ data: message });
+        }
+      }
+      close() {
+        channelBus.get(this.name)?.delete(this);
+      }
+    }
+
+    const receivedB: Array<{ reason: GuestNoticeKind; token?: string }> = [];
+    const receivedC: Array<{ reason: GuestNoticeKind; token?: string }> = [];
+    const bridgeA = createGuestBroadcastBridge({
+      getToken: () => 'fng_session_alpha',
+      onSessionEnded: () => {},
+      BroadcastChannelImpl: FakeChannel,
+    });
+    const bridgeB = createGuestBroadcastBridge({
+      getToken: () => 'fng_session_alpha',
+      onSessionEnded: (reason, endedToken) => {
+        if (endedToken && endedToken !== 'fng_session_alpha') return;
+        receivedB.push({ reason, token: endedToken });
+      },
+      BroadcastChannelImpl: FakeChannel,
+    });
+    const bridgeC = createGuestBroadcastBridge({
+      getToken: () => 'fng_session_beta',
+      onSessionEnded: (reason, endedToken) => {
+        if (endedToken && endedToken !== 'fng_session_beta') return;
+        receivedC.push({ reason, token: endedToken });
+      },
+      BroadcastChannelImpl: FakeChannel,
+    });
+
+    try {
+      bridgeA.broadcastSessionEnded('ended', 'fng_session_alpha');
+      assert.deepEqual(receivedB, [{ reason: 'ended', token: 'fng_session_alpha' }]);
+      assert.deepEqual(receivedC, [], 'Unrelated guest session tab must ignore ended broadcast for alpha');
+    } finally {
+      bridgeA.close();
+      bridgeB.close();
+      bridgeC.close();
     }
   });
 });

@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import type { SidekickSseEventMap, SidekickSseEventName } from '../../src/domain/apiTypes';
+import type { CloudAuthRequest } from '../auth/cloudAuth';
+import { getActiveGuestUid } from '../guest/guestWork';
 import { scrubSafeErrorMessage, SidekickValidationError, type SidekickOrchestrator } from '../orchestrator/sidekickOrchestrator';
 import { asyncHandler, HttpRequestError } from './projects';
 
@@ -21,9 +23,13 @@ export function createSidekickRouter(deps: SidekickRouterDeps): Router {
       throw err;
     }
 
+    const isGuest = Boolean(getActiveGuestUid() || (req as CloudAuthRequest).cloudUser?.isGuest);
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Cache-Control', isGuest ? 'no-store, no-cache, no-transform' : 'no-cache, no-transform');
+    if (isGuest) {
+      res.setHeader('Pragma', 'no-cache');
+    }
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();

@@ -11,7 +11,7 @@ export type GuestNoticeKind = 'cleared' | 'ended';
 export type GuestBroadcastMessage =
   | { type: 'request_token' }
   | { type: 'provide_token'; token: string }
-  | { type: 'session_ended'; reason: GuestNoticeKind };
+  | { type: 'session_ended'; reason: GuestNoticeKind; token?: string };
 
 export interface BroadcastChannelLike {
   postMessage: (message: unknown) => void;
@@ -163,7 +163,7 @@ export function setGuestDocumentAttribute(active: boolean, doc?: Document | null
 
 export interface GuestBroadcastBridgeOptions {
   getToken: () => string | null;
-  onSessionEnded: (reason: GuestNoticeKind) => void;
+  onSessionEnded: (reason: GuestNoticeKind, endedToken?: string) => void;
   BroadcastChannelImpl?: BroadcastChannelCtorLike | null;
   channelName?: string;
 }
@@ -171,7 +171,7 @@ export interface GuestBroadcastBridgeOptions {
 export interface GuestBroadcastBridge {
   available: boolean;
   requestTokenFromSiblings: (timeoutMs?: number) => Promise<string | null>;
-  broadcastSessionEnded: (reason: GuestNoticeKind) => void;
+  broadcastSessionEnded: (reason: GuestNoticeKind, endedToken?: string) => void;
   close: () => void;
 }
 
@@ -232,7 +232,8 @@ export function createGuestBroadcastBridge(opts: GuestBroadcastBridgeOptions): G
     }
 
     if (msg.type === 'session_ended' && isGuestNoticeKind(msg.reason)) {
-      opts.onSessionEnded(msg.reason);
+      const endedToken = isGuestToken(msg.token) ? msg.token : undefined;
+      opts.onSessionEnded(msg.reason, endedToken);
     }
   };
 
@@ -265,10 +266,14 @@ export function createGuestBroadcastBridge(opts: GuestBroadcastBridgeOptions): G
         }
       });
     },
-    broadcastSessionEnded: (reason: GuestNoticeKind) => {
+    broadcastSessionEnded: (reason: GuestNoticeKind, endedToken?: string) => {
       if (closed || !channel) return;
       try {
-        channel.postMessage({ type: 'session_ended', reason } satisfies GuestBroadcastMessage);
+        channel.postMessage({
+          type: 'session_ended',
+          reason,
+          ...(isGuestToken(endedToken) ? { token: endedToken } : {}),
+        } satisfies GuestBroadcastMessage);
       } catch { /* ignore */ }
     },
     close: () => {

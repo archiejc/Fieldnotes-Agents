@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { sql } from 'drizzle-orm';
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 import { createApp } from '../../../server/app';
 import * as schema from '../../../server/db/schema';
@@ -178,7 +179,11 @@ test('cloud guest entry: welcome gate, PDF upload, reload retention, exit-and-cl
     const googleProjectId = ((await googleProjRes.json()) as { project: { id: string } }).project.id;
 
     const executablePath = resolveChromeExecutable();
-    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+    browser = await chromium.launch({
+      headless: true,
+      args: ['--disable-gpu', '--no-sandbox'],
+      ...(executablePath ? { executablePath } : {}),
+    });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
 
@@ -206,11 +211,18 @@ test('cloud guest entry: welcome gate, PDF upload, reload retention, exit-and-cl
       if (res.status() >= 400) {
         consoleErrors.push(`HTTP ${res.status()} ${res.request().method()} ${url.slice(origin.length)}`);
       }
-      if (url.startsWith(`${origin}/api/`) && !url.includes('/api/auth/config')) {
-        guestApiCacheHeaders.push({
-          url: url.slice(origin.length),
-          cacheControl: res.headers()['cache-control'],
-        });
+      if (url.startsWith(`${origin}/api/`)) {
+        const reqHdrs = res.request().headers();
+        const isGuestReq =
+          (reqHdrs['authorization'] ?? '').startsWith('Bearer fng_') ||
+          (reqHdrs['cookie'] ?? '').includes('fn_session=fng_') ||
+          url.includes('/api/auth/guest');
+        if (isGuestReq) {
+          guestApiCacheHeaders.push({
+            url: url.slice(origin.length),
+            cacheControl: res.headers()['cache-control'],
+          });
+        }
       }
     });
 
@@ -323,12 +335,24 @@ test('cloud guest entry: welcome gate, PDF upload, reload retention, exit-and-cl
     await expect(page.locator('body')).toContainText('游客实地访谈档案', { timeout: 15_000 });
     await expect(page.locator('body')).toContainText('field-memo', { timeout: 15_000 });
 
-    // Verify 52px top bar height
+    // Verify strictly 1 <header> in DOM and exact 52px top bar height
+    expect(await page.locator('header').count()).toBe(1);
     const topBarHeight = await page.evaluate(() => {
       const header = document.querySelector('header');
       return header ? Math.round(header.getBoundingClientRect().height) : 0;
     });
     expect(topBarHeight).toBe(52);
+
+    // Capture crisp 1440x900 viewport screenshot BEFORE responsive resizing (prevents compositor ghosting)
+    await page.evaluate(
+      () => new Promise<void>((resolve) => {
+        window.scrollTo(0, 0);
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+    );
+    if (evidenceDir) {
+      await page.screenshot({ path: path.join(evidenceDir, '03-workspace-guest-topbar.png'), fullPage: false });
+    }
 
     // Verify zero horizontal overflow across 390 / 768 / 1024 / 1440 widths
     for (const width of [390, 768, 1024, 1440]) {
@@ -338,10 +362,12 @@ test('cloud guest entry: welcome gate, PDF upload, reload retention, exit-and-cl
       expect(audit.backdropFilterCount, `backdrop-filter at width=${width}`).toBe(0);
       expect(audit.purpleCount, `purple pixels at width=${width}`).toBe(0);
     }
-
-    if (evidenceDir) {
-      await page.screenshot({ path: path.join(evidenceDir, '03-workspace-guest-topbar.png'), fullPage: false });
-    }
+    await page.evaluate(
+      () => new Promise<void>((resolve) => {
+        window.scrollTo(0, 0);
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+    );
 
     // Confirm guest blob exists on disk before exit
     const blobsRoot = path.join(dataDir, 'blobs');
@@ -419,6 +445,237 @@ test('cloud guest entry: welcome gate, PDF upload, reload retention, exit-and-cl
     // 11. Zero console errors & zero external font requests throughout entire flow
     expect(externalFontRequests).toEqual([]);
     expect(consoleErrors).toEqual([]);
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (httpServer) {
+      await new Promise<void>((resolve) => {
+        httpServer!.close(() => resolve());
+        httpServer!.closeAllConnections?.();
+      });
+    }
+    if (appInstance) await appInstance.close().catch(() => {});
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('cloud guest resilience: P1-1 fail-closed config, P1-2 restore draft retention, P1-3 cross-tab expiry sync, P2-2 unmount before exit, P2-3 dropped exit response', async () => {
+  test.setTimeout(90_000);
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-guest-resilience-'));
+  let appInstance: Awaited<ReturnType<typeof createApp>> | null = null;
+  let httpServer: http.Server | null = null;
+  let browser: Browser | null = null;
+
+  try {
+    appInstance = await createApp({
+      inMemory: true,
+      dataDir,
+      mode: 'production',
+      enableFrontend: true,
+      seedOnBoot: false,
+      enableEnvFallback: false,
+      enableCliAutoDetect: false,
+      env: {
+        PATH: '',
+        FIELDNOTES_AUTH_MODE: 'firebase',
+        FIELDNOTES_FIREBASE_WEB_CONFIG: FAKE_FIREBASE_WEB_CONFIG,
+        FIELDNOTES_PARSER_ACCELERATOR: 'builtin',
+        FIELDNOTES_PP_STRUCTURE_URL: 'disabled',
+        FIELDNOTES_HOST_CLI_VISION: 'off',
+      },
+    });
+    httpServer = http.createServer(appInstance.app);
+    await new Promise<void>((resolve, reject) => {
+      httpServer!.once('error', reject);
+      httpServer!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const { port } = httpServer.address() as { port: number };
+    const origin = `http://127.0.0.1:${port}`;
+
+    const executablePath = resolveChromeExecutable();
+    browser = await chromium.launch({
+      headless: true,
+      args: ['--disable-gpu', '--no-sandbox'],
+      ...(executablePath ? { executablePath } : {}),
+    });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const pageA = await context.newPage();
+
+    // --- P1-1: Initial /api/auth/config 503 stays fail-closed (no bootstrap/Drive/offline UI) ---
+    let failInitialConfig = true;
+    let unexpectedLocalCalls = 0;
+    pageA.on('request', (req) => {
+      if (failInitialConfig && (req.url().includes('/api/bootstrap') || req.url().includes('/api/google-drive/auth/status'))) {
+        unexpectedLocalCalls += 1;
+      }
+    });
+    await pageA.route('**/api/auth/config', async (route) => {
+      if (failInitialConfig) {
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) });
+        return;
+      }
+      await route.continue();
+    });
+
+    await pageA.addInitScript(() => {
+      try {
+        localStorage.setItem('fieldnotes-locale', 'zh');
+        localStorage.setItem('fieldnotes.themeMode', 'light');
+      } catch { /* ignore */ }
+    });
+    await pageA.goto(origin, { waitUntil: 'domcontentloaded' });
+    await expect(pageA.getByTestId('auth-config-retry-gate')).toBeVisible({ timeout: 15_000 });
+    expect(unexpectedLocalCalls).toBe(0);
+    expect(await pageA.locator('body').innerText()).not.toContain('继续离线使用');
+
+    // Recover config and click Retry -> WelcomeGate appears
+    failInitialConfig = false;
+    await pageA.unroute('**/api/auth/config');
+    await pageA.getByTestId('auth-config-retry-btn').click();
+    await expect(pageA.getByTestId('welcome-gate')).toBeVisible({ timeout: 15_000 });
+
+    // --- P1-2: Guest restoration 503 preserves token + all fieldnotes.work.* drafts and offers retry ---
+    await pageA.getByTestId('welcome-guest-signin-btn').click();
+    await expect(pageA.getByTestId('guest-session-control-btn')).toBeVisible({ timeout: 15_000 });
+
+    await pageA.evaluate(() => {
+      localStorage.setItem('fieldnotes.work.draftLocal1', 'keep-local-1');
+      localStorage.setItem('fieldnotes.work.draftLocal2', 'keep-local-2');
+      sessionStorage.setItem('fieldnotes.work.draftSess1', 'keep-sess-1');
+      sessionStorage.setItem('fieldnotes.work.draftSess2', 'keep-sess-2');
+    });
+
+    let failGuestRestore = true;
+    await pageA.route('**/api/auth/config', async (route) => {
+      const authHdr = route.request().headers()['authorization'] ?? '';
+      if (failGuestRestore && authHdr.startsWith('Bearer fng_')) {
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'temp down' }) });
+        return;
+      }
+      await route.continue();
+    });
+
+    await pageA.reload({ waitUntil: 'domcontentloaded' });
+    await expect(pageA.getByTestId('guest-restore-retry-gate')).toBeVisible({ timeout: 15_000 });
+    const restoreBody = await pageA.locator('body').innerText();
+    expect(restoreBody).not.toContain('内容已清除');
+    expect(restoreBody).not.toContain('content was cleared');
+
+    const preservedState = await pageA.evaluate(() => ({
+      token: sessionStorage.getItem('fieldnotes.guest.token.v1'),
+      l1: localStorage.getItem('fieldnotes.work.draftLocal1'),
+      l2: localStorage.getItem('fieldnotes.work.draftLocal2'),
+      s1: sessionStorage.getItem('fieldnotes.work.draftSess1'),
+      s2: sessionStorage.getItem('fieldnotes.work.draftSess2'),
+    }));
+    expect(preservedState.token?.startsWith('fng_')).toBe(true);
+    expect(preservedState.l1).toBe('keep-local-1');
+    expect(preservedState.l2).toBe('keep-local-2');
+    expect(preservedState.s1).toBe('keep-sess-1');
+    expect(preservedState.s2).toBe('keep-sess-2');
+
+    // Recover and click Retry -> workspace restores cleanly
+    failGuestRestore = false;
+    await pageA.unroute('**/api/auth/config');
+    await pageA.getByTestId('guest-restore-retry-btn').click();
+    await expect(pageA.getByTestId('guest-session-control-btn')).toBeVisible({ timeout: 15_000 });
+
+    // --- P1-3: Expiry detected on Tab A reload broadcasts to Tab B with ZERO extra API calls on Tab B ---
+    const pageB = await context.newPage();
+    await pageB.goto(origin, { waitUntil: 'domcontentloaded' });
+    await expect(pageB.getByTestId('guest-session-control-btn')).toBeVisible({ timeout: 15_000 });
+    await pageB.evaluate(() => {
+      sessionStorage.setItem('fieldnotes.work.tabBDraft1', 'tab-b-secret-1');
+      sessionStorage.setItem('fieldnotes.work.tabBDraft2', 'tab-b-secret-2');
+    });
+
+    // Expire the guest session in DB
+    await appInstance.dbCtx.db.execute(sql`UPDATE guest_sessions SET expires_at = NOW() - interval '5 minutes'`);
+
+    let tabBApiCallsAfterExpiry = 0;
+    pageB.on('request', (req) => {
+      if (req.url().startsWith(`${origin}/api/`)) tabBApiCallsAfterExpiry += 1;
+    });
+
+    // Reload ONLY Tab A -> both Tab A AND Tab B must clear token, flag, and drafts
+    await pageA.reload({ waitUntil: 'domcontentloaded' });
+    await expect(pageA.getByTestId('welcome-gate')).toBeVisible({ timeout: 15_000 });
+    await expect(pageA.getByTestId('welcome-notice')).toContainText('这次游客体验已结束，内容已清除。');
+
+    await expect(pageB.getByTestId('welcome-gate')).toBeVisible({ timeout: 10_000 });
+    await expect(pageB.getByTestId('welcome-notice')).toContainText('这次游客体验已结束，内容已清除。');
+    expect(tabBApiCallsAfterExpiry).toBe(0);
+
+    const tabBState = await pageB.evaluate(() => ({
+      token: sessionStorage.getItem('fieldnotes.guest.token.v1'),
+      guestAttr: document.documentElement.getAttribute('data-fn-guest'),
+      sessionWorkKeys: Object.keys(sessionStorage).filter((k) => k.startsWith('fieldnotes.work.')),
+      localWorkKeys: Object.keys(localStorage).filter((k) => k.startsWith('fieldnotes.work.')),
+    }));
+    expect(tabBState.token).toBeNull();
+    expect(tabBState.guestAttr).toBeNull();
+    expect(tabBState.sessionWorkKeys).toEqual([]);
+    expect(tabBState.localWorkKeys).toEqual([]);
+    await pageB.close();
+
+    // --- P2-2 & P2-3: Workspace unmounts BEFORE POST /api/auth/guest/end fires, AND dropped response shows honest unknown-status UI ---
+    await pageA.getByTestId('welcome-guest-signin-btn').click();
+    await expect(pageA.getByTestId('guest-session-control-btn')).toBeVisible({ timeout: 15_000 });
+
+    // Hook window.fetch in-page to record DOM state at the EXACT moment /api/auth/guest/end is dispatched
+    // AND drop the first response after the server completes 200.
+    await pageA.evaluate(() => {
+      const origFetch = window.fetch.bind(window);
+      let dropOnce = true;
+      (window as unknown as Record<string, unknown>).__exitAudit = {
+        dispatches: [] as Array<{ hasGuestControl: boolean; hasHeader: boolean; hasClearingScreen: boolean }>,
+      };
+      window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/api/auth/guest/end')) {
+          const audit = (window as unknown as { __exitAudit: { dispatches: Array<{ hasGuestControl: boolean; hasHeader: boolean; hasClearingScreen: boolean }> } }).__exitAudit;
+          audit.dispatches.push({
+            hasGuestControl: Boolean(document.querySelector('[data-testid="guest-session-control-btn"]')),
+            hasHeader: Boolean(document.querySelector('header')),
+            hasClearingScreen: Boolean(document.querySelector('[data-testid="guest-clearing-screen"]')),
+          });
+          const res = await origFetch(input, init);
+          if (dropOnce) {
+            dropOnce = false;
+            throw new TypeError('Simulated dropped response after server 200');
+          }
+          return res;
+        }
+        return origFetch(input, init);
+      };
+    });
+
+    await pageA.getByTestId('guest-session-control-btn').click();
+    await expect(pageA.getByTestId('guest-exit-confirm-modal')).toBeVisible();
+    await pageA.getByTestId('guest-exit-confirm-btn').click();
+
+    // P2-3: Unknown status message (does NOT claim content is still retained), NO return button, token preserved
+    await expect(pageA.getByTestId('guest-clear-error-message')).toBeVisible({ timeout: 15_000 });
+    await expect(pageA.getByTestId('guest-clear-error-message')).toContainText('暂时无法确认是否已清空，请重试。');
+    expect(await pageA.getByTestId('guest-clear-return-btn').count()).toBe(0);
+    const tokenKeptForRetry = await pageA.evaluate(() => sessionStorage.getItem('fieldnotes.guest.token.v1'));
+    expect(tokenKeptForRetry?.startsWith('fng_')).toBe(true);
+
+    // P2-2: Verify workspace was ALREADY unmounted and clearing screen mounted when /api/auth/guest/end dispatched
+    const exitAudit = await pageA.evaluate(
+      () => (window as unknown as { __exitAudit: { dispatches: Array<{ hasGuestControl: boolean; hasHeader: boolean; hasClearingScreen: boolean }> } }).__exitAudit,
+    );
+    expect(exitAudit.dispatches.length).toBe(1);
+    expect(exitAudit.dispatches[0]).toEqual({
+      hasGuestControl: false,
+      hasHeader: false,
+      hasClearingScreen: true,
+    });
+
+    // Clicking Retry re-sends idempotent /api/auth/guest/end and lands cleanly on WelcomeGate
+    await pageA.getByTestId('guest-clear-retry-btn').click();
+    await expect(pageA.getByTestId('welcome-gate')).toBeVisible({ timeout: 15_000 });
+    await expect(pageA.getByTestId('welcome-notice')).toContainText('本次游客成果已清空。');
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (httpServer) {

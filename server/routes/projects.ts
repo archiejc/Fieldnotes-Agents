@@ -17,8 +17,7 @@ import {
   activateProject, createBlankProject, deleteProject, exportProjectBundle, getActiveProjectId, hydrateWorkspaceState,
   importProjectBundle, invalidateActiveProjectIdCache, listProjects, ProjectBundleValidationError, ProjectNotFoundError, updateProjectVisibility,
 } from '../db/workspaceHydrator';
-import { GuestError, isGuestUid, readGuestLimitsConfig } from '../guest/contract';
-import { countActiveProjectsForGuest, recordGuestDeletedProject } from '../guest/guestSessions';
+import { isGuestUid, readGuestLimitsConfig } from '../guest/contract';
 import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
 import type { ManageableModelRouter } from '../providers/modelRouter';
@@ -231,19 +230,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   };
   const isDesktopReq = (req: Request): boolean => Boolean(projectMirror?.isRequestAuthorized(req));
   const randomGuestProjectId = (): string => `proj_${crypto.randomBytes(8).toString('hex')}`;
-
-  const assertGuestCanCreateProject = async (cloudUser: CloudAuthRequest['cloudUser']): Promise<void> => {
-    if (!cloudUser || !isGuestUid(cloudUser.uid)) return;
-    const config = readGuestLimitsConfig(deps.env ?? process.env);
-    const activeCount = await countActiveProjectsForGuest(db, cloudUser.uid);
-    if (activeCount >= config.maxProjectsPerSession) {
-      throw new GuestError(
-        429,
-        'GUEST_LIMIT_REACHED',
-        `Guest visits can keep up to ${config.maxProjectsPerSession} projects. Delete one or sign in with Google to continue.`,
-      );
-    }
-  };
+  const maxProjectsForGuest = (): number => readGuestLimitsConfig(deps.env ?? process.env).maxProjectsPerSession;
 
   router.param('projectId', (req, _res, next, projectId) => {
     const normalizedPathLower = normalizeAuthPath(req.path).lower;
@@ -319,16 +306,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   router.post('/projects/seed-case04', asyncHandler(async (req, res) => {
     const cloudUser = getCloudUser(req);
     const isGuest = Boolean(cloudUser && isGuestUid(cloudUser.uid));
-    if (isGuest && cloudUser) {
-      const existingOwned = await listProjects(db, cloudUser);
-      const alreadyHasSeed = existingOwned.some((p) => p.isCase04Seed);
-      if (!alreadyHasSeed) {
-        await assertGuestCanCreateProject(cloudUser);
-      }
-    }
     const seededRes = await seedCase04(db, {
       makeActive: true,
-      ...(cloudUser ? { ownerUid: cloudUser.uid, ownerEmail: isGuest ? null : cloudUser.email, visibility: 'private' as const } : {}),
+      ...(cloudUser ? {
+        ownerUid: cloudUser.uid,
+        ownerEmail: isGuest ? null : cloudUser.email,
+        visibility: 'private' as const,
+        ...(isGuest ? { maxProjectsForGuest: maxProjectsForGuest() } : {}),
+      } : {}),
     });
     if (!seededRes.seeded) {
       await activateProject(db, seededRes.projectId, cloudUser?.uid ?? null);
@@ -367,9 +352,8 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       validatedWorkspaceDir = mirror.validateWorkspaceDirPath(rawWorkspaceDir);
     }
     const isGuest = Boolean(cloudUser && isGuestUid(cloudUser.uid));
-    if (isGuest) await assertGuestCanCreateProject(cloudUser);
     const created = await createBlankProject(db, {
-      ...(isGuest ? { id: randomGuestProjectId() } : {}),
+      ...(isGuest ? { id: randomGuestProjectId(), maxProjectsForGuest: maxProjectsForGuest() } : {}),
       title: typeof bodyObj.title === 'string' ? bodyObj.title : '',
       description: typeof bodyObj.description === 'string' ? bodyObj.description : undefined,
       ownerUid: cloudUser?.uid ?? null,
@@ -405,12 +389,11 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     try {
       const cloudUser = getCloudUser(req);
       const isGuest = Boolean(cloudUser && isGuestUid(cloudUser.uid));
-      if (isGuest && envelopeOptions?.mode !== 'overwrite_existing') {
-        await assertGuestCanCreateProject(cloudUser);
-      }
       imported = await importProjectBundle(db, rawBundle, {
         ...(envelopeOptions ?? {}),
-        ...(isGuest && envelopeOptions?.mode !== 'overwrite_existing' ? { projectId: randomGuestProjectId() } : {}),
+        ...(isGuest && envelopeOptions?.mode !== 'overwrite_existing'
+          ? { projectId: randomGuestProjectId(), maxProjectsForGuest: maxProjectsForGuest() }
+          : {}),
         ownerUid: cloudUser?.uid ?? null,
         ownerEmail: isGuest ? null : (cloudUser?.email ?? null),
         visibility: 'private',
@@ -554,9 +537,6 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     await assertProjectAccess(req, req.params.projectId, 'owner_only');
     const cloudUser = getCloudUser(req);
     const deleted = await deleteProject(db, blobStorage, req.params.projectId, cloudUser?.uid ?? null);
-    if (cloudUser && isGuestUid(cloudUser.uid)) {
-      await recordGuestDeletedProject(db, cloudUser.uid, req.params.projectId);
-    }
     if (cloudUser) {
       const remaining = await listProjects(db, cloudUser);
       const next = remaining.find((p) => p.isActive) ?? remaining[0] ?? null;

@@ -10,11 +10,10 @@ import {
   type GuestLimitsConfig,
   type GuestSessionStore,
 } from './contract';
-import { hashClientIp } from './guestPolicy';
+import { computeGuestIpHourBucket } from './guestPolicy';
 
 const TOUCH_THROTTLE_MS = 60_000;
 const TOUCH_MAP_PRUNE_THRESHOLD = 2_000;
-const HOURLY_BUCKET_TTL_MS = 2 * 60 * 60 * 1000;
 
 export const hashGuestToken = (rawToken: string): string =>
   crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
@@ -101,62 +100,73 @@ export function createGuestSessionStore(deps: CreateGuestSessionStoreDeps): Exte
         throw new GuestError(404, 'GUEST_DISABLED', 'Guest access is currently disabled.');
       }
 
-      const activeRes = await db.execute(sql`
-        SELECT COUNT(*)::int AS cnt
-        FROM guest_sessions
-        WHERE revoked_at IS NULL
-          AND expires_at > NOW()
-          AND last_seen_at > NOW() - (${config.idleMinutes}::int * interval '1 minute')
-      `);
-      const activeCount = Number((activeRes.rows[0] as { cnt?: number | string } | undefined)?.cnt ?? 0);
-      if (activeCount >= config.maxActiveSessions) {
-        throw new GuestError(
-          503,
-          'GUEST_AT_CAPACITY',
-          'Too many active guest visits right now. Please try again shortly, or sign in with Google.',
-        );
-      }
-
       const now = new Date();
       const trimmedIp = clientIp?.trim() || '';
-      if (trimmedIp) {
-        const hourKey = now.toISOString().slice(0, 13);
-        const ipHash = hashClientIp(trimmedIp, now);
-        const bucket = `guest_ip_hour:${hourKey}:${ipHash}`;
-        const bucketExpiresAt = new Date(now.getTime() + HOURLY_BUCKET_TTL_MS).toISOString();
-        const counterRes = await db.execute(sql`
-          INSERT INTO guest_usage_counters (bucket, count, expires_at)
-          VALUES (${bucket}, 1, ${bucketExpiresAt}::timestamptz)
-          ON CONFLICT (bucket) DO UPDATE
-          SET count = guest_usage_counters.count + 1,
-              expires_at = GREATEST(guest_usage_counters.expires_at, EXCLUDED.expires_at)
-          RETURNING count
-        `);
-        const count = Number((counterRes.rows[0] as { count?: number | string } | undefined)?.count ?? 0);
-        if (count > config.perIpPerHour) {
-          throw new GuestError(
-            429,
-            'GUEST_RATE_LIMITED',
-            '当前网络的游客体验次数较多，请稍后再试，或使用 Google 账号登录。',
-          );
-        }
-      }
-
       const uid = `guest_${crypto.randomUUID()}`;
       const token = `${GUEST_TOKEN_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
       const tokenHash = hashGuestToken(token);
-      const expiresAt = new Date(now.getTime() + config.maxHours * 60 * 60 * 1000);
+      let expiresAt = new Date(now.getTime() + config.maxHours * 60 * 60 * 1000);
 
-      await db.insert(schema.guestSessions).values({
-        id: uid,
-        tokenHash,
-        createdAt: now,
-        lastSeenAt: now,
-        expiresAt,
-        revokedAt: null,
-        modelCalls: 0,
-        uploadBytes: 0,
-        deletedProjectIds: [],
+      // Serialize cross-instance admission inside a single transaction so active count,
+      // shared hourly IP accounting, and session insert are strictly atomic (P1-5 & P1-7).
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:guest-session-admit'))`);
+
+        const activeRes = await tx.execute(sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM guest_sessions
+          WHERE revoked_at IS NULL
+            AND expires_at > NOW()
+            AND last_seen_at > NOW() - (${config.idleMinutes}::int * interval '1 minute')
+        `);
+        const activeCount = Number((activeRes.rows[0] as { cnt?: number | string } | undefined)?.cnt ?? 0);
+        if (activeCount >= config.maxActiveSessions) {
+          throw new GuestError(
+            503,
+            'GUEST_AT_CAPACITY',
+            'Too many active guest visits right now. Please try again shortly, or sign in with Google.',
+          );
+        }
+
+        if (trimmedIp) {
+          const bucket = await computeGuestIpHourBucket(tx as unknown as AppDatabase, trimmedIp, now);
+          const counterRes = await tx.execute(sql`
+            INSERT INTO guest_usage_counters (bucket, count, expires_at)
+            VALUES (${bucket}, 1, NOW() + interval '2 hours')
+            ON CONFLICT (bucket) DO UPDATE
+            SET count = guest_usage_counters.count + 1,
+                expires_at = GREATEST(guest_usage_counters.expires_at, EXCLUDED.expires_at)
+            RETURNING count
+          `);
+          const count = Number((counterRes.rows[0] as { count?: number | string } | undefined)?.count ?? 0);
+          if (count > config.perIpPerHour) {
+            throw new GuestError(
+              429,
+              'GUEST_RATE_LIMITED',
+              '当前网络的游客体验次数较多，请稍后再试，或使用 Google 账号登录。',
+            );
+          }
+        }
+
+        const insertedRows = await tx
+          .insert(schema.guestSessions)
+          .values({
+            id: uid,
+            tokenHash,
+            createdAt: sql`NOW()`,
+            lastSeenAt: sql`NOW()`,
+            expiresAt: sql`NOW() + (${config.maxHours}::int * interval '1 hour')`,
+            revokedAt: null,
+            modelCalls: 0,
+            uploadBytes: 0,
+            deletedProjectIds: [],
+          })
+          .returning({ expiresAt: schema.guestSessions.expiresAt });
+        if (insertedRows[0]?.expiresAt) {
+          expiresAt = insertedRows[0].expiresAt instanceof Date
+            ? insertedRows[0].expiresAt
+            : new Date(insertedRows[0].expiresAt);
+        }
       });
 
       lastTouchByUid.set(uid, now.getTime());

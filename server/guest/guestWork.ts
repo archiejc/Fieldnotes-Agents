@@ -16,8 +16,14 @@ export const GUEST_LIMIT_UPLOAD_FILE_MESSAGE = '单个文件超过游客体验�
 export const GUEST_LIMIT_UPLOAD_TOTAL_MESSAGE = '这次游客体验的上传总量已用完。已有内容仍可查看和导出；使用 Google 账号登录可继续。';
 export const GUEST_NOT_ALLOWED_MESSAGE = 'Guest visits cannot modify or test shared model configurations.';
 
+interface PrechargedUploadMarker {
+  chargedBytes: number;
+  blobConsumed: boolean;
+}
+
 interface GuestContextStore {
   uid: string;
+  prechargedUpload?: PrechargedUploadMarker;
 }
 
 const guestAls = new AsyncLocalStorage<GuestContextStore>();
@@ -41,6 +47,19 @@ export function extractPgRows<T = Record<string, unknown>>(result: unknown): T[]
 export function runInGuestContext<T>(uid: string, fn: () => T): T {
   assertValidGuestUid(uid);
   return guestAls.run({ uid }, fn);
+}
+
+/**
+ * Runs a multipart upload handler after upload bytes have already been atomically
+ * reserved so subsequent binary `putBlob` does not double-charge while direct
+ * `putBlob` calls remain independently guarded (P1-8).
+ */
+export function runWithPrechargedGuestUpload<T>(uid: string, chargedBytes: number, fn: () => T): T {
+  assertValidGuestUid(uid);
+  return guestAls.run(
+    { uid, prechargedUpload: { chargedBytes: Math.max(0, Math.floor(chargedBytes)), blobConsumed: false } },
+    fn,
+  );
 }
 
 export function getActiveGuestUid(): string | null {
@@ -377,11 +396,23 @@ export function wrapBlobStorageForGuests(
     get(target, prop, receiver) {
       if (prop === 'putBlob') {
         return async (input: Parameters<BlobStorageAdapter['putBlob']>[0]) => {
-          const uid = getActiveGuestUid();
+          const store = guestAls.getStore();
+          const uid = store?.uid ?? null;
           if (!uid) return target.putBlob(input);
           const reg = registerGuestAbortController(uid);
           try {
-            await consumeGuestUploadBytes(db, uid, input.buffer.byteLength, resolveConfig());
+            const cfg = resolveConfig();
+            const precharged = store?.prechargedUpload;
+            if (precharged && !precharged.blobConsumed && input.buffer.byteLength <= precharged.chargedBytes) {
+              // Multipart upload already charged these bytes once; still verify session active.
+              precharged.blobConsumed = true;
+              const active = await isSessionStillActiveRow(db, uid, cfg.idleMinutes);
+              if (!active) {
+                throw new GuestError(401, 'GUEST_SESSION_ENDED', GUEST_SESSION_ENDED_MESSAGE);
+              }
+            } else {
+              await consumeGuestUploadBytes(db, uid, input.buffer.byteLength, cfg);
+            }
             if (reg.signal.aborted) {
               throw new GuestError(401, 'GUEST_SESSION_ENDED', GUEST_SESSION_ENDED_MESSAGE);
             }

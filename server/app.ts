@@ -51,7 +51,7 @@ import { createMultimodalSlicerSkill } from './skills/multimodal-slicer/handler'
 import { createSkillRegistry, withAppModalityParser, type SkillRegistry } from './skills/registry';
 import { createWorkspaceEventBus, type WorkspaceEventBus } from './events/workspaceBus';
 import { createMcpRouter } from './routes/mcp';
-import { createCloudAuthRouterAndMiddleware, type AuthenticatedCloudUser } from './auth/cloudAuth';
+import { createCloudAuthRouterAndMiddleware, enforceGuestNoStoreHeaders, type AuthenticatedCloudUser } from './auth/cloudAuth';
 import { contentTypeForPdfjsAsset, resolvePdfjsDevAssetPath } from './pdfjsAssets';
 export { resolvePdfjsDevAssetPath, containsNullByte, formatSafePrimitive };
 import { createHostSetupService } from './mcp/hostSetupService';
@@ -506,8 +506,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   }));
   apiRouter.use((req: Request, res: Response, next: NextFunction) => {
     if (getActiveGuestUid() || (req as { cloudUser?: { isGuest?: boolean } }).cloudUser?.isGuest) {
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Pragma', 'no-cache');
+      enforceGuestNoStoreHeaders(res);
     }
     next();
   });

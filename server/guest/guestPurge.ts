@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { schema, type AppDatabase } from '../db/client';
 import { lockProjectLifecycle } from '../db/workspaceHydrator';
 import type { BlobStorageAdapter } from '../storage/blobStorage';
@@ -15,6 +15,8 @@ import { abortAllGuestWork, extractPgRows, runInGuestContext } from './guestWork
 
 const DEFAULT_SECOND_PASS_DELAY_MS = 5 * 60_000;
 const DEFAULT_PURGE_TIMEOUT_MS = 8_000;
+const DEFAULT_INLINE_LEASE_BUFFER_MS = 5_000;
+const DEFAULT_SWEEP_LEASE_MS = 30_000;
 const DEFAULT_RETRY_BACKOFF_SCHEDULE_MS: ReadonlyArray<number> = [
   60_000,
   300_000,
@@ -31,6 +33,7 @@ export interface CreateGuestRuntimeOptions {
   onEvictProjectCaches?: (projectIds: string[]) => void;
   secondPassDelayMs?: number;
   purgeTimeoutMs?: number;
+  inlineLeaseMs?: number;
   retryBackoffScheduleMs?: ReadonlyArray<number>;
   touchThrottleMs?: number;
 }
@@ -45,6 +48,19 @@ export interface GuestRuntimeInstance extends GuestRuntime {
 function isPgDeadlockError(err: unknown): boolean {
   const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
   return e?.code === '40P01' || e?.cause?.code === '40P01';
+}
+
+function isPgLockTimeoutError(err: unknown): boolean {
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
+  return e?.code === '55P03' || e?.cause?.code === '55P03';
+}
+
+const pgNowPlusMs = (ms: number) =>
+  ms <= 0
+    ? sql`NOW()`
+    : sql`NOW() + (${Math.floor(ms)}::double precision * interval '1 millisecond')`;
+function makeLeaseMarker(): string {
+  return `LEASE:${crypto.randomBytes(6).toString('hex')}`;
 }
 
 function errorCodeOf(err: unknown): string {
@@ -99,6 +115,8 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
   const secondPassDelayMs = options.secondPassDelayMs
     ?? parsePositiveMs(env.FIELDNOTES_GUEST_SECOND_PASS_DELAY_MS, DEFAULT_SECOND_PASS_DELAY_MS);
   const purgeTimeoutMs = options.purgeTimeoutMs ?? DEFAULT_PURGE_TIMEOUT_MS;
+  const inlineLeaseMs = options.inlineLeaseMs
+    ?? Math.max(purgeTimeoutMs + DEFAULT_INLINE_LEASE_BUFFER_MS, 15_000);
   const retryBackoffScheduleMs = options.retryBackoffScheduleMs?.length
     ? options.retryBackoffScheduleMs
     : DEFAULT_RETRY_BACKOFF_SCHEDULE_MS;
@@ -111,6 +129,7 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
 
   const purgeJobBlobs = async (
     jobId: string,
+    leaseMarker: string,
     projectIds: string[],
     pass: number,
     attempts: number,
@@ -118,16 +137,23 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
   ): Promise<GuestEndStatus> => {
     const uniqueProjectIds = Array.from(new Set(projectIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
     if (uniqueProjectIds.length === 0) {
-      await db.delete(schema.guestPurgeJobs).where(eq(schema.guestPurgeJobs.id, jobId));
+      await db
+        .delete(schema.guestPurgeJobs)
+        .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)));
       return 'cleared';
     }
 
     let existingSet = new Set<string>();
     try {
-      const existingRows = await db
-        .select({ id: schema.projects.id })
-        .from(schema.projects)
-        .where(inArray(schema.projects.id, uniqueProjectIds));
+      const remainingBeforeSelect = deadlineMs - Date.now();
+      if (remainingBeforeSelect <= 0) throw new PurgeTimeoutError();
+      const existingRows = await runWithTimeout(
+        db
+          .select({ id: schema.projects.id })
+          .from(schema.projects)
+          .where(inArray(schema.projects.id, uniqueProjectIds)),
+        remainingBeforeSelect,
+      );
       existingSet = new Set(existingRows.map((r) => r.id));
     } catch (err) {
       const delayMs = retryBackoffScheduleMs[Math.min(attempts, retryBackoffScheduleMs.length - 1)]!;
@@ -135,10 +161,10 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
         .update(schema.guestPurgeJobs)
         .set({
           attempts: attempts + 1,
-          nextAttemptAt: new Date(Date.now() + delayMs),
+          nextAttemptAt: pgNowPlusMs(delayMs),
           lastErrorCode: errorCodeOf(err),
         })
-        .where(eq(schema.guestPurgeJobs.id, jobId));
+        .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)));
       return 'finishing';
     }
 
@@ -168,17 +194,31 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
 
     if (allSucceeded) {
       if (pass === 1) {
+        // Ownership-checked transition: only advance Pass 1 -> Pass 2 if we still hold our lease.
         await db
           .update(schema.guestPurgeJobs)
           .set({
             pass: 2,
             attempts: 0,
-            nextAttemptAt: new Date(Date.now() + secondPassDelayMs),
+            nextAttemptAt: pgNowPlusMs(secondPassDelayMs),
             lastErrorCode: null,
           })
-          .where(eq(schema.guestPurgeJobs.id, jobId));
+          .where(
+            and(
+              eq(schema.guestPurgeJobs.id, jobId),
+              eq(schema.guestPurgeJobs.pass, 1),
+              eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker),
+            ),
+          );
       } else {
-        await db.delete(schema.guestPurgeJobs).where(eq(schema.guestPurgeJobs.id, jobId));
+        await db
+          .delete(schema.guestPurgeJobs)
+          .where(
+            and(
+              eq(schema.guestPurgeJobs.id, jobId),
+              eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker),
+            ),
+          );
       }
       return 'cleared';
     }
@@ -188,14 +228,19 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
       .update(schema.guestPurgeJobs)
       .set({
         attempts: attempts + 1,
-        nextAttemptAt: new Date(Date.now() + delayMs),
+        nextAttemptAt: pgNowPlusMs(delayMs),
         lastErrorCode: lastErrorCode ?? 'PURGE_FAILED',
       })
-      .where(eq(schema.guestPurgeJobs.id, jobId));
+      .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)));
     return 'finishing';
   };
 
-  const end = async (uid: string, _reason: GuestEndReason): Promise<GuestEndStatus> => {
+  const endWithDeadline = async (
+    uid: string,
+    _reason: GuestEndReason,
+    deadlineMs: number,
+    enforceLockDeadline: boolean,
+  ): Promise<GuestEndStatus> => {
     // Safety redline (§C7 / T21): reject any invalid session id before touching DB or storage.
     if (typeof uid !== 'string' || !GUEST_UID_RE.test(uid)) {
       throw new Error(`Refusing to purge invalid guest uid: "${String(uid)}"`);
@@ -221,11 +266,24 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     }
 
     // Phase 3 (Tx 2): lock lifecycle + content tables (incl. agent_messages) in canonical order,
-    // collect project IDs, queue durable blob purge job, and delete the guest_sessions row (cascading).
-    let txResult: { projectIds: string[]; jobId: string | null; alreadyPurged: boolean } | null = null;
+    // collect project IDs, queue durable blob purge job WITH an inline lease (P1-10),
+    // and delete the guest_sessions row (cascading).
+    let txResult: {
+      projectIds: string[];
+      jobId: string | null;
+      leaseMarker: string | null;
+      alreadyPurged: boolean;
+    } | null = null;
     for (let attempt = 0; attempt <= MAX_DEADLOCK_RETRIES; attempt++) {
+      if (enforceLockDeadline && Date.now() >= deadlineMs) {
+        return 'finishing';
+      }
       try {
         txResult = await db.transaction(async (tx) => {
+          if (enforceLockDeadline) {
+            const remLockMs = Math.max(50, Math.floor(deadlineMs - Date.now()));
+            await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${remLockMs}ms'`));
+          }
           await lockProjectLifecycle(tx as unknown as AppDatabase);
           await tx.execute(
             sql`LOCK TABLE sources, source_anchors, data_slices, project_themes, agent_messages IN ROW EXCLUSIVE MODE`,
@@ -239,7 +297,12 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
             `),
           );
           if (sessRows.length === 0) {
-            return { projectIds: [] as string[], jobId: null as string | null, alreadyPurged: true };
+            return {
+              projectIds: [] as string[],
+              jobId: null as string | null,
+              leaseMarker: null as string | null,
+              alreadyPurged: true,
+            };
           }
           const existingRows = await tx
             .select({ id: schema.projects.id })
@@ -255,25 +318,33 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
             ]),
           );
           let jobId: string | null = null;
+          let leaseMarker: string | null = null;
           if (projectIds.length > 0) {
             jobId = `gpj_${crypto.randomUUID()}`;
+            leaseMarker = makeLeaseMarker();
             await tx.insert(schema.guestPurgeJobs).values({
               id: jobId,
               projectIds,
               pass: 1,
               attempts: 0,
-              nextAttemptAt: new Date(),
-              lastErrorCode: null,
+              nextAttemptAt: pgNowPlusMs(inlineLeaseMs),
+              lastErrorCode: leaseMarker,
             });
           }
           // Cascading FK deletes projects and all 15 child tables; never DELETE FROM projects by owner_uid.
           await tx.execute(sql`DELETE FROM guest_sessions WHERE id = ${uid}`);
-          return { projectIds, jobId, alreadyPurged: false };
+          return { projectIds, jobId, leaseMarker, alreadyPurged: false };
         });
         break;
       } catch (err) {
+        if (enforceLockDeadline && isPgLockTimeoutError(err)) {
+          return 'finishing';
+        }
         if (isPgDeadlockError(err) && attempt < MAX_DEADLOCK_RETRIES) {
           const jitterMs = 20 + Math.floor(Math.random() * 60) * (attempt + 1);
+          if (enforceLockDeadline && Date.now() + jitterMs >= deadlineMs) {
+            return 'finishing';
+          }
           await sleepMs(jitterMs);
           continue;
         }
@@ -281,11 +352,11 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
       }
     }
 
-    if (!txResult || txResult.alreadyPurged || txResult.projectIds.length === 0 || !txResult.jobId) {
+    if (!txResult || txResult.alreadyPurged || txResult.projectIds.length === 0 || !txResult.jobId || !txResult.leaseMarker) {
       return 'cleared';
     }
 
-    // Phase 4: evict in-memory caches and delete blobs within budget.
+    // Phase 4: evict in-memory caches and delete blobs within the single shared deadline.
     try {
       onEvictProjectCaches?.(txResult.projectIds);
     } catch {
@@ -294,18 +365,25 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
 
     return purgeJobBlobs(
       txResult.jobId,
+      txResult.leaseMarker,
       txResult.projectIds,
       1,
       0,
-      Date.now() + purgeTimeoutMs,
+      deadlineMs,
     );
   };
 
-  const processPendingPurgeJobs = async (opts?: { maxJobs?: number; budgetMs?: number }): Promise<number> => {
-    if (closed) return 0;
-    const maxJobs = Math.max(1, Math.floor(opts?.maxJobs ?? 4));
-    const budgetMs = Math.max(100, Math.floor(opts?.budgetMs ?? purgeTimeoutMs));
-    const deadlineMs = Date.now() + budgetMs;
+  const end = async (uid: string, reason: GuestEndReason): Promise<GuestEndStatus> =>
+    endWithDeadline(uid, reason, Date.now() + purgeTimeoutMs, false);
+
+  const processPendingPurgeJobsWithDeadline = async (
+    maxJobs: number,
+    deadlineMs: number,
+  ): Promise<number> => {
+    if (closed || Date.now() >= deadlineMs) return 0;
+    const safeMaxJobs = Math.max(1, Math.floor(maxJobs));
+    const leaseMarker = makeLeaseMarker();
+    const claimLeaseMs = Math.max(DEFAULT_SWEEP_LEASE_MS, Math.max(100, deadlineMs - Date.now()) + 5_000);
 
     const claimed = extractPgRows<{
       id: string;
@@ -319,11 +397,12 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
           FROM guest_purge_jobs
           WHERE next_attempt_at <= NOW()
           ORDER BY next_attempt_at ASC
-          LIMIT ${maxJobs}::integer
+          LIMIT ${safeMaxJobs}::integer
           FOR UPDATE SKIP LOCKED
         )
         UPDATE guest_purge_jobs gpj
-        SET next_attempt_at = NOW() + interval '30 seconds'
+        SET next_attempt_at = NOW() + (${Math.floor(claimLeaseMs)}::double precision * interval '1 millisecond'),
+            last_error_code = ${leaseMarker}
         FROM due
         WHERE gpj.id = due.id
         RETURNING gpj.id, gpj.project_ids, gpj.pass, gpj.attempts
@@ -336,8 +415,8 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
         // Return unclaimed lease back to NOW() if we ran out of budget before touching this job.
         await db
           .update(schema.guestPurgeJobs)
-          .set({ nextAttemptAt: new Date() })
-          .where(eq(schema.guestPurgeJobs.id, job.id))
+          .set({ nextAttemptAt: sql`NOW()`, lastErrorCode: null })
+          .where(and(eq(schema.guestPurgeJobs.id, job.id), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)))
           .catch(() => {});
         continue;
       }
@@ -347,10 +426,23 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
       } catch {
         // Ignore cache eviction errors during sweep.
       }
-      await purgeJobBlobs(job.id, pids, Number(job.pass ?? 1), Number(job.attempts ?? 0), deadlineMs);
+      await purgeJobBlobs(
+        job.id,
+        leaseMarker,
+        pids,
+        Number(job.pass ?? 1),
+        Number(job.attempts ?? 0),
+        deadlineMs,
+      );
       processed += 1;
     }
     return processed;
+  };
+
+  const processPendingPurgeJobs = async (opts?: { maxJobs?: number; budgetMs?: number }): Promise<number> => {
+    const maxJobs = Math.max(1, Math.floor(opts?.maxJobs ?? 4));
+    const budgetMs = Math.max(100, Math.floor(opts?.budgetMs ?? purgeTimeoutMs));
+    return processPendingPurgeJobsWithDeadline(maxJobs, Date.now() + budgetMs);
   };
 
   const sweep = async (opts: { maxSessions: number; budgetMs: number }): Promise<void> => {
@@ -382,14 +474,11 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
 
     for (const row of claimedSessions) {
       if (closed || Date.now() >= deadlineMs) break;
-      await end(row.id, 'expired').catch(() => {});
+      await endWithDeadline(row.id, 'expired', deadlineMs, true).catch(() => {});
     }
 
     if (!closed && Date.now() < deadlineMs) {
-      await processPendingPurgeJobs({
-        maxJobs: maxSessions,
-        budgetMs: Math.max(100, deadlineMs - Date.now()),
-      }).catch(() => {});
+      await processPendingPurgeJobsWithDeadline(maxSessions, deadlineMs).catch(() => {});
     }
 
     if (!closed && Date.now() < deadlineMs) {

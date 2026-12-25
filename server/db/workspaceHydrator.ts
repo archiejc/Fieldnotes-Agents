@@ -47,7 +47,7 @@ import type {
   UserGraphOverrideRecord,
 } from '../../src/domain/apiTypes';
 import type { StudioState } from '../../src/domain/workspace';
-import { hasGuestUidPrefix } from '../guest/contract';
+import { GUEST_UID_RE, GuestError, hasGuestUidPrefix } from '../guest/contract';
 import { BlobDeletionError, type BlobStorageAdapter } from '../storage/blobStorage';
 import type { AppDatabase } from './client';
 import * as schema from './schema';
@@ -1124,10 +1124,35 @@ export async function lockProjectLifecycle(db: AppDatabase): Promise<void> {
   await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:project-lifecycle'))`);
 }
 
+export async function assertGuestProjectLimitInTx(
+  tx: AppDatabase,
+  ownerUid: string | null | undefined,
+  maxProjectsForGuest: number | undefined,
+): Promise<void> {
+  if (!ownerUid || !GUEST_UID_RE.test(ownerUid) || maxProjectsForGuest === undefined) return;
+  const res = await tx.execute(sql`
+    SELECT COUNT(*)::int AS cnt
+    FROM projects
+    WHERE owner_uid = ${ownerUid}
+  `);
+  const rows = Array.isArray(res)
+    ? (res as Array<{ cnt?: number | string }>)
+    : ((res as { rows?: Array<{ cnt?: number | string }> }).rows ?? []);
+  const activeCount = Number(rows[0]?.cnt ?? 0);
+  if (activeCount >= maxProjectsForGuest) {
+    throw new GuestError(
+      429,
+      'GUEST_LIMIT_REACHED',
+      `Guest visits can keep up to ${maxProjectsForGuest} projects. Delete one or sign in with Google to continue.`,
+    );
+  }
+}
+
 export interface CreateBlankProjectInput {
   id?: string; title: string; description?: string;
   ownerUid?: string | null; ownerEmail?: string | null; visibility?: 'private' | 'team';
   workspaceDir?: string | null;
+  maxProjectsForGuest?: number;
 }
 export async function createBlankProject(
   db: AppDatabase,
@@ -1139,6 +1164,7 @@ export async function createBlankProject(
   const isGuestOwner = hasGuestUidPrefix(scopedOwner);
   const now = new Date();
   const inserted = await runProjectMutation(db, async (tx) => {
+    await assertGuestProjectLimitInTx(tx, scopedOwner, input.maxProjectsForGuest);
     if (scopedOwner) {
       await tx.update(schema.projects).set({ isActive: false }).where(eq(schema.projects.ownerUid, scopedOwner));
     } else {
@@ -1187,6 +1213,18 @@ export async function deleteProject(
     const [deleted] = await tx.delete(schema.projects).where(eq(schema.projects.id, projectId))
       .returning({ id: schema.projects.id, ownerUid: schema.projects.ownerUid });
     if (!deleted) throw new ProjectNotFoundError(projectId);
+    // Atomically record deleted guest project ID inside the same lifecycle transaction
+    // so a concurrent guest exit always observes either the project row or its tombstone (P1-9).
+    if (deleted.ownerUid && GUEST_UID_RE.test(deleted.ownerUid)) {
+      await tx.execute(sql`
+        UPDATE guest_sessions
+        SET deleted_project_ids = CASE
+          WHEN ${deleted.id} = ANY(deleted_project_ids) THEN deleted_project_ids
+          ELSE array_append(deleted_project_ids, ${deleted.id})
+        END
+        WHERE id = ${deleted.ownerUid}
+      `);
+    }
     const scopedOwner = ownerUid?.trim() || deleted.ownerUid?.trim() || null;
     const isGuestOwner = hasGuestUidPrefix(scopedOwner);
     const nextBase = tx.select({
@@ -1342,6 +1380,7 @@ export interface ImportProjectBundleOptions {
   ownerUid?: string | null;
   ownerEmail?: string | null;
   visibility?: 'private' | 'team';
+  maxProjectsForGuest?: number;
 }
 
 const OVERWRITE_DELETE_ORDER = [
@@ -1411,6 +1450,7 @@ export async function importProjectBundle(
       if (!existingRow) throw new ProjectNotFoundError(targetProjectId);
       for (const tbl of OVERWRITE_DELETE_ORDER) await tx.delete(tbl).where(eq(tbl.projectId, targetProjectId));
     } else {
+      await assertGuestProjectLimitInTx(tx, opts.ownerUid?.trim() || null, opts.maxProjectsForGuest);
       const requestedNewId = typeof opts.projectId === 'string' ? opts.projectId.trim() : '';
       if (requestedNewId) {
         const existing = await tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, requestedNewId)).limit(1);

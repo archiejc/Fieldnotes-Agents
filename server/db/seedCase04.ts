@@ -22,7 +22,7 @@ import { createInitialStudioState, formatArtifactAsMarkdown } from '../../src/do
 import { EMBEDDING_DIMENSIONS, normalizeEmbeddingTo768 } from '../skills/types';
 import type { AppDatabase } from './client';
 import * as schema from './schema';
-import { invalidateActiveProjectIdCache, lockProjectLifecycle } from './workspaceHydrator';
+import { assertGuestProjectLimitInTx, invalidateActiveProjectIdCache, lockProjectLifecycle } from './workspaceHydrator';
 
 export { CASE_04_PROJECT_ID };
 export const DETERMINISTIC_EMBEDDING_SPACE_ID = 'deterministic-hash-768';
@@ -224,6 +224,7 @@ export async function seedCase04(
     ownerUid?: string | null;
     ownerEmail?: string | null;
     visibility?: 'private' | 'team';
+    maxProjectsForGuest?: number;
   } = {},
 ): Promise<{ seeded: boolean; projectId: string }> {
   invalidateActiveProjectIdCache(db);
@@ -247,6 +248,7 @@ export async function seedCase04(
       if (ownedSample) {
         return { seeded: false, projectId: ownedSample.id };
       }
+      await assertGuestProjectLimitInTx(tx, scopedOwnerUid, opts.maxProjectsForGuest);
       const existingIds = new Set(existingProjects.map((p) => p.id));
       if (existingIds.has(CASE_04_PROJECT_ID)) {
         let n = 2;

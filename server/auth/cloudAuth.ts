@@ -56,9 +56,78 @@ export function normalizeAuthPath(rawPath: string): { normalized: string; lower:
   return { normalized, lower: normalized.toLowerCase() };
 }
 
+const GUEST_NO_STORE_GUARDED = Symbol('fieldnotes.guestNoStoreGuarded');
+
+function ensureNoStoreDirective(value: unknown): string {
+  const parts = Array.isArray(value)
+    ? value.map((v) => String(v).trim()).filter(Boolean)
+    : typeof value === 'string' && value.trim()
+      ? [value.trim()]
+      : [];
+  const joined = parts.join(', ');
+  if (!joined) return 'no-store';
+  return /\bno-store\b/i.test(joined) ? joined : `no-store, ${joined}`;
+}
+
+/**
+ * Enforces `Cache-Control: no-store` and `Pragma: no-cache` on a response and
+ * guards downstream `setHeader` / `writeHead` calls so streaming or caching
+ * handlers (e.g. Sidekick SSE, 304 conditional reads) can never drop `no-store` (P1-4).
+ */
+export function enforceGuestNoStoreHeaders(res: Response): void {
+  const marked = res as Response & { [GUEST_NO_STORE_GUARDED]?: boolean };
+  if (marked[GUEST_NO_STORE_GUARDED]) {
+    if (!/\bno-store\b/i.test(String(res.getHeader('Cache-Control') ?? ''))) {
+      res.setHeader('Cache-Control', ensureNoStoreDirective(res.getHeader('Cache-Control')));
+    }
+    return;
+  }
+  marked[GUEST_NO_STORE_GUARDED] = true;
+
+  const origSetHeader = res.setHeader.bind(res);
+  res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+    if (typeof name === 'string' && name.toLowerCase() === 'cache-control') {
+      return origSetHeader(name, ensureNoStoreDirective(value));
+    }
+    return origSetHeader(name, value);
+  }) as typeof res.setHeader;
+
+  const origWriteHead = res.writeHead.bind(res);
+  res.writeHead = ((statusCode: number, ...args: unknown[]) => {
+    const lastIdx = args.length - 1;
+    if (lastIdx >= 0) {
+      const maybeHeaders = args[lastIdx];
+      if (maybeHeaders && typeof maybeHeaders === 'object' && !Array.isArray(maybeHeaders)) {
+        const hdrObj = { ...(maybeHeaders as Record<string, unknown>) };
+        const existingKey = Object.keys(hdrObj).find((k) => k.toLowerCase() === 'cache-control');
+        if (existingKey) {
+          hdrObj[existingKey] = ensureNoStoreDirective(hdrObj[existingKey]);
+        } else {
+          hdrObj['Cache-Control'] = ensureNoStoreDirective(res.getHeader('Cache-Control'));
+        }
+        const hasPragma = Object.keys(hdrObj).some((k) => k.toLowerCase() === 'pragma');
+        if (!hasPragma && !res.getHeader('Pragma')) {
+          hdrObj['Pragma'] = 'no-cache';
+        }
+        args[lastIdx] = hdrObj;
+      } else if (!/\bno-store\b/i.test(String(res.getHeader('Cache-Control') ?? ''))) {
+        origSetHeader('Cache-Control', ensureNoStoreDirective(res.getHeader('Cache-Control')));
+      }
+    } else if (!/\bno-store\b/i.test(String(res.getHeader('Cache-Control') ?? ''))) {
+      origSetHeader('Cache-Control', ensureNoStoreDirective(res.getHeader('Cache-Control')));
+    }
+    if (!res.getHeader('Pragma')) {
+      origSetHeader('Pragma', 'no-cache');
+    }
+    return (origWriteHead as (...a: unknown[]) => Response)(statusCode, ...args);
+  }) as typeof res.writeHead;
+
+  origSetHeader('Cache-Control', ensureNoStoreDirective(res.getHeader('Cache-Control')));
+  origSetHeader('Pragma', 'no-cache');
+}
+
 const setNoStoreHeaders = (res: Response): void => {
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Pragma', 'no-cache');
+  enforceGuestNoStoreHeaders(res);
 };
 
 export const isCloudAuthEnabled = (env: Record<string, string | undefined> = process.env): boolean =>
@@ -331,10 +400,15 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
     }
     triggerSweepBestEffort();
     const guestConfig = readGuestLimitsConfig(env);
+    const bearer = extractBearerToken(req);
+    const cookieVal = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]?.trim() || null;
+    if (bearer?.startsWith(GUEST_TOKEN_PREFIX) || (!bearer && cookieVal?.startsWith(GUEST_TOKEN_PREFIX))) {
+      setNoStoreHeaders(res);
+    }
     const cred = await verifyCredential(req);
     if (cred.kind === 'guest') {
+      setNoStoreHeaders(res);
       if (cred.source === 'bearer') {
-        setNoStoreHeaders(res);
         res.status(200).json({
           mode: 'firebase',
           firebaseConfig,
@@ -344,7 +418,8 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
         } satisfies CloudAuthConfigResponse);
         return;
       }
-      // Cookie-only guest requests must NOT hydrate user on /auth/config (§F2).
+      // Cookie-only guest requests must NOT hydrate user on /auth/config (§F2),
+      // while still enforcing Cache-Control: no-store (P1-4).
       res.status(200).json({
         mode: 'firebase',
         firebaseConfig,
@@ -380,8 +455,7 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
       res.status(404).json({ errorCode: 'GUEST_DISABLED', code: 'GUEST_DISABLED', message: 'Guest access is only available in cloud mode.' });
       return;
     }
-    const rawAuth = req.headers.authorization;
-    if (rawAuth !== undefined && String(rawAuth).trim() !== '') {
+    if (req.headers.authorization !== undefined) {
       res.status(400).json({ errorCode: 'BAD_REQUEST', code: 'BAD_REQUEST', message: 'Do not send an Authorization header when starting a guest visit.' });
       return;
     }

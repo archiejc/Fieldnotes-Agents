@@ -14,8 +14,10 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import express from 'express';
 import { createDatabase, schema, type AppDatabase } from '../../db/client';
-import { seedCase04IfEmpty } from '../../db/seedCase04';
+import { seedCase04, seedCase04IfEmpty } from '../../db/seedCase04';
+import { createBlankProject, deleteProject, exportProjectBundle, importProjectBundle } from '../../db/workspaceHydrator';
 import { createWorkspaceEventBus } from '../../events/workspaceBus';
+import { createGuestSessionStore } from '../guestSessions';
 import { createMcpRouter } from '../../routes/mcp';
 import { evictPdfPageCacheForProjects } from '../../routes/sources';
 import { recordSkillRun } from '../../skills/shared';
@@ -1120,7 +1122,67 @@ describe('Slice B: Guest Purge, In-Flight Cancellation, Lock Ordering, Quotas & 
     }
   });
 
-  it('T13 (real Postgres): 2 instances, 100 rounds of concurrent upload + agent_messages write + guest exit leave zero residue', async (t) => {
+  it('P2-1: sweep() enforces a single shared deadline across end() blob deletion and defers unfinished work', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-guest-p21-'));
+    try {
+      const innerBlobs = new LocalFsBlobStorage(tmpDir);
+      let slowDelete = true;
+      const slowBlobs = new Proxy(innerBlobs, {
+        get(target, prop, receiver) {
+          if (prop === 'deleteProjectBlobs') {
+            return async (pid: string) => {
+              if (slowDelete) {
+                await new Promise((r) => setTimeout(r, 1_500));
+              }
+              await target.deleteProjectBlobs(pid);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      }) as BlobStorageAdapter;
+
+      const uid = makeGuestUid();
+      await insertGuestSession(dbCtx.db, uid, {
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+      await seedFullProjectTree(dbCtx.db, innerBlobs, uid, 'p21-proj', 'p21');
+
+      const runtime = createGuestRuntime({
+        db: dbCtx.db,
+        blobStorage: slowBlobs,
+        purgeTimeoutMs: 8_000,
+        secondPassDelayMs: 0,
+        retryBackoffScheduleMs: [0],
+      });
+
+      const started = Date.now();
+      await runtime.sweep({ maxSessions: 2, budgetMs: 300 });
+      const elapsedMs = Date.now() - started;
+      assert.ok(elapsedMs < 1_000, `Expected sweep to respect 300ms budget, took ${elapsedMs}ms`);
+
+      // Session deleted, purge job durably queued for retry on next sweep
+      const remainingSessions = await dbCtx.db.select().from(schema.guestSessions);
+      assert.equal(remainingSessions.length, 0);
+      const jobsAfterTimeout = await dbCtx.db.select().from(schema.guestPurgeJobs);
+      assert.equal(jobsAfterTimeout.length, 1);
+
+      // Next sweep (with fast storage) completes Pass 1 + Pass 2 and cleans files
+      slowDelete = false;
+      await runtime.sweep({ maxSessions: 2, budgetMs: 2_000 });
+      await runtime.sweep({ maxSessions: 2, budgetMs: 2_000 });
+      const jobsFinal = await dbCtx.db.select().from(schema.guestPurgeJobs);
+      assert.equal(jobsFinal.length, 0);
+      assert.deepEqual(await listFilesRecursive(tmpDir), []);
+      runtime.close();
+    } finally {
+      await dbCtx.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('T13 (real Postgres) + P2-4: 2 instances, 100 rounds of concurrent upload + agent_messages write + guest exit classify all outcomes and leave zero residue', async (t) => {
     const databaseUrl = process.env.FIELDNOTES_TEST_POSTGRES_URL?.trim();
     if (!databaseUrl) {
       t.skip('Set FIELDNOTES_TEST_POSTGRES_URL to run T13 real Postgres 2-instance concurrency stress test.');
@@ -1147,7 +1209,27 @@ describe('Slice B: Guest Purge, In-Flight Cancellation, Lock Ordering, Quotas & 
       });
 
       const rounds = Number(process.env.FIELDNOTES_T13_ROUNDS ?? '100') || 100;
-      let deadlockOrRaceHandled = 0;
+      const stats = {
+        uploadsSucceeded: 0,
+        messagesSucceeded: 0,
+        expectedFkOrDeadlock: 0,
+        expectedSessionEnded: 0,
+      };
+
+      const classifyExpectedRaceError = (err: unknown): void => {
+        if (err instanceof GuestError && err.code === 'GUEST_SESSION_ENDED') {
+          stats.expectedSessionEnded += 1;
+          return;
+        }
+        const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
+        const pgCode = typeof e?.code === 'string' ? e.code : typeof e?.cause?.code === 'string' ? e.cause.code : '';
+        if (pgCode === '23503' || pgCode === '40P01' || pgCode === '55P03') {
+          stats.expectedFkOrDeadlock += 1;
+          return;
+        }
+        // Any unexpected error MUST fail the test (P2-4).
+        throw err;
+      };
 
       for (let round = 0; round < rounds; round++) {
         const guestUid = makeGuestUid();
@@ -1163,10 +1245,9 @@ describe('Slice B: Guest Purge, In-Flight Cancellation, Lock Ordering, Quotas & 
 
         const wrappedBlobsA = wrapBlobStorageForGuests(blobStorage, dbCtxA.db);
 
-        // Concurrent tasks across two separate pg.Pool instances:
-        // (1) Instance A simulates upload transaction locking sources/anchors/slices/themes + writing blob
-        // (2) Instance A simulates Sidekick writing agent_messages
-        // (3) Instance B executes guest exit purge
+        // Alternate timing slightly so we deterministically exercise BOTH completed writes
+        // and race-cancelled / FK-rejected writes across the 100 rounds (P2-4).
+        const letWriterLead = round % 5 === 0;
         const uploadTask = runtimeA.runInContext(guestUid, async () => {
           try {
             await wrappedBlobsA.putBlob({
@@ -1207,8 +1288,9 @@ describe('Slice B: Guest Purge, In-Flight Cancellation, Lock Ordering, Quotas & 
                 summary: `S ${round}`,
               });
             });
-          } catch {
-            deadlockOrRaceHandled += 1;
+            stats.uploadsSucceeded += 1;
+          } catch (err) {
+            classifyExpectedRaceError(err);
           }
         });
 
@@ -1222,15 +1304,27 @@ describe('Slice B: Guest Purge, In-Flight Cancellation, Lock Ordering, Quotas & 
               stage: 'sources',
               text: `sidekick reply round ${round}`,
             });
-          } catch {
-            deadlockOrRaceHandled += 1;
+            stats.messagesSucceeded += 1;
+          } catch (err) {
+            classifyExpectedRaceError(err);
           }
         });
 
-        const exitTask = runtimeB.end(guestUid, 'exit');
+        const exitTask = (async () => {
+          if (letWriterLead) await new Promise((r) => setTimeout(r, 8));
+          return runtimeB.end(guestUid, 'exit');
+        })();
         const [, , status] = await Promise.all([uploadTask, messageTask, exitTask]);
         assert.ok(status === 'cleared' || status === 'finishing', `unexpected exit status ${status}`);
       }
+
+      // Assert deterministic coverage of both succeeded writes and intercepted/rejected races (P2-4).
+      assert.ok(stats.uploadsSucceeded > 0, `Expected >=1 completed upload, got ${JSON.stringify(stats)}`);
+      assert.ok(stats.messagesSucceeded > 0, `Expected >=1 completed message, got ${JSON.stringify(stats)}`);
+      assert.ok(
+        stats.expectedFkOrDeadlock + stats.expectedSessionEnded > 0,
+        `Expected >=1 race-intercepted writer error, got ${JSON.stringify(stats)}`,
+      );
 
       // Run final pass-2 sweep to clear any late-written blobs from uploads that raced Pass 1
       await runtimeB.sweep({ maxSessions: 200, budgetMs: 15_000 });
@@ -1257,7 +1351,315 @@ describe('Slice B: Guest Purge, In-Flight Cancellation, Lock Ordering, Quotas & 
       await dbCtxA.db.delete(schema.projects).where(eq(schema.projects.id, googleProjectId));
       runtimeA.close();
       runtimeB.close();
-      assert.ok(deadlockOrRaceHandled >= 0);
+    } finally {
+      await dbCtxA.close();
+      await dbCtxB.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('P1-5 (real Postgres): 6 concurrent guest session creates at 199 active rows admit strictly 1 and cap at 200', async (t) => {
+    const databaseUrl = process.env.FIELDNOTES_TEST_POSTGRES_URL?.trim();
+    if (!databaseUrl) {
+      t.skip('Set FIELDNOTES_TEST_POSTGRES_URL to run P1-5 real Postgres concurrent session ceiling test.');
+      return;
+    }
+
+    const dbCtxA = await createDatabase({ databaseUrl });
+    const dbCtxB = await createDatabase({ databaseUrl, runBootstrap: false });
+    try {
+      await dbCtxA.db.execute(sql`DELETE FROM guest_sessions`);
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+      const seedRows = Array.from({ length: 199 }, (_, i) => ({
+        id: makeGuestUid(),
+        tokenHash: crypto.createHash('sha256').update(`seed-199-${i}-${crypto.randomUUID()}`).digest('hex'),
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt,
+        revokedAt: null,
+        modelCalls: 0,
+        uploadBytes: 0,
+        deletedProjectIds: [] as string[],
+      }));
+      await dbCtxA.db.insert(schema.guestSessions).values(seedRows);
+
+      const env = { FIELDNOTES_AUTH_MODE: 'firebase', FIELDNOTES_GUEST_MAX_ACTIVE: '200', FIELDNOTES_GUEST_PER_IP_HOUR: '50' };
+      const storeA = createGuestSessionStore({ db: dbCtxA.db, env });
+      const storeB = createGuestSessionStore({ db: dbCtxB.db, env });
+
+      const outcomes = await Promise.allSettled([
+        storeA.create('198.51.100.1'),
+        storeB.create('198.51.100.2'),
+        storeA.create('198.51.100.3'),
+        storeB.create('198.51.100.4'),
+        storeA.create('198.51.100.5'),
+        storeB.create('198.51.100.6'),
+      ]);
+
+      const succeeded = outcomes.filter((o) => o.status === 'fulfilled');
+      const atCapacity = outcomes.filter(
+        (o) =>
+          o.status === 'rejected' &&
+          o.reason instanceof GuestError &&
+          o.reason.statusCode === 503 &&
+          o.reason.code === 'GUEST_AT_CAPACITY',
+      );
+      assert.equal(succeeded.length, 1);
+      assert.equal(atCapacity.length, 5);
+
+      const totalRows = await dbCtxA.db.select({ id: schema.guestSessions.id }).from(schema.guestSessions);
+      assert.equal(totalRows.length, 200);
+    } finally {
+      await dbCtxA.db.execute(sql`DELETE FROM guest_sessions`).catch(() => {});
+      await dbCtxA.close();
+      await dbCtxB.close();
+    }
+  });
+
+  it('P1-6 (real Postgres): 6 concurrent project creates at 4 projects admit strictly 1, cap at 5, while overwrite and sample reuse still succeed', async (t) => {
+    const databaseUrl = process.env.FIELDNOTES_TEST_POSTGRES_URL?.trim();
+    if (!databaseUrl) {
+      t.skip('Set FIELDNOTES_TEST_POSTGRES_URL to run P1-6 real Postgres concurrent project ceiling test.');
+      return;
+    }
+
+    const dbCtxA = await createDatabase({ databaseUrl });
+    const dbCtxB = await createDatabase({ databaseUrl, runBootstrap: false });
+    try {
+      const guestUid = makeGuestUid();
+      await insertGuestSession(dbCtxA.db, guestUid);
+
+      // Seed 1 sample + 3 blank projects = 4 projects total
+      const seededSample = await seedCase04(dbCtxA.db, {
+        ownerUid: guestUid,
+        ownerEmail: null,
+        visibility: 'private',
+        maxProjectsForGuest: 5,
+      });
+      assert.equal(seededSample.seeded, true);
+      for (let i = 0; i < 3; i++) {
+        await createBlankProject(dbCtxA.db, {
+          id: `p16-init-${i}-${crypto.randomBytes(3).toString('hex')}`,
+          title: `Init ${i}`,
+          ownerUid: guestUid,
+          visibility: 'private',
+          maxProjectsForGuest: 5,
+        });
+      }
+
+      // Fire 6 concurrent creates across two pools -> strictly 1 succeeds, 5 fail with 429 GUEST_LIMIT_REACHED
+      const creates = await Promise.allSettled([
+        createBlankProject(dbCtxA.db, { id: `p16-race-1-${crypto.randomBytes(3).toString('hex')}`, title: 'Race 1', ownerUid: guestUid, maxProjectsForGuest: 5 }),
+        createBlankProject(dbCtxB.db, { id: `p16-race-2-${crypto.randomBytes(3).toString('hex')}`, title: 'Race 2', ownerUid: guestUid, maxProjectsForGuest: 5 }),
+        createBlankProject(dbCtxA.db, { id: `p16-race-3-${crypto.randomBytes(3).toString('hex')}`, title: 'Race 3', ownerUid: guestUid, maxProjectsForGuest: 5 }),
+        createBlankProject(dbCtxB.db, { id: `p16-race-4-${crypto.randomBytes(3).toString('hex')}`, title: 'Race 4', ownerUid: guestUid, maxProjectsForGuest: 5 }),
+        createBlankProject(dbCtxA.db, { id: `p16-race-5-${crypto.randomBytes(3).toString('hex')}`, title: 'Race 5', ownerUid: guestUid, maxProjectsForGuest: 5 }),
+        createBlankProject(dbCtxB.db, { id: `p16-race-6-${crypto.randomBytes(3).toString('hex')}`, title: 'Race 6', ownerUid: guestUid, maxProjectsForGuest: 5 }),
+      ]);
+      const okCreates = creates.filter((r) => r.status === 'fulfilled');
+      const blockedCreates = creates.filter(
+        (r) => r.status === 'rejected' && r.reason instanceof GuestError && r.reason.statusCode === 429 && r.reason.code === 'GUEST_LIMIT_REACHED',
+      );
+      assert.equal(okCreates.length, 1);
+      assert.equal(blockedCreates.length, 5);
+
+      const ownedAfter = await dbCtxA.db.select().from(schema.projects).where(eq(schema.projects.ownerUid, guestUid));
+      assert.equal(ownedAfter.length, 5);
+
+      // Existing sample reuse at cap=5 consumes no new slot and succeeds
+      const reuseSample = await seedCase04(dbCtxA.db, {
+        ownerUid: guestUid,
+        ownerEmail: null,
+        visibility: 'private',
+        maxProjectsForGuest: 5,
+      });
+      assert.equal(reuseSample.seeded, false);
+      assert.equal(reuseSample.projectId, seededSample.projectId);
+
+      // True overwrite_existing import at cap=5 consumes no new slot and succeeds
+      const winnerId = (okCreates[0] as PromiseFulfilledResult<{ project: { id: string } }>).value.project.id;
+      const exported = await exportProjectBundle(dbCtxA.db, winnerId);
+      const overwritten = await importProjectBundle(dbCtxA.db, exported, {
+        mode: 'overwrite_existing',
+        targetProjectId: winnerId,
+        ownerUid: guestUid,
+        visibility: 'private',
+        maxProjectsForGuest: 5,
+      });
+      assert.equal(overwritten.project.id, winnerId);
+
+      // Net-new import at cap=5 MUST be rejected with 429 GUEST_LIMIT_REACHED
+      await assert.rejects(
+        () =>
+          importProjectBundle(dbCtxA.db, exported, {
+            mode: 'create_new',
+            ownerUid: guestUid,
+            visibility: 'private',
+            maxProjectsForGuest: 5,
+          }),
+        (err: unknown) => err instanceof GuestError && err.statusCode === 429 && err.code === 'GUEST_LIMIT_REACHED',
+      );
+
+      await dbCtxA.db.delete(schema.guestSessions).where(eq(schema.guestSessions.id, guestUid));
+    } finally {
+      await dbCtxA.close();
+      await dbCtxB.close();
+    }
+  });
+
+  it('P1-9 (real Postgres): deleteProject atomically records deleted_project_ids so immediate exit + pass-2 sweep deletes late-written blobs', async (t) => {
+    const databaseUrl = process.env.FIELDNOTES_TEST_POSTGRES_URL?.trim();
+    if (!databaseUrl) {
+      t.skip('Set FIELDNOTES_TEST_POSTGRES_URL to run P1-9 real Postgres atomic tombstone test.');
+      return;
+    }
+
+    const dbCtxA = await createDatabase({ databaseUrl });
+    const dbCtxB = await createDatabase({ databaseUrl, runBootstrap: false });
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-guest-p19-'));
+    try {
+      const blobStorage = new LocalFsBlobStorage(tmpDir);
+      const guestUid = makeGuestUid();
+      await insertGuestSession(dbCtxA.db, guestUid);
+      const created = await createBlankProject(dbCtxA.db, {
+        id: `p19-proj-${crypto.randomBytes(4).toString('hex')}`,
+        title: 'Delayed Write Race',
+        ownerUid: guestUid,
+        visibility: 'private',
+      });
+      const projectId = created.project.id;
+
+      // Delete project (must atomically write deleted_project_ids inside lifecycle tx)
+      await deleteProject(dbCtxA.db, blobStorage, projectId, guestUid);
+
+      // Immediately exit from second pool
+      const runtimeB = createGuestRuntime({ db: dbCtxB.db, blobStorage, secondPassDelayMs: 0 });
+      const status = await runtimeB.end(guestUid, 'exit');
+      assert.equal(status, 'cleared');
+
+      // Purge job MUST exist in pass=2 covering deleted projectId
+      const jobsAfterPass1 = await dbCtxB.db.select().from(schema.guestPurgeJobs);
+      assert.equal(jobsAfterPass1.length, 1);
+      assert.ok(jobsAfterPass1[0]!.projectIds.includes(projectId));
+      assert.equal(jobsAfterPass1[0]!.pass, 2);
+
+      // Simulate late-arriving blob written after Pass 1 listing (e.g. stopped writer)
+      await blobStorage.putBlob({
+        projectId,
+        filename: 'late-orphan.bin',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from('orphan payload'),
+      });
+      assert.ok((await listFilesRecursive(tmpDir)).length > 0);
+
+      // Pass 2 sweep deletes the late blob and removes the completed job row
+      const processed = await runtimeB.processPendingPurgeJobs({ maxJobs: 10, budgetMs: 5_000 });
+      assert.equal(processed, 1);
+      assert.deepEqual(await listFilesRecursive(tmpDir), []);
+      assert.equal((await dbCtxB.db.select().from(schema.guestPurgeJobs)).length, 0);
+      runtimeB.close();
+    } finally {
+      await dbCtxA.close();
+      await dbCtxB.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('P1-10 (real Postgres): inline Pass 1 lease prevents concurrent sweeper from repeating Pass 1, while expired lease is recovered', async (t) => {
+    const databaseUrl = process.env.FIELDNOTES_TEST_POSTGRES_URL?.trim();
+    if (!databaseUrl) {
+      t.skip('Set FIELDNOTES_TEST_POSTGRES_URL to run P1-10 real Postgres inline lease test.');
+      return;
+    }
+
+    const dbCtxA = await createDatabase({ databaseUrl });
+    const dbCtxB = await createDatabase({ databaseUrl, runBootstrap: false });
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-guest-p110-'));
+    try {
+      const innerBlobs = new LocalFsBlobStorage(tmpDir);
+      let deleteCalls = 0;
+      let releaseFirstDelete!: () => void;
+      let firstDeleteEntered!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => { firstDeleteEntered = resolve; });
+      const gatePromise = new Promise<void>((resolve) => { releaseFirstDelete = resolve; });
+
+      const gatedBlobs = new Proxy(innerBlobs, {
+        get(target, prop, receiver) {
+          if (prop === 'deleteProjectBlobs') {
+            return async (pid: string) => {
+              deleteCalls += 1;
+              if (deleteCalls === 1) {
+                firstDeleteEntered();
+                await gatePromise;
+              }
+              await target.deleteProjectBlobs(pid);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      }) as BlobStorageAdapter;
+
+      const guestUid = makeGuestUid();
+      const projectId = `p110-proj-${crypto.randomBytes(4).toString('hex')}`;
+      await insertGuestSession(dbCtxA.db, guestUid);
+      await seedFullProjectTree(dbCtxA.db, innerBlobs, guestUid, projectId, 'p110');
+
+      const runtimeA = createGuestRuntime({
+        db: dbCtxA.db,
+        blobStorage: gatedBlobs,
+        inlineLeaseMs: 20_000,
+        secondPassDelayMs: 60_000,
+      });
+      const runtimeB = createGuestRuntime({
+        db: dbCtxB.db,
+        blobStorage: gatedBlobs,
+        secondPassDelayMs: 60_000,
+      });
+
+      // Start inline end() on pool A and pause right inside Pass 1 blob deletion
+      const endPromise = runtimeA.end(guestUid, 'exit');
+      await enteredPromise;
+
+      // Pool B runs sweeper while pool A holds the inline lease -> MUST claim 0 jobs and NOT re-invoke deleteProjectBlobs
+      const claimedWhileActive = await runtimeB.processPendingPurgeJobs({ maxJobs: 4, budgetMs: 2_000 });
+      assert.equal(claimedWhileActive, 0);
+      assert.equal(deleteCalls, 1);
+
+      // Release pool A Pass 1 -> transitions cleanly to Pass 2
+      releaseFirstDelete();
+      const status = await endPromise;
+      assert.equal(status, 'cleared');
+      assert.equal(deleteCalls, 1);
+
+      const [jobPass2] = await dbCtxA.db.select().from(schema.guestPurgeJobs);
+      assert.equal(jobPass2?.pass, 2);
+
+      // Cleanup job and verify expired inline lease recovery:
+      await dbCtxA.db.delete(schema.guestPurgeJobs);
+      const guestUid2 = makeGuestUid();
+      const projectId2 = `p110-exp-${crypto.randomBytes(4).toString('hex')}`;
+      await insertGuestSession(dbCtxA.db, guestUid2);
+      await seedFullProjectTree(dbCtxA.db, innerBlobs, guestUid2, projectId2, 'p110e');
+
+      // Insert an abandoned Pass 1 job whose inline lease already expired -> sweeper takes over cleanly
+      await dbCtxA.db.delete(schema.guestSessions).where(eq(schema.guestSessions.id, guestUid2));
+      await dbCtxA.db.insert(schema.guestPurgeJobs).values({
+        id: `gpj_expired_${crypto.randomBytes(4).toString('hex')}`,
+        projectIds: [projectId2],
+        pass: 1,
+        attempts: 0,
+        nextAttemptAt: sql`NOW() - interval '5 seconds'`,
+        lastErrorCode: 'LEASE:stale001',
+      });
+      const recovered = await runtimeB.processPendingPurgeJobs({ maxJobs: 4, budgetMs: 5_000 });
+      assert.equal(recovered, 1);
+      assert.deepEqual(await listFilesRecursive(tmpDir), []);
+
+      await dbCtxA.db.delete(schema.guestPurgeJobs);
+      runtimeA.close();
+      runtimeB.close();
     } finally {
       await dbCtxA.close();
       await dbCtxB.close();
