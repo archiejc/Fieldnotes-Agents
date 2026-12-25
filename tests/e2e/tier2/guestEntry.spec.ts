@@ -580,7 +580,8 @@ test('cloud guest resilience: P1-1 fail-closed config, P1-2 restore draft retent
     await pageA.getByTestId('guest-restore-retry-btn').click();
     await expect(pageA.getByTestId('guest-session-control-btn')).toBeVisible({ timeout: 15_000 });
 
-    // --- P1-3: Expiry detected on Tab A reload broadcasts to Tab B with ZERO extra API calls on Tab B ---
+    // --- P1-2 (extended): incomplete 200 `{ mode: 'firebase' }` (missing `user`) AND generic 401 `AUTH_REQUIRED`
+    // MUST preserve drafts + token AND MUST NOT broadcast session_ended to sibling Tab B ---
     const pageB = await context.newPage();
     await pageB.goto(origin, { waitUntil: 'domcontentloaded' });
     await expect(pageB.getByTestId('guest-session-control-btn')).toBeVisible({ timeout: 15_000 });
@@ -588,6 +589,94 @@ test('cloud guest resilience: P1-1 fail-closed config, P1-2 restore draft retent
       sessionStorage.setItem('fieldnotes.work.tabBDraft1', 'tab-b-secret-1');
       sessionStorage.setItem('fieldnotes.work.tabBDraft2', 'tab-b-secret-2');
     });
+
+    // (a) Incomplete 200 `{ mode: 'firebase' }` (no `user` key) on Tab A guest restoration
+    let restoreFaultMode: 'incomplete_200' | 'generic_401' | 'none' = 'incomplete_200';
+    await pageA.route('**/api/auth/config', async (route) => {
+      const authHdr = route.request().headers()['authorization'] ?? '';
+      if (authHdr.startsWith('Bearer fng_')) {
+        if (restoreFaultMode === 'incomplete_200') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ mode: 'firebase' }),
+          });
+          return;
+        }
+        if (restoreFaultMode === 'generic_401') {
+          await route.fulfill({
+            status: 401,
+            contentType: 'application/json',
+            body: JSON.stringify({ errorCode: 'AUTH_REQUIRED', message: 'Auth required' }),
+          });
+          return;
+        }
+      }
+      await route.continue();
+    });
+
+    await pageA.reload({ waitUntil: 'domcontentloaded' });
+    await expect(pageA.getByTestId('guest-restore-retry-gate')).toBeVisible({ timeout: 15_000 });
+    expect(await pageA.locator('body').innerText()).not.toContain('内容已清除');
+    const afterIncomplete200 = await pageA.evaluate(() => ({
+      token: sessionStorage.getItem('fieldnotes.guest.token.v1'),
+      l1: localStorage.getItem('fieldnotes.work.draftLocal1'),
+      l2: localStorage.getItem('fieldnotes.work.draftLocal2'),
+      s1: sessionStorage.getItem('fieldnotes.work.draftSess1'),
+      s2: sessionStorage.getItem('fieldnotes.work.draftSess2'),
+    }));
+    expect(afterIncomplete200.token?.startsWith('fng_')).toBe(true);
+    expect(afterIncomplete200.l1).toBe('keep-local-1');
+    expect(afterIncomplete200.l2).toBe('keep-local-2');
+    expect(afterIncomplete200.s1).toBe('keep-sess-1');
+    expect(afterIncomplete200.s2).toBe('keep-sess-2');
+    // Sibling Tab B must NOT have received any end broadcast
+    await expect(pageB.getByTestId('guest-session-control-btn')).toBeVisible();
+    const tabBAfterIncomplete = await pageB.evaluate(() => ({
+      token: sessionStorage.getItem('fieldnotes.guest.token.v1'),
+      guestAttr: document.documentElement.getAttribute('data-fn-guest'),
+      d1: sessionStorage.getItem('fieldnotes.work.tabBDraft1'),
+      d2: sessionStorage.getItem('fieldnotes.work.tabBDraft2'),
+    }));
+    expect(tabBAfterIncomplete.token?.startsWith('fng_')).toBe(true);
+    expect(tabBAfterIncomplete.guestAttr).toBe('true');
+    expect(tabBAfterIncomplete.d1).toBe('tab-b-secret-1');
+    expect(tabBAfterIncomplete.d2).toBe('tab-b-secret-2');
+
+    // (b) Generic 401 `AUTH_REQUIRED` on Tab A Retry -> still preserves all drafts & no broadcast to Tab B
+    restoreFaultMode = 'generic_401';
+    await pageA.getByTestId('guest-restore-retry-btn').click();
+    await expect(pageA.getByTestId('guest-restore-retry-gate')).toBeVisible({ timeout: 15_000 });
+    expect(await pageA.locator('body').innerText()).not.toContain('内容已清除');
+    const afterGeneric401 = await pageA.evaluate(() => ({
+      token: sessionStorage.getItem('fieldnotes.guest.token.v1'),
+      l1: localStorage.getItem('fieldnotes.work.draftLocal1'),
+      l2: localStorage.getItem('fieldnotes.work.draftLocal2'),
+      s1: sessionStorage.getItem('fieldnotes.work.draftSess1'),
+      s2: sessionStorage.getItem('fieldnotes.work.draftSess2'),
+    }));
+    expect(afterGeneric401.token?.startsWith('fng_')).toBe(true);
+    expect(afterGeneric401.l1).toBe('keep-local-1');
+    expect(afterGeneric401.l2).toBe('keep-local-2');
+    expect(afterGeneric401.s1).toBe('keep-sess-1');
+    expect(afterGeneric401.s2).toBe('keep-sess-2');
+    await expect(pageB.getByTestId('guest-session-control-btn')).toBeVisible();
+    const tabBAfterGeneric401 = await pageB.evaluate(() => ({
+      token: sessionStorage.getItem('fieldnotes.guest.token.v1'),
+      d1: sessionStorage.getItem('fieldnotes.work.tabBDraft1'),
+      d2: sessionStorage.getItem('fieldnotes.work.tabBDraft2'),
+    }));
+    expect(tabBAfterGeneric401.token?.startsWith('fng_')).toBe(true);
+    expect(tabBAfterGeneric401.d1).toBe('tab-b-secret-1');
+    expect(tabBAfterGeneric401.d2).toBe('tab-b-secret-2');
+
+    // Clear route fault and click Retry -> Tab A recovers back into workspace
+    restoreFaultMode = 'none';
+    await pageA.unroute('**/api/auth/config');
+    await pageA.getByTestId('guest-restore-retry-btn').click();
+    await expect(pageA.getByTestId('guest-session-control-btn')).toBeVisible({ timeout: 15_000 });
+
+    // --- P1-3: Expiry detected on Tab A reload broadcasts to Tab B with ZERO extra API calls on Tab B ---
 
     // Expire the guest session in DB
     await appInstance.dbCtx.db.execute(sql`UPDATE guest_sessions SET expires_at = NOW() - interval '5 minutes'`);

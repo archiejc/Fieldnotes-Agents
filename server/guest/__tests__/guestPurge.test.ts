@@ -13,6 +13,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { eq, sql } from 'drizzle-orm';
 import express from 'express';
+import { createCloudAuthRouterAndMiddleware } from '../../auth/cloudAuth';
 import { createDatabase, schema, type AppDatabase } from '../../db/client';
 import { seedCase04, seedCase04IfEmpty } from '../../db/seedCase04';
 import { createBlankProject, deleteProject, exportProjectBundle, importProjectBundle } from '../../db/workspaceHydrator';
@@ -1663,6 +1664,266 @@ describe('Slice B: Guest Purge, In-Flight Cancellation, Lock Ordering, Quotas & 
     } finally {
       await dbCtxA.close();
       await dbCtxB.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('P2-3: post-commit bookkeeping error on guest_purge_jobs returns 200 finishing (never 503 promising retention) and leaves durable job recoverable', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-guest-p23-'));
+    try {
+      const blobStorage = new LocalFsBlobStorage(tmpDir);
+      const guestStore = createGuestSessionStore({ db: dbCtx.db, env: { FIELDNOTES_AUTH_MODE: 'firebase' } });
+      const { token, identity } = await guestStore.create(null);
+      await seedFullProjectTree(dbCtx.db, blobStorage, identity.uid, 'p23-proj', 'p23');
+
+      // Inject a failure ONLY on the post-commit db.update(schema.guestPurgeJobs) bookkeeping call
+      let failBookkeepingUpdate = true;
+      const faultyDb = new Proxy(dbCtx.db, {
+        get(target, prop, receiver) {
+          if (prop === 'update') {
+            return (table: unknown) => {
+              if (failBookkeepingUpdate && table === schema.guestPurgeJobs) {
+                return {
+                  set: () => ({
+                    where: async () => {
+                      throw new Error('simulated post-commit bookkeeping failure');
+                    },
+                  }),
+                };
+              }
+              return target.update(table as typeof schema.guestPurgeJobs);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      }) as AppDatabase;
+
+      const runtime = createGuestRuntime({
+        db: faultyDb,
+        blobStorage,
+        inlineLeaseMs: 10,
+        secondPassDelayMs: 0,
+      });
+
+      const app = express();
+      app.use(express.json());
+      app.use(
+        '/api',
+        createCloudAuthRouterAndMiddleware({
+          db: dbCtx.db,
+          env: { FIELDNOTES_AUTH_MODE: 'firebase' },
+          guestStore,
+          guestRuntime: runtime,
+        }),
+      );
+
+      const server = http.createServer(app);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as { port: number };
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/api/auth/guest/end`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        assert.equal(res.status, 200, 'Post-commit bookkeeping error must return 200 finishing, never 503');
+        const body = (await res.json()) as { ok: boolean; status: string };
+        assert.deepEqual(body, { ok: true, status: 'finishing' });
+
+        // Session & project deleted; durable purge job still exists for background recovery
+        assert.equal((await dbCtx.db.select().from(schema.guestSessions)).length, 0);
+        assert.equal((await dbCtx.db.select().from(schema.projects)).length, 0);
+        const jobs = await dbCtx.db.select().from(schema.guestPurgeJobs);
+        assert.equal(jobs.length, 1);
+
+        // Once the fault clears and inline lease expires, background sweep finishes and deletes the job
+        failBookkeepingUpdate = false;
+        await dbCtx.db.execute(sql`UPDATE guest_purge_jobs SET next_attempt_at = NOW() - interval '1 second'`);
+        const cleanRuntime = createGuestRuntime({ db: dbCtx.db, blobStorage, secondPassDelayMs: 0 });
+        await cleanRuntime.processPendingPurgeJobs({ maxJobs: 4, budgetMs: 5_000 });
+        await cleanRuntime.processPendingPurgeJobs({ maxJobs: 4, budgetMs: 5_000 });
+        assert.equal((await dbCtx.db.select().from(schema.guestPurgeJobs)).length, 0);
+        assert.deepEqual(await listFilesRecursive(tmpDir), []);
+        cleanRuntime.close();
+      } finally {
+        runtime.close();
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections?.();
+        });
+      }
+    } finally {
+      await dbCtx.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('New P2: wrapped putBlob translates interrupted local write to GUEST_SESSION_ENDED on concurrent exit while preserving unrelated FS errors', async () => {
+    const dbCtx = await createDatabase({ inMemory: true });
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-guest-newp2-'));
+    try {
+      const innerBlobs = new LocalFsBlobStorage(tmpDir);
+      const guestUid = makeGuestUid();
+      const projectId = `newp2-proj-${crypto.randomBytes(4).toString('hex')}`;
+      await insertGuestSession(dbCtx.db, guestUid);
+      await seedFullProjectTree(dbCtx.db, innerBlobs, guestUid, projectId, 'np2');
+
+      let pauseEntered!: () => void;
+      let releaseWrite!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => { pauseEntered = resolve; });
+      const gatePromise = new Promise<void>((resolve) => { releaseWrite = resolve; });
+
+      // Simulate LocalFsBlobStorage encountering ENOENT on rename because concurrent exit removed the dir
+      const racingBlobs = new Proxy(innerBlobs, {
+        get(target, prop, receiver) {
+          if (prop === 'putBlob') {
+            return async (input: Parameters<BlobStorageAdapter['putBlob']>[0]) => {
+              pauseEntered();
+              await gatePromise;
+              // Simulate rename ENOENT against now-deleted project directory
+              const enoent = Object.assign(new Error(`ENOENT: no such file or directory, rename '${input.projectId}'`), {
+                code: 'ENOENT',
+              });
+              throw enoent;
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      }) as BlobStorageAdapter;
+
+      const wrappedBlobs = wrapBlobStorageForGuests(racingBlobs, dbCtx.db);
+      const runtime = createGuestRuntime({ db: dbCtx.db, blobStorage: innerBlobs, secondPassDelayMs: 0 });
+
+      const putPromise = runtime.runInContext(guestUid, () =>
+        wrappedBlobs.putBlob({
+          projectId,
+          filename: 'race.bin',
+          mimeType: 'application/octet-stream',
+          buffer: Buffer.from('racing write'),
+        }),
+      );
+      await enteredPromise;
+
+      // Concurrent guest exit deletes session, project, and blobs directory
+      const exitStatus = await runtime.end(guestUid, 'exit');
+      assert.equal(exitStatus, 'cleared');
+
+      // Release paused write -> must be translated to 401 GUEST_SESSION_ENDED (NOT raw ENOENT)
+      releaseWrite();
+      await assert.rejects(
+        () => putPromise,
+        (err: unknown) => err instanceof GuestError && err.statusCode === 401 && err.code === 'GUEST_SESSION_ENDED',
+      );
+
+      await runtime.processPendingPurgeJobs({ maxJobs: 10, budgetMs: 5_000 });
+      assert.deepEqual(await listFilesRecursive(tmpDir), []);
+
+      // Control check: an unrelated FS error while guest session is STILL ACTIVE must be preserved untouched
+      const activeGuestUid = makeGuestUid();
+      await insertGuestSession(dbCtx.db, activeGuestUid);
+      const eaccesBlobs = new Proxy(innerBlobs, {
+        get(target, prop, receiver) {
+          if (prop === 'putBlob') {
+            return async () => {
+              throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      }) as BlobStorageAdapter;
+      const wrappedActive = wrapBlobStorageForGuests(eaccesBlobs, dbCtx.db);
+      await assert.rejects(
+        () =>
+          runtime.runInContext(activeGuestUid, () =>
+            wrappedActive.putBlob({
+              projectId: 'unrelated-proj',
+              filename: 'x.bin',
+              mimeType: 'application/octet-stream',
+              buffer: Buffer.from('abc'),
+            }),
+          ),
+        (err: unknown) => !(err instanceof GuestError) && (err as { code?: string })?.code === 'EACCES',
+      );
+      runtime.close();
+    } finally {
+      await dbCtx.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('P2-1 (real Postgres): two sequential lock waits stay bounded within sweep budgetMs and defer work cleanly', async (t) => {
+    const databaseUrl = process.env.FIELDNOTES_TEST_POSTGRES_URL?.trim();
+    if (!databaseUrl) {
+      t.skip('Set FIELDNOTES_TEST_POSTGRES_URL to run P2-1 real Postgres sequential lock deadline test.');
+      return;
+    }
+
+    const dbCtx = await createDatabase({ databaseUrl });
+    const dbLock1 = await createDatabase({ databaseUrl, runBootstrap: false });
+    const dbLock2 = await createDatabase({ databaseUrl, runBootstrap: false });
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fn-guest-p21-locks-'));
+    try {
+      const blobStorage = new LocalFsBlobStorage(tmpDir);
+      const guestUid = makeGuestUid();
+      const projectId = `p21-locks-${crypto.randomBytes(4).toString('hex')}`;
+      await insertGuestSession(dbCtx.db, guestUid, { expiresAt: new Date(Date.now() - 60_000) });
+      await dbCtx.db.execute(sql`UPDATE guest_sessions SET expires_at = NOW() - interval '1 minute' WHERE id = ${guestUid}`);
+      await seedFullProjectTree(dbCtx.db, blobStorage, guestUid, projectId, 'p21l');
+
+      let lock1Held!: () => void;
+      let lock2Held!: () => void;
+      let releaseLock1!: () => void;
+      let releaseLock2!: () => void;
+      const lock1Ready = new Promise<void>((r) => { lock1Held = r; });
+      const lock2Ready = new Promise<void>((r) => { lock2Held = r; });
+      const lock1Done = new Promise<void>((r) => { releaseLock1 = r; });
+      const lock2Done = new Promise<void>((r) => { releaseLock2 = r; });
+
+      // Connection 1 holds project lifecycle advisory lock (~600ms)
+      const hold1 = dbLock1.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fieldnotes:project-lifecycle'))`);
+        lock1Held();
+        await lock1Done;
+      });
+      // Connection 2 holds conflicting SHARE ROW EXCLUSIVE lock on sources (~1600ms)
+      const hold2 = dbLock2.db.transaction(async (tx) => {
+        await tx.execute(sql`LOCK TABLE sources IN SHARE ROW EXCLUSIVE MODE`);
+        lock2Held();
+        await lock2Done;
+      });
+      await Promise.all([lock1Ready, lock2Ready]);
+
+      const runtime = createGuestRuntime({ db: dbCtx.db, blobStorage, secondPassDelayMs: 0 });
+      const timer1 = setTimeout(() => releaseLock1(), 600);
+      const timer2 = setTimeout(() => releaseLock2(), 1_600);
+
+      const started = Date.now();
+      await runtime.sweep({ maxSessions: 2, budgetMs: 1_100 });
+      const elapsedMs = Date.now() - started;
+
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+      releaseLock1();
+      releaseLock2();
+      await Promise.all([hold1, hold2]);
+
+      // Sweep MUST abort lock #2 around the 1100ms total deadline (not wait 600 + 1100 = 1700ms!)
+      assert.ok(elapsedMs < 1_450, `Expected sequential two-lock sweep to stay near 1100ms budget, took ${elapsedMs}ms`);
+
+      // Session stays durably revoked so the next sweep cleans everything to 0 residue
+      await runtime.sweep({ maxSessions: 2, budgetMs: 5_000 });
+      await runtime.processPendingPurgeJobs({ maxJobs: 10, budgetMs: 5_000 });
+      assert.equal((await dbCtx.db.select().from(schema.guestSessions).where(eq(schema.guestSessions.id, guestUid))).length, 0);
+      assert.equal((await dbCtx.db.select().from(schema.projects).where(eq(schema.projects.id, projectId))).length, 0);
+      assert.deepEqual(await listFilesRecursive(tmpDir), []);
+      runtime.close();
+    } finally {
+      await dbCtx.close();
+      await dbLock1.close();
+      await dbLock2.close();
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });

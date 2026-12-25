@@ -5,12 +5,17 @@ import { afterEach, describe, it } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  ApiHttpError,
   createApiClient,
   fetchWithApiAuth,
   setApiAuthTokenProvider,
   setApiBaseUrl,
   subscribeGuestSessionEnded,
 } from '../../api/client';
+import {
+  classifyGuestRestoreConfigResponse,
+  isDefinitiveGuestTerminationError,
+} from '../CloudAuthContext';
 import { LOCALE_STORAGE_KEY } from '../../domain/i18n';
 import { THEME_STORAGE_KEY } from '../../domain/theme';
 import { GuestExitConfirmModal, GuestSessionControl } from '../../components/GuestSessionControl';
@@ -718,5 +723,47 @@ describe('Cloud Guest Entry frontend (WelcomeGate, guestSession, client, control
       bridgeB.close();
       bridgeC.close();
     }
+  });
+
+  it('P1-2: treats incomplete 200 config (missing user) and generic 401 AUTH_REQUIRED as ambiguous, never confirmed termination', () => {
+    // Incomplete or malformed 200 payloads -> ambiguous (must preserve drafts & stay on retry gate)
+    assert.equal(classifyGuestRestoreConfigResponse({ mode: 'firebase' }), 'ambiguous');
+    assert.equal(classifyGuestRestoreConfigResponse({ mode: 'firebase', user: undefined }), 'ambiguous');
+    assert.equal(classifyGuestRestoreConfigResponse({ mode: 'firebase', user: {} }), 'ambiguous');
+    assert.equal(
+      classifyGuestRestoreConfigResponse({ mode: 'firebase', user: { uid: 'u-1', email: 'a@b.com', isGuest: false } }),
+      'ambiguous',
+    );
+    assert.equal(classifyGuestRestoreConfigResponse({ mode: 'local', user: null }), 'ambiguous');
+    assert.equal(classifyGuestRestoreConfigResponse(null), 'ambiguous');
+
+    // Only explicit `{ mode: 'firebase', user: null }` is definitive ended
+    assert.equal(classifyGuestRestoreConfigResponse({ mode: 'firebase', user: null }), 'ended');
+    // Valid guest user object is active
+    assert.equal(
+      classifyGuestRestoreConfigResponse({
+        mode: 'firebase',
+        user: { uid: 'guest_00000000-0000-4000-8000-000000000001', email: null, displayName: null, photoURL: null, isGuest: true },
+      }),
+      'active',
+    );
+
+    // Only explicit 401 GUEST_SESSION_ENDED confirms termination; generic 401 AUTH_REQUIRED is NOT definitive
+    assert.equal(
+      isDefinitiveGuestTerminationError(new ApiHttpError(401, 'Ended', { errorCode: 'GUEST_SESSION_ENDED' })),
+      true,
+    );
+    assert.equal(
+      isDefinitiveGuestTerminationError(new ApiHttpError(401, 'Auth required', { errorCode: 'AUTH_REQUIRED' })),
+      false,
+    );
+    assert.equal(
+      isDefinitiveGuestTerminationError(new ApiHttpError(401, 'Unauthorized', { errorCode: 'UNAUTHORIZED' })),
+      false,
+    );
+    assert.equal(
+      isDefinitiveGuestTerminationError(new ApiHttpError(503, 'Service unavailable', { errorCode: 'GUEST_SESSION_ENDED' })),
+      false,
+    );
   });
 });

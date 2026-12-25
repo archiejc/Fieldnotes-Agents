@@ -416,7 +416,21 @@ export function wrapBlobStorageForGuests(
             if (reg.signal.aborted) {
               throw new GuestError(401, 'GUEST_SESSION_ENDED', GUEST_SESSION_ENDED_MESSAGE);
             }
-            return await target.putBlob(input);
+            try {
+              return await target.putBlob(input);
+            } catch (err) {
+              if (err instanceof GuestError) throw err;
+              // Translate local/storage write errors to GUEST_SESSION_ENDED ONLY when
+              // guest abort is set or revocation/deletion is confirmed in DB; preserve
+              // unrelated genuine filesystem errors untouched (New P2).
+              const stillActive = reg.signal.aborted
+                ? false
+                : await isSessionStillActiveRow(db, uid, cfg.idleMinutes).catch(() => true);
+              if (!stillActive) {
+                throw new GuestError(401, 'GUEST_SESSION_ENDED', GUEST_SESSION_ENDED_MESSAGE);
+              }
+              throw err;
+            }
           } finally {
             reg.dispose();
           }

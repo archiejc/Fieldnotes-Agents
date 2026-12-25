@@ -50,9 +50,22 @@ function isPgDeadlockError(err: unknown): boolean {
   return e?.code === '40P01' || e?.cause?.code === '40P01';
 }
 
-function isPgLockTimeoutError(err: unknown): boolean {
+function isPgLockOrStatementTimeoutError(err: unknown): boolean {
   const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
-  return e?.code === '55P03' || e?.cause?.code === '55P03';
+  const code = typeof e?.code === 'string' ? e.code : typeof e?.cause?.code === 'string' ? e.cause.code : '';
+  return code === '55P03' || code === '57014';
+}
+
+async function applyRemainingPgTimeouts(
+  tx: Pick<AppDatabase, 'execute'>,
+  deadlineMs: number,
+): Promise<number> {
+  const remMs = Math.floor(deadlineMs - Date.now());
+  if (remMs <= 0) throw new PurgeTimeoutError();
+  const clamped = Math.max(10, remMs);
+  await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${clamped}ms'`));
+  await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${clamped}ms'`));
+  return clamped;
 }
 
 const pgNowPlusMs = (ms: number) =>
@@ -137,10 +150,14 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
   ): Promise<GuestEndStatus> => {
     const uniqueProjectIds = Array.from(new Set(projectIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
     if (uniqueProjectIds.length === 0) {
-      await db
-        .delete(schema.guestPurgeJobs)
-        .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)));
-      return 'cleared';
+      try {
+        await db
+          .delete(schema.guestPurgeJobs)
+          .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)));
+        return 'cleared';
+      } catch {
+        return 'finishing';
+      }
     }
 
     let existingSet = new Set<string>();
@@ -164,7 +181,8 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
           nextAttemptAt: pgNowPlusMs(delayMs),
           lastErrorCode: errorCodeOf(err),
         })
-        .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)));
+        .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)))
+        .catch(() => {});
       return 'finishing';
     }
 
@@ -193,34 +211,40 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     }
 
     if (allSucceeded) {
-      if (pass === 1) {
-        // Ownership-checked transition: only advance Pass 1 -> Pass 2 if we still hold our lease.
-        await db
-          .update(schema.guestPurgeJobs)
-          .set({
-            pass: 2,
-            attempts: 0,
-            nextAttemptAt: pgNowPlusMs(secondPassDelayMs),
-            lastErrorCode: null,
-          })
-          .where(
-            and(
-              eq(schema.guestPurgeJobs.id, jobId),
-              eq(schema.guestPurgeJobs.pass, 1),
-              eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker),
-            ),
-          );
-      } else {
-        await db
-          .delete(schema.guestPurgeJobs)
-          .where(
-            and(
-              eq(schema.guestPurgeJobs.id, jobId),
-              eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker),
-            ),
-          );
+      try {
+        if (pass === 1) {
+          // Ownership-checked transition: only advance Pass 1 -> Pass 2 if we still hold our lease.
+          await db
+            .update(schema.guestPurgeJobs)
+            .set({
+              pass: 2,
+              attempts: 0,
+              nextAttemptAt: pgNowPlusMs(secondPassDelayMs),
+              lastErrorCode: null,
+            })
+            .where(
+              and(
+                eq(schema.guestPurgeJobs.id, jobId),
+                eq(schema.guestPurgeJobs.pass, 1),
+                eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker),
+              ),
+            );
+        } else {
+          await db
+            .delete(schema.guestPurgeJobs)
+            .where(
+              and(
+                eq(schema.guestPurgeJobs.id, jobId),
+                eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker),
+              ),
+            );
+        }
+        return 'cleared';
+      } catch {
+        // Post-commit bookkeeping error MUST NOT throw 503 after Tx 2 already deleted the session.
+        // The durable purge job remains queued and will be recovered once the lease expires (P2-3).
+        return 'finishing';
       }
-      return 'cleared';
     }
 
     const delayMs = retryBackoffScheduleMs[Math.min(attempts, retryBackoffScheduleMs.length - 1)]!;
@@ -231,7 +255,8 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
         nextAttemptAt: pgNowPlusMs(delayMs),
         lastErrorCode: lastErrorCode ?? 'PURGE_FAILED',
       })
-      .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)));
+      .where(and(eq(schema.guestPurgeJobs.id, jobId), eq(schema.guestPurgeJobs.lastErrorCode, leaseMarker)))
+      .catch(() => {});
     return 'finishing';
   };
 
@@ -249,14 +274,37 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     lastTouchMs.delete(uid);
 
     // Phase 1 (Tx 1): immediately revoke session so all future/concurrent checks fail.
-    const revokedRows = extractPgRows<{ id: string }>(
-      await db.execute(sql`
-        UPDATE guest_sessions
-        SET revoked_at = COALESCE(revoked_at, NOW())
-        WHERE id = ${uid}
-        RETURNING id
-      `),
-    );
+    let revokedRows: Array<{ id: string }>;
+    try {
+      if (enforceLockDeadline) {
+        if (Date.now() >= deadlineMs) return 'finishing';
+        revokedRows = await db.transaction(async (tx) => {
+          await applyRemainingPgTimeouts(tx, deadlineMs);
+          return extractPgRows<{ id: string }>(
+            await tx.execute(sql`
+              UPDATE guest_sessions
+              SET revoked_at = COALESCE(revoked_at, NOW())
+              WHERE id = ${uid}
+              RETURNING id
+            `),
+          );
+        });
+      } else {
+        revokedRows = extractPgRows<{ id: string }>(
+          await db.execute(sql`
+            UPDATE guest_sessions
+            SET revoked_at = COALESCE(revoked_at, NOW())
+            WHERE id = ${uid}
+            RETURNING id
+          `),
+        );
+      }
+    } catch (err) {
+      if (enforceLockDeadline && (err instanceof PurgeTimeoutError || isPgLockOrStatementTimeoutError(err))) {
+        return 'finishing';
+      }
+      throw err;
+    }
 
     // Phase 2: immediately cancel in-flight requests and SSE streams on this instance.
     abortAllGuestWork(uid);
@@ -266,6 +314,7 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     }
 
     // Phase 3 (Tx 2): lock lifecycle + content tables (incl. agent_messages) in canonical order,
+    // recomputing remaining lock_timeout + statement_timeout before EACH blocking step (P2-1),
     // collect project IDs, queue durable blob purge job WITH an inline lease (P1-10),
     // and delete the guest_sessions row (cascading).
     let txResult: {
@@ -281,13 +330,20 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
       try {
         txResult = await db.transaction(async (tx) => {
           if (enforceLockDeadline) {
-            const remLockMs = Math.max(50, Math.floor(deadlineMs - Date.now()));
-            await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${remLockMs}ms'`));
+            await applyRemainingPgTimeouts(tx, deadlineMs);
           }
           await lockProjectLifecycle(tx as unknown as AppDatabase);
+
+          if (enforceLockDeadline) {
+            await applyRemainingPgTimeouts(tx, deadlineMs);
+          }
           await tx.execute(
             sql`LOCK TABLE sources, source_anchors, data_slices, project_themes, agent_messages IN ROW EXCLUSIVE MODE`,
           );
+
+          if (enforceLockDeadline) {
+            await applyRemainingPgTimeouts(tx, deadlineMs);
+          }
           const sessRows = extractPgRows<{ id: string; deleted_project_ids: string[] | null }>(
             await tx.execute(sql`
               SELECT id, deleted_project_ids
@@ -337,7 +393,7 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
         });
         break;
       } catch (err) {
-        if (enforceLockDeadline && isPgLockTimeoutError(err)) {
+        if (enforceLockDeadline && (err instanceof PurgeTimeoutError || isPgLockOrStatementTimeoutError(err))) {
           return 'finishing';
         }
         if (isPgDeadlockError(err) && attempt < MAX_DEADLOCK_RETRIES) {
@@ -357,20 +413,26 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     }
 
     // Phase 4: evict in-memory caches and delete blobs within the single shared deadline.
+    // Tx 2 already committed deletion + durable purge job, so any post-commit failure
+    // safely degrades to `'finishing'` rather than throwing 503 (P2-3).
     try {
       onEvictProjectCaches?.(txResult.projectIds);
     } catch {
       // Best-effort cache eviction must never abort blob cleanup.
     }
 
-    return purgeJobBlobs(
-      txResult.jobId,
-      txResult.leaseMarker,
-      txResult.projectIds,
-      1,
-      0,
-      deadlineMs,
-    );
+    try {
+      return await purgeJobBlobs(
+        txResult.jobId,
+        txResult.leaseMarker,
+        txResult.projectIds,
+        1,
+        0,
+        deadlineMs,
+      );
+    } catch {
+      return 'finishing';
+    }
   };
 
   const end = async (uid: string, reason: GuestEndReason): Promise<GuestEndStatus> =>
@@ -385,29 +447,45 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     const leaseMarker = makeLeaseMarker();
     const claimLeaseMs = Math.max(DEFAULT_SWEEP_LEASE_MS, Math.max(100, deadlineMs - Date.now()) + 5_000);
 
-    const claimed = extractPgRows<{
+    let claimed: Array<{
       id: string;
       project_ids: string[] | null;
       pass: number;
       attempts: number;
-    }>(
-      await db.execute(sql`
-        WITH due AS (
-          SELECT id
-          FROM guest_purge_jobs
-          WHERE next_attempt_at <= NOW()
-          ORDER BY next_attempt_at ASC
-          LIMIT ${safeMaxJobs}::integer
-          FOR UPDATE SKIP LOCKED
-        )
-        UPDATE guest_purge_jobs gpj
-        SET next_attempt_at = NOW() + (${Math.floor(claimLeaseMs)}::double precision * interval '1 millisecond'),
-            last_error_code = ${leaseMarker}
-        FROM due
-        WHERE gpj.id = due.id
-        RETURNING gpj.id, gpj.project_ids, gpj.pass, gpj.attempts
-      `),
-    );
+    }>;
+    try {
+      claimed = await db.transaction(async (tx) => {
+        await applyRemainingPgTimeouts(tx, deadlineMs);
+        return extractPgRows<{
+          id: string;
+          project_ids: string[] | null;
+          pass: number;
+          attempts: number;
+        }>(
+          await tx.execute(sql`
+            WITH due AS (
+              SELECT id
+              FROM guest_purge_jobs
+              WHERE next_attempt_at <= NOW()
+              ORDER BY next_attempt_at ASC
+              LIMIT ${safeMaxJobs}::integer
+              FOR UPDATE SKIP LOCKED
+            )
+            UPDATE guest_purge_jobs gpj
+            SET next_attempt_at = NOW() + (${Math.floor(claimLeaseMs)}::double precision * interval '1 millisecond'),
+                last_error_code = ${leaseMarker}
+            FROM due
+            WHERE gpj.id = due.id
+            RETURNING gpj.id, gpj.project_ids, gpj.pass, gpj.attempts
+          `),
+        );
+      });
+    } catch (err) {
+      if (err instanceof PurgeTimeoutError || isPgLockOrStatementTimeoutError(err)) {
+        return 0;
+      }
+      throw err;
+    }
 
     let processed = 0;
     for (const job of claimed) {
@@ -452,25 +530,36 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     const deadlineMs = Date.now() + budgetMs;
     const { idleMinutes } = getLimits();
 
-    const claimedSessions = extractPgRows<{ id: string }>(
-      await db.execute(sql`
-        WITH due AS (
-          SELECT id
-          FROM guest_sessions
-          WHERE revoked_at IS NOT NULL
-             OR expires_at <= NOW()
-             OR last_seen_at <= NOW() - (${idleMinutes}::integer * interval '1 minute')
-          ORDER BY COALESCE(revoked_at, expires_at, last_seen_at) ASC
-          LIMIT ${maxSessions}::integer
-          FOR UPDATE SKIP LOCKED
-        )
-        UPDATE guest_sessions gs
-        SET revoked_at = COALESCE(gs.revoked_at, NOW())
-        FROM due
-        WHERE gs.id = due.id
-        RETURNING gs.id
-      `),
-    );
+    let claimedSessions: Array<{ id: string }> = [];
+    try {
+      claimedSessions = await db.transaction(async (tx) => {
+        await applyRemainingPgTimeouts(tx, deadlineMs);
+        return extractPgRows<{ id: string }>(
+          await tx.execute(sql`
+            WITH due AS (
+              SELECT id
+              FROM guest_sessions
+              WHERE revoked_at IS NOT NULL
+                 OR expires_at <= NOW()
+                 OR last_seen_at <= NOW() - (${idleMinutes}::integer * interval '1 minute')
+              ORDER BY COALESCE(revoked_at, expires_at, last_seen_at) ASC
+              LIMIT ${maxSessions}::integer
+              FOR UPDATE SKIP LOCKED
+            )
+            UPDATE guest_sessions gs
+            SET revoked_at = COALESCE(gs.revoked_at, NOW())
+            FROM due
+            WHERE gs.id = due.id
+            RETURNING gs.id
+          `),
+        );
+      });
+    } catch (err) {
+      if (err instanceof PurgeTimeoutError || isPgLockOrStatementTimeoutError(err)) {
+        return;
+      }
+      throw err;
+    }
 
     for (const row of claimedSessions) {
       if (closed || Date.now() >= deadlineMs) break;
@@ -482,7 +571,12 @@ export function createGuestRuntime(options: CreateGuestRuntimeOptions): GuestRun
     }
 
     if (!closed && Date.now() < deadlineMs) {
-      await db.execute(sql`DELETE FROM guest_usage_counters WHERE expires_at < NOW()`).catch(() => {});
+      await db
+        .transaction(async (tx) => {
+          await applyRemainingPgTimeouts(tx, deadlineMs);
+          await tx.execute(sql`DELETE FROM guest_usage_counters WHERE expires_at < NOW()`);
+        })
+        .catch(() => {});
     }
   };
 

@@ -144,9 +144,47 @@ function isValidFirebaseWebConfig(cfg: unknown): cfg is FirebaseWebConfigDTO {
   );
 }
 
-function isDefinitiveGuestTerminationError(err: unknown): boolean {
+export type GuestRestoreResponseOutcome = 'active' | 'ended' | 'ambiguous';
+
+/**
+ * Strictly classifies a guest-Bearer `GET /api/auth/config` payload so incomplete
+ * or malformed responses (e.g. `{ mode: 'firebase' }` missing `user`) are NEVER
+ * mistaken for confirmed session termination (P1-2).
+ */
+export function classifyGuestRestoreConfigResponse(guestCfg: unknown): GuestRestoreResponseOutcome {
+  if (!guestCfg || typeof guestCfg !== 'object' || Array.isArray(guestCfg)) {
+    return 'ambiguous';
+  }
+  const obj = guestCfg as Record<string, unknown>;
+  if (obj.mode !== 'firebase') {
+    return 'ambiguous';
+  }
+  if (!Object.prototype.hasOwnProperty.call(obj, 'user')) {
+    return 'ambiguous';
+  }
+  const userVal = obj.user;
+  if (userVal === null) {
+    return 'ended';
+  }
+  if (
+    typeof userVal === 'object' &&
+    !Array.isArray(userVal) &&
+    (userVal as Record<string, unknown>).isGuest === true &&
+    typeof (userVal as Record<string, unknown>).uid === 'string' &&
+    ((userVal as Record<string, unknown>).uid as string).trim().length > 0
+  ) {
+    return 'active';
+  }
+  return 'ambiguous';
+}
+
+/**
+ * Only an explicit `GUEST_SESSION_ENDED` 401 confirms guest termination.
+ * Generic 401s (e.g. `AUTH_REQUIRED`) or other errors stay behind the retry gate (P1-2).
+ */
+export function isDefinitiveGuestTerminationError(err: unknown): boolean {
   if (!(err instanceof ApiHttpError)) return false;
-  return err.status === 401 && (err.errorCode === 'GUEST_SESSION_ENDED' || err.errorCode === 'AUTH_REQUIRED');
+  return err.status === 401 && err.errorCode === 'GUEST_SESSION_ENDED';
 }
 
 export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -293,23 +331,26 @@ export const CloudAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       const guestCfg = await getCloudAuthConfig({ signal, token: candidateToken });
       if (isCancelled() || authOpSeqRef.current !== mySeq) return 'aborted';
-      if (!guestCfg || typeof guestCfg !== 'object' || guestCfg.mode !== 'firebase') {
-        // Malformed or unexpected response -> indeterminate, preserve drafts & offer retry (P1-2).
+      const outcome = classifyGuestRestoreConfigResponse(guestCfg);
+      if (outcome === 'ambiguous') {
+        // Incomplete/malformed response (e.g. missing `user` field) -> indeterminate:
+        // preserve token & drafts, show retry gate, NEVER broadcast session_ended (P1-2).
         guestTokenRef.current = candidateToken;
         setGuestRestoreError('Unable to verify guest session.');
+        setPdfPreviewAuthTransitioning(false);
         setReady(true);
         return 'retryable_error';
       }
       if (typeof guestCfg.guestEntryEnabled === 'boolean') {
         setGuestEntryEnabled(guestCfg.guestEntryEnabled);
       }
-      if (guestCfg.user?.isGuest) {
+      if (outcome === 'active' && guestCfg.user?.isGuest) {
         applyGuestSession(candidateToken, guestCfg.user, guestCfg.guest ?? null);
         setPdfPreviewAuthTransitioning(false);
         setReady(true);
         return 'restored';
       }
-      // Definitive server response: valid cloud config with user === null -> session truly ended (P1-2 & P1-3).
+      // Definitive server response: valid cloud config with explicit `user: null` -> session truly ended (P1-2 & P1-3).
       handleForcedGuestEnd('ended', { shouldBroadcast: true, shouldReload: false, endedToken: candidateToken });
       return 'ended';
     } catch (err) {

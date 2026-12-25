@@ -500,11 +500,23 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
       try {
         status = await endGuestSessionByUid(guestUid, 'exit');
       } catch {
-        res.status(503).json({
-          errorCode: 'GUEST_END_FAILED',
-          code: 'GUEST_END_FAILED',
-          message: 'Not cleared yet. Your work is still here. Please try again.',
-        });
+        // Only promise content is still retained if we can positively verify the session
+        // is still active and unrevoked; otherwise report unconfirmed so UI never offers
+        // Return to workspace for a deleted/revoked visit (P2-3).
+        const stillUsable = Boolean(await guestStore.resolve(bearer).catch(() => null));
+        if (stillUsable) {
+          res.status(503).json({
+            errorCode: 'GUEST_END_FAILED',
+            code: 'GUEST_END_FAILED',
+            message: 'Not cleared yet. Your work is still here. Please try again.',
+          });
+        } else {
+          res.status(503).json({
+            errorCode: 'GUEST_END_UNCONFIRMED',
+            code: 'GUEST_END_UNCONFIRMED',
+            message: 'Could not confirm whether your work was cleared. Please try again.',
+          });
+        }
         return;
       }
       clearSessionCookie(res, req);
