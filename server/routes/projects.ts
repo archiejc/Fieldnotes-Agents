@@ -9,7 +9,7 @@ import {
   type WorkspaceResponse,
 } from '../../src/domain/apiTypes';
 import { case04TemplateId } from '../../src/domain/case04Ids';
-import type { CloudAuthRequest } from '../auth/cloudAuth';
+import { canUserAccessProject, normalizeAuthPath, type CloudAuthRequest } from '../auth/cloudAuth';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
 import { seedCase04 } from '../db/seedCase04';
 import {
@@ -205,7 +205,31 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   const skillRegistry = deps.skillRegistry ?? defaultSkillRegistry;
   const db = dbCtx.db;
   const getCloudUser = (req: Request) => (req as CloudAuthRequest).cloudUser ?? null;
+  const assertProjectAccess = async (req: Request, projectId: string, mode: 'read_write' | 'owner_only', overwriteMsg = false): Promise<void> => {
+    const cloudUser = getCloudUser(req);
+    if (!cloudUser) return;
+    const access = await canUserAccessProject(db, projectId, cloudUser, mode);
+    if (access.found && !access.allowed) {
+      throw new HttpRequestError(
+        403,
+        'PROJECT_ACCESS_DENIED',
+        overwriteMsg
+          ? 'Only the project owner can overwrite an existing project.'
+          : mode === 'owner_only'
+            ? 'Only the project owner can delete this project or change its sharing visibility.'
+            : 'You do not have permission to access this private project.',
+      );
+    }
+  };
   const isDesktopReq = (req: Request): boolean => Boolean(projectMirror?.isRequestAuthorized(req));
+
+  router.param('projectId', (req, _res, next, projectId) => {
+    const normalizedPathLower = normalizeAuthPath(req.path).lower;
+    const isOwnerOnly =
+      (req.method === 'DELETE' && /^\/projects\/[^/]+$/i.test(normalizedPathLower)) ||
+      (req.method === 'PATCH' && /^\/projects\/[^/]+\/visibility$/i.test(normalizedPathLower));
+    void assertProjectAccess(req, String(projectId ?? ''), isOwnerOnly ? 'owner_only' : 'read_write').then(() => next(), next);
+  });
 
   const requireMirror = (req: Request): ProjectMirrorService => {
     if (!projectMirror || !projectMirror.isRequestAuthorized(req)) {
@@ -336,10 +360,15 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     const rawBundle = hasBundleWrapper ? req.body.bundle : req.body;
     if (!checkImportByteLimits(req, res, req.body, hasBundleWrapper, rawBundle)) return;
 
+    const envelopeOptions = hasBundleWrapper ? parseImportEnvelopeOptions(req.body) : null;
+    if (envelopeOptions?.mode === 'overwrite_existing' && envelopeOptions.targetProjectId?.trim()) {
+      await assertProjectAccess(req, envelopeOptions.targetProjectId.trim(), 'owner_only', true);
+    }
+
     let imported: ImportProjectResponse;
     try {
       const cloudUser = getCloudUser(req);
-      imported = await importProjectBundle(db, rawBundle, { ...(hasBundleWrapper ? parseImportEnvelopeOptions(req.body) : {}), ownerUid: cloudUser?.uid ?? null, ownerEmail: cloudUser?.email ?? null, visibility: 'private' });
+      imported = await importProjectBundle(db, rawBundle, { ...(envelopeOptions ?? {}), ownerUid: cloudUser?.uid ?? null, ownerEmail: cloudUser?.email ?? null, visibility: 'private' });
     } catch (err) {
       if (err instanceof ProjectBundleValidationError) throw new HttpRequestError(400, err.code, err.message, err.fieldPath);
       throw err;

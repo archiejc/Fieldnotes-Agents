@@ -27,6 +27,14 @@ export interface CloudAuthRequest extends Request {
 const SESSION_COOKIE_NAME = 'fn_session';
 const SESSION_MAX_AGE_MS = 5 * 24 * 60 * 60 * 1000;
 const PUBLIC_PATHS = new Set(['/health', '/auth/config', '/auth/session', '/auth/logout', '/mcp/skill', '/mcp']);
+const PROJECT_PATH_RE = /^\/projects\/([^/]+)(?:\/(.*))?$/i;
+
+export function normalizeAuthPath(rawPath: string): { normalized: string; lower: string } {
+  const collapsed = (rawPath || '/').replace(/\/{2,}/g, '/');
+  const withLeadingSlash = collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
+  const normalized = withLeadingSlash.length > 1 ? withLeadingSlash.replace(/\/+$/, '') : '/';
+  return { normalized, lower: normalized.toLowerCase() };
+}
 
 export const isCloudAuthEnabled = (env: Record<string, string | undefined> = process.env): boolean =>
   (env.FIELDNOTES_AUTH_MODE ?? '').trim().toLowerCase() === 'firebase';
@@ -254,7 +262,8 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
   if (!enabled) return router;
 
   router.use(async (req: CloudAuthRequest, res: Response, next: NextFunction) => {
-    if (PUBLIC_PATHS.has(req.path)) return next();
+    const { normalized: normalizedPath, lower: normalizedPathLower } = normalizeAuthPath(req.path);
+    if (PUBLIC_PATHS.has(normalizedPathLower)) return next();
     const user = await verifyCredential(req);
     if (!user) {
       res.status(401).json({ errorCode: 'AUTH_REQUIRED', code: 'AUTH_REQUIRED', message: 'Please sign in with Google to access this FieldNotes workspace.' });
@@ -267,12 +276,20 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
     await maybeClaimLegacyProjects(user);
     req.cloudUser = user;
 
-    const projMatch = /^\/projects\/([^/]+)(?:\/(.*))?$/.exec(req.path);
+    const projMatch = PROJECT_PATH_RE.exec(normalizedPath);
     if (projMatch) {
-      const rawSeg = decodeURIComponent(projMatch[1] ?? '');
-      const subPath = projMatch[2] ?? '';
-      if (rawSeg && rawSeg !== 'import' && rawSeg !== 'seed-case04') {
-        const ownerOnly = (req.method === 'DELETE' && subPath === '') || (req.method === 'PATCH' && subPath === 'visibility');
+      let rawSeg: string;
+      try {
+        rawSeg = decodeURIComponent(projMatch[1] ?? '');
+      } catch {
+        res.status(400).json({ errorCode: 'BAD_REQUEST', code: 'BAD_REQUEST', message: 'Malformed URL encoding.' });
+        return;
+      }
+      const segLower = rawSeg.toLowerCase();
+      const subPathLower = (projMatch[2] ?? '').toLowerCase();
+      const isCollectionRoute = req.method === 'POST' && subPathLower === '' && (segLower === 'import' || segLower === 'seed-case04');
+      if (rawSeg && !isCollectionRoute) {
+        const ownerOnly = (req.method === 'DELETE' && subPathLower === '') || (req.method === 'PATCH' && subPathLower === 'visibility');
         const access = await canUserAccessProject(deps.db, rawSeg, user, ownerOnly ? 'owner_only' : 'read_write');
         if (access.found && !access.allowed) {
           res.status(403).json({
@@ -287,7 +304,7 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
       }
     }
 
-    if (req.path === '/projects/import' && req.method === 'POST' && req.body && typeof req.body === 'object') {
+    if (normalizedPathLower === '/projects/import' && req.method === 'POST' && req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
       const b = req.body as Record<string, unknown>;
       if (b.mode === 'overwrite_existing' && typeof b.targetProjectId === 'string' && b.targetProjectId.trim()) {
         const access = await canUserAccessProject(deps.db, b.targetProjectId.trim(), user, 'owner_only');
