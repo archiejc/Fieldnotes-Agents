@@ -18,6 +18,7 @@ import {
   DETERMINISTIC_EMBEDDING_SPACE_ID,
 } from '../db/seedCase04';
 import { applyUserGraphOverrides, type OverrideRuleInput } from '../db/workspaceHydrator';
+import { getActiveGuestUid } from '../guest/guestWork';
 import {
   normalizeEmbeddingTo768,
   type SkillExecutionContext,
@@ -176,6 +177,11 @@ interface RecordSkillRunParams {
 }
 
 export async function recordSkillRun(db: DbOrTx, params: RecordSkillRunParams): Promise<void> {
+  const isGuestContext = Boolean(getActiveGuestUid());
+  if (isGuestContext && (params.projectExists === false || !params.projectId?.trim())) {
+    return;
+  }
+
   const completedAt = new Date();
   const latencyMs = Math.max(0, completedAt.getTime() - params.startedAt.getTime());
 
@@ -192,6 +198,10 @@ export async function recordSkillRun(db: DbOrTx, params: RecordSkillRunParams): 
     if (params.projectExists === undefined) safeProjectId = fks.projectId;
     safeProviderId = fks.providerId;
     safeMessageId = fks.messageId;
+  }
+
+  if (isGuestContext && !safeProjectId?.trim()) {
+    return;
   }
 
   await db.insert(schema.agentSkillRuns).values({

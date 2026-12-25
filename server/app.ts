@@ -43,7 +43,10 @@ import { createOntologyAndGraphRouter } from './routes/ontologyAndGraph';
 import { createParsersRouter } from './routes/parsers';
 import { createProjectsRouter, HttpRequestError } from './routes/projects';
 import { createSidekickRouter } from './routes/sidekick';
-import { createSourcesRouter } from './routes/sources';
+import { createSourcesRouter, evictPdfPageCacheForProjects } from './routes/sources';
+import { GuestError, type GuestRuntime } from './guest/contract';
+import { createGuestRuntime, type GuestRuntimeInstance } from './guest/guestPurge';
+import { getActiveGuestUid, wrapBlobStorageForGuests, wrapModelRouterForGuests } from './guest/guestWork';
 import { createMultimodalSlicerSkill } from './skills/multimodal-slicer/handler';
 import { createSkillRegistry, withAppModalityParser, type SkillRegistry } from './skills/registry';
 import { createWorkspaceEventBus, type WorkspaceEventBus } from './events/workspaceBus';
@@ -232,8 +235,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const scratchDir = path.resolve(options.scratchDir?.trim() || env.FIELDNOTES_SCRATCH_DIR?.trim() || (safeEnvTmp ? path.join(safeEnvTmp, 'codex_cli') : path.join(baseDataDir, 'tmp', 'codex')));
 
   const dbCtx = await createDatabase({ dataDir: pgDataDir, inMemory: options.inMemory, databaseUrl: useVirtualPg ? '' : trimmedDbUrl });
+  let rawBlobStorage: BlobStorageAdapter;
+  let rawModelRouter: ManageableModelRouter;
   let blobStorage: BlobStorageAdapter;
   let modelRouter: ManageableModelRouter;
+  let guestRuntime: GuestRuntimeInstance;
   let viteServer: ViteDevServer | null = null;
 
   const managedCliBinDir = path.join(baseDataDir, 'cli-bin', 'node_modules', '.bin');
@@ -309,7 +315,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     }
     const rawS3Endpoint = env.S3_ENDPOINT?.trim() ?? '';
     const rawS3ForcePathStyle = env.S3_FORCE_PATH_STYLE?.trim();
-    blobStorage = options.blobStorage ?? createBlobStorage({
+    rawBlobStorage = options.blobStorage ?? createBlobStorage({
       dataDir: baseDataDir,
       blobsDir,
       s3Bucket: env.S3_BUCKET?.trim() ?? '',
@@ -321,7 +327,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
       sessionToken: env.S3_SESSION_TOKEN?.trim() ?? '',
       keyPrefix: env.S3_KEY_PREFIX?.trim() || 'blobs/',
     });
-    modelRouter = createModelRouter({
+    rawModelRouter = createModelRouter({
       db: dbCtx.db,
       secretKeyPath,
       masterKey: options.masterKey,
@@ -338,6 +344,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
       enableLocalEmbeddingFallback: options.enableLocalEmbeddingFallback,
       getParserStatus,
     });
+    guestRuntime = createGuestRuntime({
+      db: dbCtx.db,
+      blobStorage: rawBlobStorage,
+      env: routerEnv,
+      onEvictProjectCaches: evictPdfPageCacheForProjects,
+    });
+    blobStorage = wrapBlobStorageForGuests(rawBlobStorage, dbCtx.db, routerEnv);
+    modelRouter = wrapModelRouterForGuests(rawModelRouter, dbCtx.db, routerEnv);
   } catch (err) {
     await dbCtx.close().catch(() => {});
     throw err;
@@ -483,7 +497,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   });
 
   const apiRouter = Router();
-  apiRouter.use(createCloudAuthRouterAndMiddleware({ db: dbCtx.db, env: routerEnv, packageRoot: appPackageRoot, ...(options.cloudAuthVerifyTokenOverride ? { verifyTokenOverride: options.cloudAuthVerifyTokenOverride } : {}) }));
+  apiRouter.use(createCloudAuthRouterAndMiddleware({
+    db: dbCtx.db,
+    env: routerEnv,
+    packageRoot: appPackageRoot,
+    guestRuntime,
+    ...(options.cloudAuthVerifyTokenOverride ? { verifyTokenOverride: options.cloudAuthVerifyTokenOverride } : {}),
+  }));
+  apiRouter.use((req: Request, res: Response, next: NextFunction) => {
+    if (getActiveGuestUid() || (req as { cloudUser?: { isGuest?: boolean } }).cloudUser?.isGuest) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+    }
+    next();
+  });
   apiRouter.use(createProjectsRouter({ dbCtx, blobStorage, modelRouter, projectMirror, skillRegistry, env: routerEnv, instanceIdentity: { instanceId, dataDirHash, frontendEnabled } }));
   apiRouter.use(createSourcesRouter({ db: dbCtx.db, blobStorage, modelRouter, projectMirror, skillRegistry, env: routerEnv }));
   apiRouter.use(createModelsRouter({ modelRouter, getParserStatus }));
@@ -492,7 +519,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   apiRouter.use(createArtifactsRouter({ db: dbCtx.db }));
   apiRouter.use(createSidekickRouter({ orchestrator: sidekickOrchestrator }));
   apiRouter.use(createGoogleDriveRouter({ oauthService: googleDriveOAuth }));
-  apiRouter.use(createMcpRouter({ db: dbCtx.db, eventBus, modelRouter, projectMirror, baseDataDir, scratchDir, homeDir: resolvedHomeDir, hostSetupService, env: routerEnv }));
+  apiRouter.use(createMcpRouter({ db: dbCtx.db, eventBus, modelRouter, projectMirror, baseDataDir, scratchDir, homeDir: resolvedHomeDir, hostSetupService, env: routerEnv, guestRuntime }));
   app.use('/api', apiRouter);
 
   app.use('/api', (req: Request, res: Response) => {
@@ -506,6 +533,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
         const payload: ModelNotConfiguredHttpError = { errorCode: 'MODEL_NOT_CONFIGURED', requiredSlot: err.slot, message: err.message, modelStatus };
         res.status(428).json(payload);
       }).catch(next);
+      return;
+    }
+    if (err instanceof GuestError) {
+      res.status(err.statusCode).json(httpErrorDto(err.code, err.message));
       return;
     }
     if (err instanceof HttpRequestError) {
@@ -617,6 +648,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    guestRuntime.close();
     hostSetupService.closeAllSessions();
     await googleDriveOAuth.close().catch(() => {});
     await closeFrontend().catch(() => {});

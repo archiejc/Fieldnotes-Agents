@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import {
@@ -9,13 +10,15 @@ import {
   type WorkspaceResponse,
 } from '../../src/domain/apiTypes';
 import { case04TemplateId } from '../../src/domain/case04Ids';
-import { canUserAccessProject, normalizeAuthPath, type CloudAuthRequest } from '../auth/cloudAuth';
+import { canUserAccessProject, isCloudAuthEnabled, normalizeAuthPath, type CloudAuthRequest } from '../auth/cloudAuth';
 import { schema, type AppDatabase, type DatabaseContext } from '../db/client';
 import { seedCase04 } from '../db/seedCase04';
 import {
   activateProject, createBlankProject, deleteProject, exportProjectBundle, getActiveProjectId, hydrateWorkspaceState,
   importProjectBundle, invalidateActiveProjectIdCache, listProjects, ProjectBundleValidationError, ProjectNotFoundError, updateProjectVisibility,
 } from '../db/workspaceHydrator';
+import { GuestError, isGuestUid, readGuestLimitsConfig } from '../guest/contract';
+import { countActiveProjectsForGuest, recordGuestDeletedProject } from '../guest/guestSessions';
 import type { ImportPayloadByteRanges } from '../parsers/jsonRawRangeScanner';
 import { getParserAcceleratorHealthSummary } from '../parsers/ppStructureV3Parser';
 import type { ManageableModelRouter } from '../providers/modelRouter';
@@ -205,7 +208,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   const skillRegistry = deps.skillRegistry ?? defaultSkillRegistry;
   const db = dbCtx.db;
   const getCloudUser = (req: Request) => (req as CloudAuthRequest).cloudUser ?? null;
-  const assertProjectAccess = async (req: Request, projectId: string, mode: 'read_write' | 'owner_only', overwriteMsg = false): Promise<void> => {
+  const assertProjectAccess = async (
+    req: Request,
+    projectId: string,
+    mode: 'read_write' | 'owner_only' = 'read_write',
+    overwriteMsg = false,
+  ): Promise<void> => {
     const cloudUser = getCloudUser(req);
     if (!cloudUser) return;
     const access = await canUserAccessProject(db, projectId, cloudUser, mode);
@@ -222,6 +230,20 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     }
   };
   const isDesktopReq = (req: Request): boolean => Boolean(projectMirror?.isRequestAuthorized(req));
+  const randomGuestProjectId = (): string => `proj_${crypto.randomBytes(8).toString('hex')}`;
+
+  const assertGuestCanCreateProject = async (cloudUser: CloudAuthRequest['cloudUser']): Promise<void> => {
+    if (!cloudUser || !isGuestUid(cloudUser.uid)) return;
+    const config = readGuestLimitsConfig(deps.env ?? process.env);
+    const activeCount = await countActiveProjectsForGuest(db, cloudUser.uid);
+    if (activeCount >= config.maxProjectsPerSession) {
+      throw new GuestError(
+        429,
+        'GUEST_LIMIT_REACHED',
+        `Guest visits can keep up to ${config.maxProjectsPerSession} projects. Delete one or sign in with Google to continue.`,
+      );
+    }
+  };
 
   router.param('projectId', (req, _res, next, projectId) => {
     const normalizedPathLower = normalizeAuthPath(req.path).lower;
@@ -245,8 +267,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     isDesktopReq(req) && projectMirror ? projectMirror.attachToWorkspace(workspace) : workspace;
 
   router.get('/health', asyncHandler(async (req, res) => {
+    const cloudMode = isCloudAuthEnabled(deps.env ?? process.env);
     const [activeProjectId, fastHealth] = await Promise.all([
-      resolveOrActivateExistingProjectId(db),
+      cloudMode ? Promise.resolve(null) : resolveOrActivateExistingProjectId(db),
       typeof modelRouter.getFastHealthConfiguredSummary === 'function'
         ? modelRouter.getFastHealthConfiguredSummary()
         : Promise.all([modelRouter.isSlotConfigured('fast_extract'), modelRouter.isSlotConfigured('deep_reasoning')])
@@ -295,9 +318,17 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
 
   router.post('/projects/seed-case04', asyncHandler(async (req, res) => {
     const cloudUser = getCloudUser(req);
+    const isGuest = Boolean(cloudUser && isGuestUid(cloudUser.uid));
+    if (isGuest && cloudUser) {
+      const existingOwned = await listProjects(db, cloudUser);
+      const alreadyHasSeed = existingOwned.some((p) => p.isCase04Seed);
+      if (!alreadyHasSeed) {
+        await assertGuestCanCreateProject(cloudUser);
+      }
+    }
     const seededRes = await seedCase04(db, {
       makeActive: true,
-      ...(cloudUser ? { ownerUid: cloudUser.uid, ownerEmail: cloudUser.email, visibility: 'private' as const } : {}),
+      ...(cloudUser ? { ownerUid: cloudUser.uid, ownerEmail: isGuest ? null : cloudUser.email, visibility: 'private' as const } : {}),
     });
     if (!seededRes.seeded) {
       await activateProject(db, seededRes.projectId, cloudUser?.uid ?? null);
@@ -335,10 +366,15 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
       const mirror = requireMirror(req);
       validatedWorkspaceDir = mirror.validateWorkspaceDirPath(rawWorkspaceDir);
     }
+    const isGuest = Boolean(cloudUser && isGuestUid(cloudUser.uid));
+    if (isGuest) await assertGuestCanCreateProject(cloudUser);
     const created = await createBlankProject(db, {
+      ...(isGuest ? { id: randomGuestProjectId() } : {}),
       title: typeof bodyObj.title === 'string' ? bodyObj.title : '',
       description: typeof bodyObj.description === 'string' ? bodyObj.description : undefined,
-      ownerUid: cloudUser?.uid ?? null, ownerEmail: cloudUser?.email ?? null, visibility: bodyObj.visibility === 'team' ? 'team' : 'private',
+      ownerUid: cloudUser?.uid ?? null,
+      ownerEmail: isGuest ? null : (cloudUser?.email ?? null),
+      visibility: isGuest ? 'private' : (bodyObj.visibility === 'team' ? 'team' : 'private'),
       workspaceDir: validatedWorkspaceDir,
     });
     if (validatedWorkspaceDir && projectMirror?.enabled) {
@@ -368,7 +404,17 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
     let imported: ImportProjectResponse;
     try {
       const cloudUser = getCloudUser(req);
-      imported = await importProjectBundle(db, rawBundle, { ...(envelopeOptions ?? {}), ownerUid: cloudUser?.uid ?? null, ownerEmail: cloudUser?.email ?? null, visibility: 'private' });
+      const isGuest = Boolean(cloudUser && isGuestUid(cloudUser.uid));
+      if (isGuest && envelopeOptions?.mode !== 'overwrite_existing') {
+        await assertGuestCanCreateProject(cloudUser);
+      }
+      imported = await importProjectBundle(db, rawBundle, {
+        ...(envelopeOptions ?? {}),
+        ...(isGuest && envelopeOptions?.mode !== 'overwrite_existing' ? { projectId: randomGuestProjectId() } : {}),
+        ownerUid: cloudUser?.uid ?? null,
+        ownerEmail: isGuest ? null : (cloudUser?.email ?? null),
+        visibility: 'private',
+      });
     } catch (err) {
       if (err instanceof ProjectBundleValidationError) throw new HttpRequestError(400, err.code, err.message, err.fieldPath);
       throw err;
@@ -384,6 +430,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   }));
 
   router.patch('/projects/:projectId/workspace-dir', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'read_write');
     const mirror = requireMirror(req);
     const { projectId } = req.params;
     if (!isPlainObj(req.body)) throw new HttpRequestError(400, 'BAD_REQUEST', 'Request body must be a JSON object.');
@@ -420,6 +467,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   }));
 
   router.post('/projects/:projectId/workspace-dir/sync', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'read_write');
     const mirror = requireMirror(req);
     const { projectId } = req.params;
     const syncOut = await mirror.syncProject(projectId);
@@ -446,6 +494,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   }));
 
   router.post('/projects/:projectId/workspace-dir/scan-import', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'read_write');
     const mirror = requireMirror(req);
     const { projectId } = req.params;
     if (req.body !== undefined && req.body !== null && !isPlainObj(req.body)) {
@@ -489,19 +538,25 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   }));
 
   router.patch('/projects/:projectId/visibility', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'owner_only');
     const nextVis = isPlainObj(req.body) ? req.body.visibility : undefined;
     if (nextVis !== 'private' && nextVis !== 'team') throw new HttpRequestError(400, 'BAD_REQUEST', 'visibility must be "private" or "team".');
     res.status(200).json({ project: await attachSummary(req, await updateProjectVisibility(db, req.params.projectId, nextVis)) } satisfies UpdateProjectVisibilityResponse);
   }));
 
   router.post('/projects/:projectId/activate', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'read_write');
     const activated = await activateProject(db, req.params.projectId, getCloudUser(req)?.uid ?? null);
     res.status(200).json({ activeProjectId: activated.activeProjectId, workspace: await attachWorkspace(req, await enrichWorkspaceNonSeedSlices(db, activated.workspace)) } satisfies ActivateProjectResponse);
   }));
 
   router.delete('/projects/:projectId', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'owner_only');
     const cloudUser = getCloudUser(req);
-    const deleted = await deleteProject(db, blobStorage, req.params.projectId);
+    const deleted = await deleteProject(db, blobStorage, req.params.projectId, cloudUser?.uid ?? null);
+    if (cloudUser && isGuestUid(cloudUser.uid)) {
+      await recordGuestDeletedProject(db, cloudUser.uid, req.params.projectId);
+    }
     if (cloudUser) {
       const remaining = await listProjects(db, cloudUser);
       const next = remaining.find((p) => p.isActive) ?? remaining[0] ?? null;
@@ -514,10 +569,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): Router {
   }));
 
   router.get('/projects/:projectId/workspace', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'read_write');
     res.status(200).json({ workspace: await attachWorkspace(req, await hydrateEnrichedWorkspace(db, req.params.projectId)) } satisfies WorkspaceResponse);
   }));
 
   router.get('/projects/:projectId/export', asyncHandler(async (req, res) => {
+    await assertProjectAccess(req, req.params.projectId, 'read_write');
     const bundle = enrichExportBundleNonSeedSlices(await exportProjectBundle(db, req.params.projectId));
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${sanitizeDownloadFilename(bundle.project.title || req.params.projectId, 'fieldnotes-project')}-backup.json"`);

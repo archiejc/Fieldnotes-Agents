@@ -12,7 +12,14 @@ import type { ManageableModelRouter } from '../providers/modelRouter';
 import type { ProjectMirrorService } from '../storage/projectMirror';
 import { resolveDefaultRuntimeDataDir } from '../listenOptions';
 import { resolvePackageAssetPathFrom, resolvePackageRoot } from '../runtimePaths';
-import { isCloudAuthEnabled, resolveAdminUidByEmail, resolvePersonalMcpToken } from '../auth/cloudAuth';
+import {
+  isCloudAuthEnabled,
+  resolveAdminUidByEmail,
+  resolvePersonalMcpToken,
+  type CloudAuthRequest,
+} from '../auth/cloudAuth';
+import { GUEST_TOKEN_PREFIX, type GuestRuntime } from '../guest/contract';
+import { getActiveGuestUid, registerGuestSseDisconnect } from '../guest/guestWork';
 
 function resolveSkillMarkdownFile(envSource: Record<string, string | undefined>): string {
   const root = resolvePackageRoot(import.meta.url, envSource);
@@ -30,6 +37,10 @@ export interface CreateMcpRouterDeps {
   homeDir?: string;
   hostSetupService?: HostSetupService;
   env?: Record<string, string | undefined>;
+  guestRuntime?: Pick<GuestRuntime, 'sweep'> & {
+    isSessionActive?: (uid: string) => Promise<boolean>;
+    touchSession?: (uid: string) => Promise<void>;
+  };
 }
 
 function constantTimeMatch(expected: string, actual: string): boolean {
@@ -161,6 +172,13 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
       res.status(httpStatus).json({ jsonrpc: '2.0', id, error: { code, message } });
 
     let mcpAuthUser: { uid: string; email?: string | null } | null = null;
+    if (
+      providedToken.startsWith(GUEST_TOKEN_PREFIX) ||
+      getActiveGuestUid() ||
+      (req as CloudAuthRequest).cloudUser?.isGuest
+    ) {
+      return sendRpcErr(401, null, -32001, 'Unauthorized MCP access: guest tokens are not allowed.');
+    }
     if (providedToken) {
       const personal = await resolvePersonalMcpToken(deps.db, providedToken);
       if (personal) mcpAuthUser = personal;
@@ -217,8 +235,9 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
 
   router.get('/projects/:projectId/events', (req: Request, res: Response) => {
     const projectId = String(req.params.projectId ?? '').trim();
+    const guestUid = getActiveGuestUid() ?? ((req as CloudAuthRequest).cloudUser?.isGuest ? (req as CloudAuthRequest).cloudUser!.uid : null);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Cache-Control', guestUid ? 'no-store, no-cache, no-transform' : 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
@@ -227,12 +246,45 @@ export function createMcpRouter(deps: CreateMcpRouterDeps): Router {
     };
     writeEvent('connected', { projectId, timestamp: new Date().toISOString() });
     const unsubscribe = deps.eventBus.subscribe(projectId, (evt) => writeEvent(evt.type, evt));
-    const heartbeat = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.write(': keepalive\n\n'); }, 25_000);
-    heartbeat.unref?.();
-    req.on('close', () => {
+    let streamClosed = false;
+    let unregisterGuestSse: (() => void) | null = null;
+    const closeStream = () => {
+      if (streamClosed) return;
+      streamClosed = true;
       clearInterval(heartbeat);
       unsubscribe();
-    });
+      unregisterGuestSse?.();
+      unregisterGuestSse = null;
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    };
+    if (guestUid) {
+      unregisterGuestSse = registerGuestSseDisconnect(guestUid, closeStream);
+    }
+    const heartbeat = setInterval(() => {
+      if (streamClosed || res.writableEnded || res.destroyed) {
+        closeStream();
+        return;
+      }
+      const runKeepalive = async () => {
+        if (guestUid && deps.guestRuntime?.isSessionActive) {
+          const active = await deps.guestRuntime.isSessionActive(guestUid).catch(() => false);
+          if (!active) {
+            closeStream();
+            return;
+          }
+          void deps.guestRuntime.touchSession?.(guestUid).catch(() => {});
+        }
+        void deps.guestRuntime?.sweep({ maxSessions: 2, budgetMs: 1500 }).catch(() => {});
+        if (!streamClosed && !res.writableEnded && !res.destroyed) {
+          res.write(': keepalive\n\n');
+        }
+      };
+      void runKeepalive();
+    }, 25_000);
+    heartbeat.unref?.();
+    req.on('close', closeStream);
   });
 
   return router;

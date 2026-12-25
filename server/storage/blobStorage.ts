@@ -574,14 +574,41 @@ export class S3PresignedBlobStorage implements BlobStorageAdapter {
     } while (continuationToken);
 
     const listedKeys = [...keys];
+    const failedKeys = new Set<string>();
     for (let start = 0; start < listedKeys.length; start += 1000) {
-      const deleted = await this.client.send(
-        new DeleteObjectsCommand({
-          Bucket: this.bucket,
-          Delete: { Objects: listedKeys.slice(start, start + 1000).map((Key) => ({ Key })), Quiet: true },
-        }),
-      );
-      if (deleted.Errors?.length) throw new BlobDeletionError(projectId);
+      const batch = listedKeys.slice(start, start + 1000);
+      try {
+        const deleted = await this.client.send(
+          new DeleteObjectsCommand({
+            Bucket: this.bucket,
+            Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
+          }),
+        );
+        for (const errEntry of deleted.Errors ?? []) {
+          if (errEntry?.Key) failedKeys.add(errEntry.Key);
+          else {
+            for (const key of batch) failedKeys.add(key);
+          }
+        }
+      } catch {
+        for (const key of batch) failedKeys.add(key);
+      }
+    }
+
+    if (failedKeys.size > 0) {
+      let lastErr: unknown = null;
+      let anyStillFailed = false;
+      for (const Key of failedKeys) {
+        try {
+          await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key }));
+        } catch (err) {
+          anyStillFailed = true;
+          lastErr = err;
+        }
+      }
+      if (anyStillFailed) {
+        throw new BlobDeletionError(projectId, lastErr !== null ? { cause: lastErr } : undefined);
+      }
     }
   }
 

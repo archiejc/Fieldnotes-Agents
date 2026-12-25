@@ -7,6 +7,7 @@ import { useTheme, type ThemeMode } from '../domain/theme';
 import { clampPercent, formatVersionTag, shouldShowTopBarUpdateButton, useDesktopUpdater } from '../domain/desktopUpdater';
 import { useCloudAuth } from '../auth/CloudAuthContext';
 import { CloudAccountModal } from './CloudAccountModal';
+import { GuestSessionControl } from './GuestSessionControl';
 
 export interface TopBarControlsProps {
   locale: AppLocale;
@@ -113,7 +114,8 @@ export function TopBarControls({
           style={{ backgroundColor: readiness.isReady ? '#16A34A' : '#9AA1AE' }} title={readiness.title} aria-hidden="true" />
       </button>
 
-      {cloudAuth.enabled && cloudAuth.user && (
+      {cloudAuth.enabled && cloudAuth.user?.isGuest && <GuestSessionControl locale={locale} />}
+      {cloudAuth.enabled && cloudAuth.user && !cloudAuth.user.isGuest && (
         <>
           <button type="button" data-testid="cloud-account-btn" onClick={() => setAccountModalOpen(true)} className="fn-hub-ctrl-btn"
             aria-label={t(`账号与个人 MCP Key（${cloudAuth.user.email ?? '已登录'}）`, `Account & Personal MCP Key (${cloudAuth.user.email ?? 'Signed in'})`)}

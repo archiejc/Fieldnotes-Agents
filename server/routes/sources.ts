@@ -82,6 +82,13 @@ import {
   type BlobStorageAdapter,
 } from '../storage/blobStorage';
 import type { ProjectMirrorService } from '../storage/projectMirror';
+import type { CloudAuthRequest } from '../auth/cloudAuth';
+import { GuestError, readGuestLimitsConfig } from '../guest/contract';
+import {
+  GUEST_LIMIT_UPLOAD_FILE_MESSAGE,
+  getActiveGuestUid,
+  registerGuestAbortController,
+} from '../guest/guestWork';
 import {
   asyncHandler,
   enrichWorkspaceNonSeedSlices,
@@ -91,6 +98,23 @@ import {
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const PDF_PAGE_PNG_CACHE_MAX = 48;
+const activePdfPagePngCaches = new Set<Map<string, Buffer>>();
+
+export function evictPdfPageCacheForProjects(projectIds: Iterable<string>): void {
+  const prefixes: string[] = [];
+  for (const pid of projectIds) {
+    const clean = typeof pid === 'string' ? pid.trim() : '';
+    if (clean) prefixes.push(`${clean}::`);
+  }
+  if (prefixes.length === 0) return;
+  for (const cache of activePdfPagePngCaches) {
+    for (const cacheKey of Array.from(cache.keys())) {
+      if (prefixes.some((p) => cacheKey.startsWith(p))) {
+        cache.delete(cacheKey);
+      }
+    }
+  }
+}
 
 // hq#19: /pdf-page/:pageNo must never fall back to the pure-JS placeholder raster; return 501 instead.
 async function renderSinglePdfPagePng(
@@ -413,6 +437,17 @@ async function runSlicerAndRespond(
       workspace: enrichedWorkspace,
     } satisfies UploadSourceResponse);
   } catch (err: unknown) {
+    if (err instanceof GuestError) {
+      if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+        res.status(err.statusCode).json({
+          errorCode: err.code,
+          code: err.code,
+          error: err.message,
+          message: err.message,
+        });
+      }
+      return;
+    }
     if (err instanceof DuplicateSourceError) {
       if (!res.writableEnded && !res.destroyed && !res.headersSent) {
         sendDuplicateSource(res, err.contentSha256, err.existingSource, err.message);
@@ -432,6 +467,18 @@ async function runSlicerAndRespond(
       return;
     }
     if (isAbortLikeError(err, ctx.signal)) {
+      if (ctx.signal?.reason instanceof GuestError) {
+        const ge = ctx.signal.reason;
+        if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+          res.status(ge.statusCode).json({
+            errorCode: ge.code,
+            code: ge.code,
+            error: ge.message,
+            message: ge.message,
+          });
+        }
+        return;
+      }
       sendUploadCancelledIfOpen(res);
       return;
     }
@@ -464,19 +511,36 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
   const { db, blobStorage, modelRouter, projectMirror } = deps;
   const registry = deps.skillRegistry ?? defaultSkillRegistry;
   const pdfPagePngCache = new Map<string, Buffer>();
+  activePdfPagePngCaches.add(pdfPagePngCache);
   const attachWorkspace = async (req: Request, ws: StudioState): Promise<StudioState> =>
     projectMirror?.isRequestAuthorized(req) ? projectMirror.attachToWorkspace(ws) : ws;
 
+  const guestMaxFileBytes = readGuestLimitsConfig(deps.env).maxFileBytes;
   const uploadMiddleware = multer({
     storage: multer.memoryStorage(),
     defParamCharset: 'utf8',
     limits: { fileSize: MAX_UPLOAD_BYTES, fieldSize: 16 * 1024, fields: 8, parts: 10 },
   });
+  const guestUploadMiddleware = multer({
+    storage: multer.memoryStorage(),
+    defParamCharset: 'utf8',
+    limits: { fileSize: guestMaxFileBytes, fieldSize: 16 * 1024, fields: 8, parts: 10 },
+  });
 
   const handleMultipartFile = (req: Request, res: Response, next: NextFunction): void => {
-    uploadMiddleware.single('file')(req, res, (err: unknown) => {
-      if (!err) return next();
+    const isGuest = Boolean((req as CloudAuthRequest).cloudUser?.isGuest || getActiveGuestUid());
+    const middleware = isGuest ? guestUploadMiddleware : uploadMiddleware;
+    middleware.single('file')(req, res, (err: unknown) => {
+      if (!err) {
+        if (isGuest && req.file && req.file.buffer.byteLength > guestMaxFileBytes) {
+          return next(new GuestError(429, 'GUEST_LIMIT_REACHED', GUEST_LIMIT_UPLOAD_FILE_MESSAGE));
+        }
+        return next();
+      }
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        if (isGuest) {
+          return next(new GuestError(429, 'GUEST_LIMIT_REACHED', GUEST_LIMIT_UPLOAD_FILE_MESSAGE));
+        }
         return next(new HttpRequestError(413, 'PAYLOAD_TOO_LARGE', 'Uploaded file exceeds the 50 MB size limit.'));
       }
       next(new HttpRequestError(400, 'INVALID_MULTIPART_UPLOAD', err instanceof Error && err.message ? err.message : 'Invalid multipart upload.'));
@@ -735,6 +799,14 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
     asyncHandler(async (req, res) => {
       const { projectId } = req.params;
       const uploadAbort = new AbortController();
+      const guestUid = getActiveGuestUid() ?? ((req as CloudAuthRequest).cloudUser?.isGuest ? (req as CloudAuthRequest).cloudUser!.uid : null);
+      const guestAbortReg = guestUid ? registerGuestAbortController(guestUid) : null;
+      const onGuestAbort = () => {
+        if (!uploadAbort.signal.aborted) {
+          uploadAbort.abort(guestAbortReg?.signal.reason);
+        }
+      };
+      guestAbortReg?.signal.addEventListener('abort', onGuestAbort, { once: true });
       const onAbort = () => {
         if (!uploadAbort.signal.aborted) {
           const err = new Error('Upload cancelled by client disconnect.');
@@ -749,6 +821,7 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       req.on('aborted', onAbort);
       res.on('close', onResClose);
       if (req.aborted || res.destroyed) onAbort();
+      if (guestAbortReg?.signal.aborted) onGuestAbort();
 
       try {
         if (uploadAbort.signal.aborted) {
@@ -815,6 +888,8 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       } finally {
         req.off('aborted', onAbort);
         res.off('close', onResClose);
+        guestAbortReg?.signal.removeEventListener('abort', onGuestAbort);
+        guestAbortReg?.dispose();
       }
     }),
   );
@@ -1157,9 +1232,10 @@ export function createSourcesRouter(deps: SourcesRouterDeps): Router {
       throw new HttpRequestError(404, 'MEDIA_NOT_FOUND', `No backing PDF blob exists for source "${sourceId}".`);
     }
 
+    const isGuestReq = Boolean((req as CloudAuthRequest).cloudUser?.isGuest || getActiveGuestUid());
     const sendPng = (buf: Buffer) => {
       res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Cache-Control', isGuestReq ? 'no-store' : 'private, max-age=3600');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.status(200).send(buf);
     };

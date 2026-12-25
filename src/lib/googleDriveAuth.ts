@@ -146,8 +146,25 @@ function failSignIn(stage: DriveAuthStage, message: string, errorCode?: string |
   throw new Error(message);
 }
 
+const isGuestBrowserMode = (): boolean =>
+  customFetch === null &&
+  typeof document !== 'undefined' &&
+  document.documentElement?.getAttribute('data-fn-guest') === 'true';
+
 export async function refreshDriveAuthStatus(): Promise<DriveAuthSnapshot> {
   if (!canFetchApi()) return getSnapshot();
+  if (isGuestBrowserMode()) {
+    applyStatus({
+      configured: false,
+      connected: false,
+      authInProgress: false,
+      user: null,
+      scopes: [],
+      configSource: 'none',
+    });
+    notify();
+    return getSnapshot();
+  }
   if (inFlightStatus) return inFlightStatus;
   inFlightStatus = (async () => {
     try {

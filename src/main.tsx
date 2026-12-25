@@ -14,6 +14,7 @@ import App from './App.tsx';
 import {CloudAuthGate, CloudAuthProvider} from './auth/CloudAuthContext.tsx';
 import {ThemeProvider} from './domain/theme.tsx';
 import './index.css';
+import './auth/guestMode.css';
 
 createRoot(document.getElementById('root')!).render(
   <ThemeProvider>

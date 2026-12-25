@@ -15,6 +15,26 @@ import type {
   UserMcpTokenDTO,
 } from '../../src/domain/apiTypes';
 import { schema, type AppDatabase } from '../db/client';
+import {
+  GUEST_TOKEN_PREFIX,
+  GuestError,
+  hasGuestUidPrefix,
+  readGuestLimitsConfig,
+  type GuestIdentity,
+  type GuestRuntime,
+  type GuestSessionStore,
+} from '../guest/contract';
+import {
+  extractClientIp,
+  isGuestRouteAllowed,
+  normalizeApiPath,
+  stripGuestProviderStatusQuery,
+} from '../guest/guestPolicy';
+import {
+  createGuestSessionStore,
+  findGuestSessionIdByTokenHash,
+  hashGuestToken,
+} from '../guest/guestSessions';
 
 export interface AuthenticatedCloudUser extends CloudAuthUserDTO {
   emailVerified: boolean;
@@ -35,6 +55,11 @@ export function normalizeAuthPath(rawPath: string): { normalized: string; lower:
   const normalized = withLeadingSlash.length > 1 ? withLeadingSlash.replace(/\/+$/, '') : '/';
   return { normalized, lower: normalized.toLowerCase() };
 }
+
+const setNoStoreHeaders = (res: Response): void => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+};
 
 export const isCloudAuthEnabled = (env: Record<string, string | undefined> = process.env): boolean =>
   (env.FIELDNOTES_AUTH_MODE ?? '').trim().toLowerCase() === 'firebase';
@@ -115,13 +140,14 @@ const toUserDto = (u: AuthenticatedCloudUser): CloudAuthUserDTO => ({
   email: u.email,
   displayName: u.displayName,
   photoURL: u.photoURL,
+  ...(u.isGuest ? { isGuest: true } : {}),
 });
 
 export async function resolvePersonalMcpToken(db: AppDatabase, rawToken: string): Promise<AuthenticatedCloudUser | null> {
   const trimmed = rawToken.trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.startsWith(GUEST_TOKEN_PREFIX)) return null;
   const row = (await db.select().from(schema.userMcpTokens).where(and(eq(schema.userMcpTokens.tokenHash, hashMcpToken(trimmed)), isNull(schema.userMcpTokens.revokedAt))).limit(1))[0];
-  if (!row) return null;
+  if (!row || hasGuestUidPrefix(row.userUid)) return null;
   await db.update(schema.userMcpTokens).set({ lastUsedAt: new Date() }).where(eq(schema.userMcpTokens.id, row.id)).catch(() => {});
   return { uid: row.userUid, email: row.userEmail ?? null, displayName: null, photoURL: null, emailVerified: true };
 }
@@ -136,6 +162,9 @@ export async function canUserAccessProject(
   if (!row) return { found: false, allowed: false, ownerUid: null, visibility: 'private' };
   const vis: ProjectVisibility = row.visibility === 'team' ? 'team' : 'private';
   const isOwner = Boolean(row.ownerUid && row.ownerUid === user.uid);
+  if (hasGuestUidPrefix(user.uid)) {
+    return { found: true, allowed: isOwner, ownerUid: row.ownerUid ?? null, visibility: vis };
+  }
   return { found: true, allowed: mode === 'owner_only' ? isOwner : isOwner || vis === 'team', ownerUid: row.ownerUid ?? null, visibility: vis };
 }
 
@@ -156,7 +185,25 @@ export interface CreateCloudAuthDeps {
   env?: Record<string, string | undefined>;
   packageRoot?: string;
   verifyTokenOverride?: (token: string) => Promise<AuthenticatedCloudUser | null>;
+  guestStore?: GuestSessionStore;
+  guestRuntime?: GuestRuntime;
 }
+
+type VerifiedCredentialResult =
+  | { kind: 'none' }
+  | { kind: 'guest'; user: AuthenticatedCloudUser; expiresAt: Date; source: 'bearer' | 'cookie' }
+  | { kind: 'guest_ended'; source: 'bearer' | 'cookie' }
+  | { kind: 'firebase'; user: AuthenticatedCloudUser; source: 'bearer' | 'cookie' }
+  | { kind: 'invalid'; source: 'bearer' | 'cookie' };
+
+const guestIdentityToUser = (identity: GuestIdentity): AuthenticatedCloudUser => ({
+  uid: identity.uid,
+  email: null,
+  displayName: null,
+  photoURL: null,
+  emailVerified: false,
+  isGuest: true,
+});
 
 export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): Router {
   const router = Router();
@@ -164,14 +211,20 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
   const enabled = isCloudAuthEnabled(env);
   const firebaseConfig = enabled ? loadFirebaseWebConfig(env, deps.packageRoot) : null;
   const projectId = firebaseConfig?.projectId || env.GOOGLE_CLOUD_PROJECT?.trim() || env.GCLOUD_PROJECT?.trim() || undefined;
+  const guestStore = deps.guestStore ?? createGuestSessionStore({ db: deps.db, env });
   let legacyClaimedForAdmin = false;
 
-  async function verifyCredential(req: Request): Promise<AuthenticatedCloudUser | null> {
-    const bearer = extractBearerToken(req);
-    const cookieVal = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]?.trim() || null;
+  const triggerSweepBestEffort = (): void => {
+    if (!deps.guestRuntime) return;
+    void deps.guestRuntime.sweep({ maxSessions: 2, budgetMs: 1500 }).catch(() => {});
+  };
+
+  async function verifyFirebaseToken(token: string, isBearer: boolean): Promise<AuthenticatedCloudUser | null> {
+    if (token.startsWith(GUEST_TOKEN_PREFIX)) return null;
     if (deps.verifyTokenOverride) {
-      const candidate = bearer || cookieVal;
-      return candidate ? deps.verifyTokenOverride(candidate) : null;
+      const u = await deps.verifyTokenOverride(token);
+      if (!u || hasGuestUidPrefix(u.uid)) return null;
+      return u;
     }
     const adminAuth = getAdminAuth(getFirebaseAdminApp(projectId));
     const toUser = (d: { uid: string; email?: string; name?: string; picture?: string; email_verified?: boolean }): AuthenticatedCloudUser => ({
@@ -181,19 +234,55 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
       photoURL: typeof d.picture === 'string' ? d.picture : null,
       emailVerified: d.email_verified !== false,
     });
+    if (isBearer) {
+      try {
+        const u = toUser(await adminAuth.verifyIdToken(token));
+        return hasGuestUidPrefix(u.uid) ? null : u;
+      } catch { return null; }
+    }
+    try {
+      const u = toUser(await adminAuth.verifySessionCookie(token, true));
+      return hasGuestUidPrefix(u.uid) ? null : u;
+    } catch {
+      try {
+        const u = toUser(await adminAuth.verifyIdToken(token));
+        return hasGuestUidPrefix(u.uid) ? null : u;
+      } catch { return null; }
+    }
+  }
+
+  async function verifyCredential(req: Request): Promise<VerifiedCredentialResult> {
+    const bearer = extractBearerToken(req);
+    const cookieVal = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]?.trim() || null;
+
+    // Strict precedence: if Authorization Bearer is present, NEVER fall back to cookie.
     if (bearer) {
-      try { return toUser(await adminAuth.verifyIdToken(bearer)); } catch { return null; }
-    }
-    if (cookieVal) {
-      try { return toUser(await adminAuth.verifySessionCookie(cookieVal, true)); } catch {
-        try { return toUser(await adminAuth.verifyIdToken(cookieVal)); } catch { return null; }
+      if (bearer.startsWith(GUEST_TOKEN_PREFIX)) {
+        const identity = await guestStore.resolve(bearer);
+        return identity
+          ? { kind: 'guest', user: guestIdentityToUser(identity), expiresAt: identity.expiresAt, source: 'bearer' }
+          : { kind: 'guest_ended', source: 'bearer' };
       }
+      const user = await verifyFirebaseToken(bearer, true);
+      return user ? { kind: 'firebase', user, source: 'bearer' } : { kind: 'invalid', source: 'bearer' };
     }
-    return null;
+
+    if (cookieVal) {
+      if (cookieVal.startsWith(GUEST_TOKEN_PREFIX)) {
+        const identity = await guestStore.resolve(cookieVal);
+        return identity
+          ? { kind: 'guest', user: guestIdentityToUser(identity), expiresAt: identity.expiresAt, source: 'cookie' }
+          : { kind: 'guest_ended', source: 'cookie' };
+      }
+      const user = await verifyFirebaseToken(cookieVal, false);
+      return user ? { kind: 'firebase', user, source: 'cookie' } : { kind: 'invalid', source: 'cookie' };
+    }
+
+    return { kind: 'none' };
   }
 
   async function maybeClaimLegacyProjects(user: AuthenticatedCloudUser): Promise<void> {
-    if (legacyClaimedForAdmin) return;
+    if (legacyClaimedForAdmin || user.isGuest || hasGuestUidPrefix(user.uid)) return;
     const adminEmail = (env.FIELDNOTES_ADMIN_EMAIL ?? '').trim().toLowerCase();
     if (!adminEmail || !user.email || !user.emailVerified || user.email.trim().toLowerCase() !== adminEmail) return;
     legacyClaimedForAdmin = true;
@@ -204,24 +293,151 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
     }
   }
 
-  const writeCookie = (res: Response, req: Request, value: string, maxAgeSec: number): void => {
+  const writeCookie = (res: Response, req: Request, value: string, maxAgeSec: number | null): void => {
     const isSecure = req.secure || req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase() === 'https';
     res.setHeader('Set-Cookie', [
-      `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`, 'Path=/', `Max-Age=${maxAgeSec}`, 'HttpOnly', 'SameSite=Lax',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`,
+      'Path=/',
+      ...(maxAgeSec !== null ? [`Max-Age=${maxAgeSec}`] : []),
+      'HttpOnly',
+      'SameSite=Lax',
       ...(isSecure ? ['Secure'] : []),
     ].join('; '));
   };
 
+  const clearSessionCookie = (res: Response, req: Request): void => {
+    writeCookie(res, req, '', 0);
+  };
+
+  const endGuestSessionByUid = async (guestUid: string, reason: 'exit' | 'switched_to_google'): Promise<'cleared' | 'finishing'> => {
+    if (deps.guestRuntime) {
+      return deps.guestRuntime.end(guestUid, reason);
+    }
+    await deps.db.delete(schema.guestSessions).where(eq(schema.guestSessions.id, guestUid));
+    return 'cleared';
+  };
+
   router.get('/auth/config', async (req: Request, res: Response) => {
     if (!enabled) {
-      const payload: CloudAuthConfigResponse = { mode: 'local', firebaseConfig: null, user: null };
+      const payload: CloudAuthConfigResponse = {
+        mode: 'local',
+        firebaseConfig: null,
+        user: null,
+        guestEntryEnabled: false,
+        guest: null,
+      };
       res.status(200).json(payload);
       return;
     }
-    const user = await verifyCredential(req);
-    const allowedUser = user && isEmailAllowed(user.email, env) ? user : null;
-    if (allowedUser) await maybeClaimLegacyProjects(allowedUser);
-    res.status(200).json({ mode: 'firebase', firebaseConfig, user: allowedUser ? toUserDto(allowedUser) : null } satisfies CloudAuthConfigResponse);
+    triggerSweepBestEffort();
+    const guestConfig = readGuestLimitsConfig(env);
+    const cred = await verifyCredential(req);
+    if (cred.kind === 'guest') {
+      if (cred.source === 'bearer') {
+        setNoStoreHeaders(res);
+        res.status(200).json({
+          mode: 'firebase',
+          firebaseConfig,
+          user: toUserDto(cred.user),
+          guestEntryEnabled: guestConfig.enabled,
+          guest: { expiresAt: cred.expiresAt.toISOString(), idleTimeoutSec: guestConfig.idleMinutes * 60 },
+        } satisfies CloudAuthConfigResponse);
+        return;
+      }
+      // Cookie-only guest requests must NOT hydrate user on /auth/config (§F2).
+      res.status(200).json({
+        mode: 'firebase',
+        firebaseConfig,
+        user: null,
+        guestEntryEnabled: guestConfig.enabled,
+        guest: null,
+      } satisfies CloudAuthConfigResponse);
+      return;
+    }
+    if (cred.kind === 'firebase' && isEmailAllowed(cred.user.email, env)) {
+      await maybeClaimLegacyProjects(cred.user);
+      res.status(200).json({
+        mode: 'firebase',
+        firebaseConfig,
+        user: toUserDto(cred.user),
+        guestEntryEnabled: guestConfig.enabled,
+        guest: null,
+      } satisfies CloudAuthConfigResponse);
+      return;
+    }
+    res.status(200).json({
+      mode: 'firebase',
+      firebaseConfig,
+      user: null,
+      guestEntryEnabled: guestConfig.enabled,
+      guest: null,
+    } satisfies CloudAuthConfigResponse);
+  });
+
+  router.post('/auth/guest', async (req: Request, res: Response, next: NextFunction) => {
+    setNoStoreHeaders(res);
+    if (!enabled) {
+      res.status(404).json({ errorCode: 'GUEST_DISABLED', code: 'GUEST_DISABLED', message: 'Guest access is only available in cloud mode.' });
+      return;
+    }
+    const rawAuth = req.headers.authorization;
+    if (rawAuth !== undefined && String(rawAuth).trim() !== '') {
+      res.status(400).json({ errorCode: 'BAD_REQUEST', code: 'BAD_REQUEST', message: 'Do not send an Authorization header when starting a guest visit.' });
+      return;
+    }
+    triggerSweepBestEffort();
+    try {
+      const guestConfig = readGuestLimitsConfig(env);
+      const { token, identity } = await guestStore.create(extractClientIp(req));
+      writeCookie(res, req, token, null);
+      res.status(201).json({
+        token,
+        user: toUserDto(guestIdentityToUser(identity)),
+        guest: { expiresAt: identity.expiresAt.toISOString(), idleTimeoutSec: guestConfig.idleMinutes * 60 },
+      });
+    } catch (err) {
+      if (err instanceof GuestError) {
+        res.status(err.statusCode).json({ errorCode: err.code, code: err.code, message: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.post('/auth/guest/end', async (req: Request, res: Response, next: NextFunction) => {
+    setNoStoreHeaders(res);
+    if (!enabled) {
+      res.status(404).json({ errorCode: 'GUEST_DISABLED', code: 'GUEST_DISABLED', message: 'Guest access is only available in cloud mode.' });
+      return;
+    }
+    const bearer = extractBearerToken(req);
+    if (!bearer || !bearer.startsWith(GUEST_TOKEN_PREFIX)) {
+      res.status(401).json({ errorCode: 'AUTH_REQUIRED', code: 'AUTH_REQUIRED', message: 'Guest Bearer token is required to end a guest visit.' });
+      return;
+    }
+    try {
+      const guestUid = await findGuestSessionIdByTokenHash(deps.db, hashGuestToken(bearer));
+      if (!guestUid) {
+        clearSessionCookie(res, req);
+        res.status(200).json({ ok: true, status: 'cleared' });
+        return;
+      }
+      let status: 'cleared' | 'finishing';
+      try {
+        status = await endGuestSessionByUid(guestUid, 'exit');
+      } catch {
+        res.status(503).json({
+          errorCode: 'GUEST_END_FAILED',
+          code: 'GUEST_END_FAILED',
+          message: 'Not cleared yet. Your work is still here. Please try again.',
+        });
+        return;
+      }
+      clearSessionCookie(res, req);
+      res.status(200).json({ ok: true, status });
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.post('/auth/session', async (req: Request, res: Response) => {
@@ -234,7 +450,11 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
       res.status(401).json({ errorCode: 'AUTH_REQUIRED', message: 'Missing Authorization Bearer Firebase ID token.' });
       return;
     }
-    const user = await verifyCredential(req);
+    if (idToken.startsWith(GUEST_TOKEN_PREFIX)) {
+      res.status(401).json({ errorCode: 'INVALID_AUTH_TOKEN', message: 'Guest tokens cannot be exchanged for a Google session.' });
+      return;
+    }
+    const user = await verifyFirebaseToken(idToken, true);
     if (!user) {
       res.status(401).json({ errorCode: 'INVALID_AUTH_TOKEN', message: 'Invalid or expired Firebase ID token.' });
       return;
@@ -244,6 +464,32 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
       return;
     }
     await maybeClaimLegacyProjects(user);
+
+    // End any guest sessions associated with body.endGuestToken or existing guest fn_session cookie.
+    const guestTokensToEnd = new Set<string>();
+    const bodyToken = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>).endGuestToken : undefined;
+    if (typeof bodyToken === 'string' && bodyToken.trim().startsWith(GUEST_TOKEN_PREFIX)) {
+      guestTokensToEnd.add(bodyToken.trim());
+    }
+    const existingCookie = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]?.trim() || '';
+    if (existingCookie.startsWith(GUEST_TOKEN_PREFIX)) {
+      guestTokensToEnd.add(existingCookie);
+    }
+    if (guestTokensToEnd.size > 0) {
+      const guestUids = new Set<string>();
+      for (const tok of guestTokensToEnd) {
+        const gid = await findGuestSessionIdByTokenHash(deps.db, hashGuestToken(tok));
+        if (gid) guestUids.add(gid);
+      }
+      for (const gid of guestUids) {
+        try {
+          await endGuestSessionByUid(gid, 'switched_to_google');
+        } catch {
+          await deps.db.update(schema.guestSessions).set({ revokedAt: new Date() }).where(eq(schema.guestSessions.id, gid)).catch(() => {});
+        }
+      }
+    }
+
     let cookieValue = idToken;
     if (!deps.verifyTokenOverride) {
       try {
@@ -255,7 +501,7 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
   });
 
   router.post('/auth/logout', (req: Request, res: Response) => {
-    writeCookie(res, req, '', 0);
+    clearSessionCookie(res, req);
     res.status(200).json({ ok: true });
   });
 
@@ -263,12 +509,115 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
 
   router.use(async (req: CloudAuthRequest, res: Response, next: NextFunction) => {
     const { normalized: normalizedPath, lower: normalizedPathLower } = normalizeAuthPath(req.path);
-    if (PUBLIC_PATHS.has(normalizedPathLower)) return next();
-    const user = await verifyCredential(req);
-    if (!user) {
-      res.status(401).json({ errorCode: 'AUTH_REQUIRED', code: 'AUTH_REQUIRED', message: 'Please sign in with Google to access this FieldNotes workspace.' });
+    const normalizedDecodedLower = normalizeApiPath(req.path);
+    if (PUBLIC_PATHS.has(normalizedPathLower) || PUBLIC_PATHS.has(normalizedDecodedLower)) return next();
+
+    const cred = await verifyCredential(req);
+    if (cred.kind === 'guest_ended') {
+      setNoStoreHeaders(res);
+      res.status(401).json({
+        errorCode: 'GUEST_SESSION_ENDED',
+        code: 'GUEST_SESSION_ENDED',
+        message: 'This guest visit has ended and its content was cleared.',
+      });
       return;
     }
+    if (cred.kind === 'none' || cred.kind === 'invalid') {
+      res.status(401).json({
+        errorCode: 'AUTH_REQUIRED',
+        code: 'AUTH_REQUIRED',
+        message: 'Please sign in with Google to access this FieldNotes workspace.',
+      });
+      return;
+    }
+
+    const checkProjectAndImportAccess = async (
+      actor: AuthenticatedCloudUser,
+    ): Promise<boolean> => {
+      const upperMethod = req.method.toUpperCase();
+      const projMatch = PROJECT_PATH_RE.exec(normalizedPath);
+      if (projMatch) {
+        let rawSeg: string;
+        let decodedSubPath: string;
+        try {
+          rawSeg = decodeURIComponent(projMatch[1] ?? '');
+          decodedSubPath = decodeURIComponent(projMatch[2] ?? '');
+        } catch {
+          res.status(400).json({ errorCode: 'BAD_REQUEST', code: 'BAD_REQUEST', message: 'Malformed URL encoding.' });
+          return false;
+        }
+        const segLower = rawSeg.toLowerCase();
+        const subPathLower = decodedSubPath.replace(/^\/+|\/+$/g, '').toLowerCase();
+        const isCollectionRoute =
+          upperMethod === 'POST' && subPathLower === '' && (segLower === 'import' || segLower === 'seed-case04');
+        if (rawSeg && !isCollectionRoute) {
+          const ownerOnly =
+            (upperMethod === 'DELETE' && subPathLower === '') ||
+            (upperMethod === 'PATCH' && subPathLower === 'visibility');
+          const access = await canUserAccessProject(deps.db, rawSeg, actor, ownerOnly ? 'owner_only' : 'read_write');
+          if (access.found && !access.allowed) {
+            res.status(403).json({
+              errorCode: 'PROJECT_ACCESS_DENIED',
+              code: 'PROJECT_ACCESS_DENIED',
+              message: ownerOnly
+                ? 'Only the project owner can delete this project or change its sharing visibility.'
+                : 'You do not have permission to access this private project.',
+            });
+            return false;
+          }
+        }
+      }
+
+      if (
+        (normalizedPathLower === '/projects/import' || normalizedDecodedLower === '/projects/import') &&
+        upperMethod === 'POST' &&
+        req.body &&
+        typeof req.body === 'object' &&
+        !Array.isArray(req.body)
+      ) {
+        const b = req.body as Record<string, unknown>;
+        if (b.mode === 'overwrite_existing' && typeof b.targetProjectId === 'string' && b.targetProjectId.trim()) {
+          const access = await canUserAccessProject(deps.db, b.targetProjectId.trim(), actor, 'owner_only');
+          if (access.found && !access.allowed) {
+            res.status(403).json({
+              errorCode: 'PROJECT_ACCESS_DENIED',
+              code: 'PROJECT_ACCESS_DENIED',
+              message: 'Only the project owner can overwrite an existing project.',
+            });
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    if (cred.kind === 'guest') {
+      setNoStoreHeaders(res);
+      if (!isGuestRouteAllowed(req.method, normalizedDecodedLower)) {
+        res.status(403).json({
+          errorCode: 'GUEST_NOT_ALLOWED',
+          code: 'GUEST_NOT_ALLOWED',
+          message: 'This action is not available during a guest visit. Sign in with Google to continue.',
+        });
+        return;
+      }
+      if (req.method.toUpperCase() === 'GET' && normalizedDecodedLower === '/providers/status') {
+        stripGuestProviderStatusQuery(req);
+      }
+      req.cloudUser = cred.user;
+
+      if (!(await checkProjectAndImportAccess(cred.user))) return;
+
+      void guestStore.touch(cred.user.uid).catch(() => {});
+      if (deps.guestRuntime) {
+        deps.guestRuntime.runInContext(cred.user.uid, () => next());
+      } else {
+        next();
+      }
+      return;
+    }
+
+    const user = cred.user;
     if (!isEmailAllowed(user.email, env)) {
       res.status(403).json({ errorCode: 'EMAIL_NOT_ALLOWED', code: 'EMAIL_NOT_ALLOWED', message: 'Your Google account is not authorized for this FieldNotes workspace.' });
       return;
@@ -276,44 +625,7 @@ export function createCloudAuthRouterAndMiddleware(deps: CreateCloudAuthDeps): R
     await maybeClaimLegacyProjects(user);
     req.cloudUser = user;
 
-    const projMatch = PROJECT_PATH_RE.exec(normalizedPath);
-    if (projMatch) {
-      let rawSeg: string;
-      try {
-        rawSeg = decodeURIComponent(projMatch[1] ?? '');
-      } catch {
-        res.status(400).json({ errorCode: 'BAD_REQUEST', code: 'BAD_REQUEST', message: 'Malformed URL encoding.' });
-        return;
-      }
-      const segLower = rawSeg.toLowerCase();
-      const subPathLower = (projMatch[2] ?? '').toLowerCase();
-      const isCollectionRoute = req.method === 'POST' && subPathLower === '' && (segLower === 'import' || segLower === 'seed-case04');
-      if (rawSeg && !isCollectionRoute) {
-        const ownerOnly = (req.method === 'DELETE' && subPathLower === '') || (req.method === 'PATCH' && subPathLower === 'visibility');
-        const access = await canUserAccessProject(deps.db, rawSeg, user, ownerOnly ? 'owner_only' : 'read_write');
-        if (access.found && !access.allowed) {
-          res.status(403).json({
-            errorCode: 'PROJECT_ACCESS_DENIED',
-            code: 'PROJECT_ACCESS_DENIED',
-            message: ownerOnly
-              ? 'Only the project owner can delete this project or change its sharing visibility.'
-              : 'You do not have permission to access this private project.',
-          });
-          return;
-        }
-      }
-    }
-
-    if (normalizedPathLower === '/projects/import' && req.method === 'POST' && req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
-      const b = req.body as Record<string, unknown>;
-      if (b.mode === 'overwrite_existing' && typeof b.targetProjectId === 'string' && b.targetProjectId.trim()) {
-        const access = await canUserAccessProject(deps.db, b.targetProjectId.trim(), user, 'owner_only');
-        if (access.found && !access.allowed) {
-          res.status(403).json({ errorCode: 'PROJECT_ACCESS_DENIED', code: 'PROJECT_ACCESS_DENIED', message: 'Only the project owner can overwrite an existing project.' });
-          return;
-        }
-      }
-    }
+    if (!(await checkProjectAndImportAccess(user))) return;
     next();
   });
 

@@ -1,0 +1,323 @@
+/* FieldNotes Cloud Guest Mode Styles
+ * Strictly uses existing design tokens (zero backdrop-filter, zero purple/violet OKLCH 270-330, zero external fonts).
+ */
+
+/* Hide team-sharing, Drive, AI settings, local folder, and account controls when in guest mode (Spec §E5). */
+html[data-fn-guest="true"] [data-testid^="hub-visibility-project-"],
+html[data-fn-guest="true"] [data-testid="project-drive-btn"],
+html[data-fn-guest="true"] [data-testid="studio-save-drive-btn"],
+html[data-fn-guest="true"] [data-testid="synthesis-save-drive-btn"],
+html[data-fn-guest="true"] [data-testid="topnav-settings-btn"],
+html[data-fn-guest="true"] [data-testid="hub-settings-btn"],
+html[data-fn-guest="true"] [data-testid="add-source-tab-drive"],
+html[data-fn-guest="true"] [data-testid="google-drive-modal"],
+html[data-fn-guest="true"] [data-testid="sidekick-model-setup-card"],
+html[data-fn-guest="true"] [data-testid="engine-settings-dialog"],
+html[data-fn-guest="true"] [data-testid="hub-create-workspace-dir-section"],
+html[data-fn-guest="true"] [data-testid="project-folder-section"],
+html[data-fn-guest="true"] [data-testid="cloud-account-btn"] {
+  display: none !important;
+}
+
+/* Welcome Gate */
+.fn-welcome-page {
+  min-height: 100dvh;
+  width: 100%;
+  background-color: var(--bg);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  font-family: var(--font-sans);
+}
+
+.fn-welcome-card {
+  width: 100%;
+  max-width: 420px;
+  border-radius: 8px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  padding: 28px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.fn-welcome-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fn-welcome-brand {
+  font-size: 16.5px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.fn-welcome-lang-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: transparent;
+  color: var(--ink-body);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 150ms ease;
+}
+
+.fn-welcome-lang-btn:hover {
+  background-color: var(--subtle);
+  border-color: var(--border-hover);
+}
+
+.fn-welcome-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fn-welcome-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.28;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+.fn-welcome-subtitle {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.fn-welcome-notice {
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--subtle);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.fn-welcome-notice--accent {
+  border-color: var(--accent-border);
+  background-color: var(--accent-tint);
+  color: var(--ink);
+}
+
+.fn-welcome-notice--danger {
+  border-color: var(--danger-border);
+  background-color: var(--danger-tint);
+  color: var(--danger-text);
+}
+
+.fn-welcome-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fn-welcome-btn-primary {
+  width: 100%;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-hover);
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+
+.fn-welcome-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.fn-welcome-btn-primary:disabled {
+  background-color: var(--disabled-bg);
+  border-color: var(--disabled-border);
+  color: var(--disabled-ink);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.fn-welcome-btn-secondary {
+  width: 100%;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 150ms ease;
+}
+
+[data-theme="dark"] .fn-welcome-lang-btn,
+[data-theme="dark"] .fn-welcome-btn-secondary {
+  border-color: var(--border-hover);
+}
+
+.fn-welcome-btn-secondary:hover:not(:disabled) {
+  background-color: var(--subtle);
+  border-color: var(--border-hover);
+}
+
+.fn-welcome-btn-secondary:disabled {
+  background-color: var(--disabled-bg);
+  border-color: var(--disabled-border);
+  color: var(--disabled-ink);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.fn-welcome-link-btn {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.fn-welcome-link-btn:hover {
+  background-color: var(--subtle);
+  border-color: var(--border-hover);
+}
+
+.fn-welcome-caption {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.fn-welcome-caption strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.fn-welcome-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0;
+}
+
+/* Guest Clearing Screen */
+.fn-guest-clearing-page {
+  min-height: 100dvh;
+  width: 100%;
+  background-color: var(--bg);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  font-family: var(--font-sans);
+}
+
+.fn-guest-clearing-card {
+  width: 100%;
+  max-width: 420px;
+  border-radius: 8px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fn-guest-clearing-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Guest TopBar Control & Exit Modal */
+.fn-guest-topbar-btn {
+  color: var(--ink-body);
+}
+
+.fn-guest-topbar-btn:hover {
+  color: var(--ink);
+}
+
+.fn-guest-switch-link {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  padding: 12px 0 0;
+  margin-top: 2px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+  color: var(--accent-text);
+  cursor: pointer;
+  transition: opacity 150ms ease;
+}
+
+.fn-guest-switch-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.fn-guest-switch-link:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fn-welcome-lang-btn,
+  .fn-welcome-btn-primary,
+  .fn-welcome-btn-secondary,
+  .fn-welcome-link-btn,
+  .fn-guest-switch-link {
+    transition: none !important;
+    animation: none !important;
+  }
+}

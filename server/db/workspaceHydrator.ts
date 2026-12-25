@@ -47,6 +47,7 @@ import type {
   UserGraphOverrideRecord,
 } from '../../src/domain/apiTypes';
 import type { StudioState } from '../../src/domain/workspace';
+import { hasGuestUidPrefix } from '../guest/contract';
 import { BlobDeletionError, type BlobStorageAdapter } from '../storage/blobStorage';
 import type { AppDatabase } from './client';
 import * as schema from './schema';
@@ -1053,9 +1054,15 @@ async function buildProjectSummary(db: AppDatabase, project: typeof schema.proje
 
 export async function listProjects(db: AppDatabase, scope?: { uid: string } | null): Promise<ProjectSummary[]> {
   const q = db.select().from(schema.projects);
-  const filtered = scope?.uid ? q.where(or(eq(schema.projects.visibility, 'team'), eq(schema.projects.ownerUid, scope.uid))) : q;
+  const isGuest = Boolean(scope?.uid && hasGuestUidPrefix(scope.uid));
+  const filtered = scope?.uid
+    ? isGuest
+      ? q.where(eq(schema.projects.ownerUid, scope.uid))
+      : q.where(or(eq(schema.projects.visibility, 'team'), eq(schema.projects.ownerUid, scope.uid)))
+    : q;
   const rows = await filtered.orderBy(desc(schema.projects.isCase04Seed), desc(schema.projects.updatedAt), asc(schema.projects.id));
-  return Promise.all(rows.map((row) => buildProjectSummary(db, row)));
+  const summaries = await Promise.all(rows.map((row) => buildProjectSummary(db, row)));
+  return isGuest ? summaries.map((s) => ({ ...s, ownerEmail: null })) : summaries;
 }
 
 export async function updateProjectVisibility(db: AppDatabase, projectId: string, visibility: 'private' | 'team'): Promise<ProjectSummary> {
@@ -1128,10 +1135,12 @@ export async function createBlankProject(
 ): Promise<{ project: ProjectSummary; workspace: StudioState }> {
   const cleanTitle = (input.title ?? '').trim() || 'Untitled Research Project';
   const projectId = input.id?.trim() || slugifyProjectId(cleanTitle);
+  const scopedOwner = input.ownerUid?.trim() || null;
+  const isGuestOwner = hasGuestUidPrefix(scopedOwner);
   const now = new Date();
   const inserted = await runProjectMutation(db, async (tx) => {
-    if (input.ownerUid?.trim()) {
-      await tx.update(schema.projects).set({ isActive: false }).where(eq(schema.projects.ownerUid, input.ownerUid.trim()));
+    if (scopedOwner) {
+      await tx.update(schema.projects).set({ isActive: false }).where(eq(schema.projects.ownerUid, scopedOwner));
     } else {
       await tx.update(schema.projects).set({ isActive: false });
     }
@@ -1139,8 +1148,8 @@ export async function createBlankProject(
       id: projectId, title: cleanTitle, description: (input.description ?? '').trim(), caseDossierTitle: cleanTitle,
       isCase04Seed: false, isActive: true, activeStage: 'sources', activeLensId: null,
       ontologyColdStart: true, schemaVersion: 0, embeddingModelId: null,
-      ownerUid: input.ownerUid ?? null, ownerEmail: input.ownerEmail ?? null,
-      visibility: input.visibility === 'team' ? 'team' : 'private',
+      ownerUid: scopedOwner, ownerEmail: isGuestOwner ? null : (input.ownerEmail ?? null),
+      visibility: isGuestOwner ? 'private' : (input.visibility === 'team' ? 'team' : 'private'),
       workspaceDir: typeof input.workspaceDir === 'string' && input.workspaceDir.trim() ? input.workspaceDir.trim() : null,
       uiStateJson: defaultProjectUiState(), createdAt: now, updatedAt: now,
     }).returning();
@@ -1172,15 +1181,32 @@ export async function deleteProject(
   db: AppDatabase,
   blobStorage: BlobStorageAdapter,
   projectId: string,
+  ownerUid?: string | null,
 ): Promise<{ ok: true; activeProjectId: string | null; workspace: StudioState | null }> {
   return runProjectMutation(db, async (tx) => {
-    const [deleted] = await tx.delete(schema.projects).where(eq(schema.projects.id, projectId)).returning({ id: schema.projects.id });
+    const [deleted] = await tx.delete(schema.projects).where(eq(schema.projects.id, projectId))
+      .returning({ id: schema.projects.id, ownerUid: schema.projects.ownerUid });
     if (!deleted) throw new ProjectNotFoundError(projectId);
-    const [next] = await tx.select({ id: schema.projects.id, isActive: schema.projects.isActive }).from(schema.projects)
+    const scopedOwner = ownerUid?.trim() || deleted.ownerUid?.trim() || null;
+    const isGuestOwner = hasGuestUidPrefix(scopedOwner);
+    const nextBase = tx.select({
+      id: schema.projects.id,
+      isActive: schema.projects.isActive,
+      ownerUid: schema.projects.ownerUid,
+    }).from(schema.projects);
+    const scopedNextQuery = scopedOwner
+      ? isGuestOwner
+        ? nextBase.where(eq(schema.projects.ownerUid, scopedOwner))
+        : nextBase.where(or(eq(schema.projects.ownerUid, scopedOwner), eq(schema.projects.visibility, 'team')))
+      : nextBase;
+    const [next] = await scopedNextQuery
       .orderBy(desc(schema.projects.isActive), desc(schema.projects.updatedAt), asc(schema.projects.id)).limit(1);
     let workspace: StudioState | null = null;
     if (next) {
-      if (!next.isActive) await tx.update(schema.projects).set({ isActive: true, updatedAt: new Date() }).where(eq(schema.projects.id, next.id));
+      const canFlipActive = !scopedOwner || next.ownerUid === scopedOwner;
+      if (!next.isActive && canFlipActive) {
+        await tx.update(schema.projects).set({ isActive: true, updatedAt: new Date() }).where(eq(schema.projects.id, next.id));
+      }
       workspace = await hydrateWorkspaceState(tx, next.id);
     }
     try { await blobStorage.deleteProjectBlobs(projectId); } catch (err) {
@@ -1310,6 +1336,7 @@ export async function exportProjectBundle(db: AppDatabase, projectId: string): P
 export interface ImportProjectBundleOptions {
   mode?: ImportProjectMode;
   targetProjectId?: string;
+  projectId?: string;
   title?: string;
   activate?: boolean;
   ownerUid?: string | null;
@@ -1384,8 +1411,13 @@ export async function importProjectBundle(
       if (!existingRow) throw new ProjectNotFoundError(targetProjectId);
       for (const tbl of OVERWRITE_DELETE_ORDER) await tx.delete(tbl).where(eq(tbl.projectId, targetProjectId));
     } else {
+      const requestedNewId = typeof opts.projectId === 'string' ? opts.projectId.trim() : '';
+      if (requestedNewId) {
+        const existing = await tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, requestedNewId)).limit(1);
+        if (existing.length === 0) targetProjectId = requestedNewId;
+      }
       for (let attempt = 0; attempt < 8 && !targetProjectId; attempt++) {
-        const cand = slugifyProjectId(finalTitle);
+        const cand = requestedNewId ? `proj_${crypto.randomBytes(8).toString('hex')}` : slugifyProjectId(finalTitle);
         const existing = await tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, cand)).limit(1);
         if (existing.length === 0) targetProjectId = cand;
       }
@@ -1619,7 +1651,15 @@ export async function importProjectBundle(
       seq: typeof rawUi.seq === 'number' && Number.isFinite(rawUi.seq) && rawUi.seq >= 1 ? Math.floor(rawUi.seq) : 1,
     });
 
-    if (shouldActivate) await tx.update(schema.projects).set({ isActive: false });
+    const scopedOwner = opts.ownerUid?.trim() || null;
+    const isGuestOwner = hasGuestUidPrefix(scopedOwner);
+    if (shouldActivate) {
+      if (scopedOwner) {
+        await tx.update(schema.projects).set({ isActive: false }).where(eq(schema.projects.ownerUid, scopedOwner));
+      } else {
+        await tx.update(schema.projects).set({ isActive: false });
+      }
+    }
     const rawVer = bundle.project.schemaVersion;
     const projectFields = {
       title: finalTitle,
@@ -1638,8 +1678,11 @@ export async function importProjectBundle(
     const [projectRow] = mode === 'overwrite_existing'
       ? await tx.update(schema.projects).set(projectFields).where(eq(schema.projects.id, targetProjectId)).returning()
       : await tx.insert(schema.projects).values({
-          id: targetProjectId, ...projectFields, ownerUid: opts.ownerUid ?? null, ownerEmail: opts.ownerEmail ?? null,
-          visibility: opts.visibility === 'team' ? 'team' : 'private', createdAt: now,
+          id: targetProjectId, ...projectFields,
+          ownerUid: scopedOwner,
+          ownerEmail: isGuestOwner ? null : (opts.ownerEmail ?? null),
+          visibility: isGuestOwner ? 'private' : (opts.visibility === 'team' ? 'team' : 'private'),
+          createdAt: now,
         }).returning();
 
     await insertInChunks(tx, schema.sources, sourceRows);

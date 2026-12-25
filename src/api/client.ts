@@ -12,7 +12,7 @@ import type {
   CreateProjectResponse, CreateUserMcpTokenResponse, CurationPatchRequest,
   DeleteProjectResponse, DeleteProviderResponse, DeleteSourceResponse,
   DuplicateSourceHttpError, DuplicateSourceInfo, DuplicateUploadPolicy,
-  EmptyTrashResponse, HealthResponse,
+  EmptyTrashResponse, EndGuestSessionResponse, HealthResponse,
   ImportProjectRequest, ImportProjectResponse, ListArtifactsResponse,
   ListProjectsResponse, ListTrashedSourcesResponse, ListUserMcpTokensResponse,
   ModelNotConfiguredHttpError,
@@ -22,7 +22,7 @@ import type {
   SidekickMessageFinalPayload, SidekickPageUpdatePayload, SidekickSseEvent,
   SidekickSseEventMap, SidekickSseEventName, SidekickStatePatchPayload,
   SidekickStepPlanPayload, SidekickStepProgressPayload, SidekickStreamRequest,
-  SidekickTokenDeltaPayload, SwitchLensRequest, SwitchLensResponse,
+  SidekickTokenDeltaPayload, StartGuestSessionResponse, SwitchLensRequest, SwitchLensResponse,
   SyncProjectWorkspaceDirResponse,
   TaskModelSlot, TestProviderRequest, TestProviderResponse,
   UpdateBindingsRequest, UpdateProjectVisibilityResponse,
@@ -81,6 +81,31 @@ export interface SidekickStreamHandlers {
 let defaultApiBaseUrl = '';
 let defaultAuthTokenProvider: (() => Promise<string | null>) | null = null;
 const authProviderChangeListeners = new Set<() => void>();
+const guestSessionEndedListeners = new Set<() => void>();
+
+export function subscribeGuestSessionEnded(listener: () => void): () => void {
+  guestSessionEndedListeners.add(listener);
+  return () => { guestSessionEndedListeners.delete(listener); };
+}
+
+export function notifyGuestSessionEnded(): void {
+  for (const listener of guestSessionEndedListeners) {
+    try { listener(); } catch { /* ignore */ }
+  }
+}
+
+async function checkGuestSessionEndedResponse(res: Response): Promise<void> {
+  if (res.status !== 401) return;
+  try {
+    const cloned = res.clone();
+    const ct = cloned.headers.get('content-type') ?? '';
+    if (ct && !ct.toLowerCase().includes('json')) return;
+    const body = await cloned.json();
+    if (isRecord(body) && (body.errorCode === 'GUEST_SESSION_ENDED' || body.code === 'GUEST_SESSION_ENDED')) {
+      notifyGuestSessionEnded();
+    }
+  } catch { /* ignore non-JSON or uncloneable responses */ }
+}
 
 export function subscribeAuthTokenProviderChange(listener: () => void): () => void {
   authProviderChangeListeners.add(listener);
@@ -204,7 +229,9 @@ export async function fetchWithApiAuth(
   const isReq = typeof Request !== 'undefined' && input instanceof Request;
   const resolved = typeof input === 'string' ? resolveApiUrl(input, trustedBaseUrl) : input;
   const targetUrl = typeof resolved === 'string' ? resolved : resolved instanceof URL ? resolved.toString() : resolved.url;
-  return baseFetch(resolved, await applyApiAuthHeaders(targetUrl, init, isReq ? input.headers : undefined, trustedBaseUrl));
+  const res = await baseFetch(resolved, await applyApiAuthHeaders(targetUrl, init, isReq ? input.headers : undefined, trustedBaseUrl));
+  if (res.status === 401) await checkGuestSessionEndedResponse(res);
+  return res;
 }
 
 export class ApiHttpError extends Error {
@@ -504,8 +531,12 @@ async function throwForNonOkResponse(res: Response, path?: string): Promise<neve
   if (isRecord(parsed) && parsed.errorCode === 'MODEL_NOT_CONFIGURED') {
     throw new ModelNotConfiguredApiError(buildModelNotConfiguredPayload(parsed, rawText, 'multimodal_ingest'), res.status);
   }
+  const errorCode = parseErrorCode(parsed);
+  if (res.status === 401 && errorCode === 'GUEST_SESSION_ENDED') {
+    notifyGuestSessionEnded();
+  }
   throw new ApiHttpError(res.status, parseErrorMessage(parsed, rawText, res.status), {
-    errorCode: parseErrorCode(parsed),
+    errorCode,
     body: parsed !== undefined ? parsed : rawText,
   });
 }
@@ -1005,7 +1036,52 @@ export function createApiClient(defaultOpts?: ApiClientOptions) {
       sendJson<TestProviderResponse>('POST', '/api/models/test', req, opts),
     listArtifacts: (projectId: string, opts?: ApiRequestOptions) =>
       getJson<ListArtifactsResponse>(`/api/projects/${enc(projectId)}/artifacts`, opts),
-    getCloudAuthConfig: (opts?: ApiRequestOptions) => getJson<CloudAuthConfigResponse>('/api/auth/config', opts),
+    getCloudAuthConfig: (opts?: ApiRequestOptions & { token?: string }) =>
+      getJson<CloudAuthConfigResponse>(
+        '/api/auth/config',
+        opts,
+        opts?.token ? { Authorization: `Bearer ${opts.token}` } : undefined,
+      ),
+    startGuestSession: async (opts?: ApiRequestOptions): Promise<StartGuestSessionResponse> => {
+      const baseFetch = opts?.fetchImpl ?? defaultOpts?.fetchImpl ?? fetch;
+      const res = await baseFetch(buildUrl('/api/auth/guest', opts?.baseUrl), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: opts?.signal,
+      });
+      if (!res.ok) await throwForNonOkResponse(res, '/api/auth/guest');
+      return (await res.json()) as StartGuestSessionResponse;
+    },
+    endGuestSession: async (token: string, opts?: ApiRequestOptions): Promise<EndGuestSessionResponse> => {
+      const baseFetch = opts?.fetchImpl ?? defaultOpts?.fetchImpl ?? fetch;
+      const res = await baseFetch(buildUrl('/api/auth/guest/end', opts?.baseUrl), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+        signal: opts?.signal,
+      });
+      if (!res.ok) await throwForNonOkResponse(res, '/api/auth/guest/end');
+      return (await res.json()) as EndGuestSessionResponse;
+    },
+    createCloudSession: async (idToken: string, endGuestToken?: string | null, opts?: ApiRequestOptions): Promise<{ ok: boolean }> => {
+      const baseFetch = opts?.fetchImpl ?? defaultOpts?.fetchImpl ?? fetch;
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      };
+      const hasBody = Boolean(endGuestToken);
+      if (hasBody) headers['Content-Type'] = 'application/json';
+      const res = await baseFetch(buildUrl('/api/auth/session', opts?.baseUrl), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: hasBody ? JSON.stringify({ endGuestToken }) : undefined,
+        signal: opts?.signal,
+      });
+      if (!res.ok) await throwForNonOkResponse(res, '/api/auth/session');
+      return (await res.json()) as { ok: boolean };
+    },
     syncCloudAuthSession: (idToken: string, opts?: ApiRequestOptions) =>
       sendJson<{ ok: boolean }>('POST', '/api/auth/session', undefined, opts, { Authorization: `Bearer ${idToken}` }),
     logoutCloudAuthSession: (opts?: ApiRequestOptions) => sendJson<{ ok: boolean }>('POST', '/api/auth/logout', undefined, opts),
@@ -1035,6 +1111,6 @@ export const {
   clearModelProviderCredential, deleteModelProvider, resetModelConfig,
   updateModelBindings, testModelProvider, listArtifacts, getArtifactMarkdownUrl,
   fetchArtifactMarkdown, downloadArtifactMarkdown, streamSidekick,
-  getCloudAuthConfig, syncCloudAuthSession, logoutCloudAuthSession,
+  getCloudAuthConfig, startGuestSession, endGuestSession, createCloudSession, syncCloudAuthSession, logoutCloudAuthSession,
   listUserMcpTokens, createUserMcpToken, revokeUserMcpToken, updateProjectVisibility,
 } = defaultClient;
